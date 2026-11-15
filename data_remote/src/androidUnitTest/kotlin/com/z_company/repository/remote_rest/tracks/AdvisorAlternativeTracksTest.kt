@@ -1,0 +1,54 @@
+package com.z_company.repository.remote_rest.tracks
+
+import com.z_company.domain.track.TrainParity
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+private class AlternativeCache : SectionProfileCache {
+    var index: String? = null
+    val items = mutableMapOf<String, String>()
+    override fun loadIndex() = index
+    override fun saveIndex(text: String) { index = text }
+    override fun load(sectionId: String) = items[sectionId]
+    override fun save(sectionId: String, text: String) { items[sectionId] = text }
+    override fun retain(keepIds: Set<String>) { items.keys.retainAll(keepIds) }
+}
+
+private class AlternativeApi : AdvisorApi {
+    override suspend fun sections() = listOf(AdvisorSectionSummaryDto(id = "section", hasGeometry = true, axisHash = "hash", updatedAt = 1.0))
+    override suspend fun section(id: String): AdvisorSectionDto {
+        val points = listOf(AdvisorGeoPointDto(0.0, 55.0, 48.0), AdvisorGeoPointDto(1.0, 55.01, 48.01))
+        return AdvisorSectionDto(id = id, axisHash = "hash", geometry = points, lengthKm = 1.0, updatedAt = 1.0,
+            trackDivergences = listOf(AdvisorTrackDivergenceDto("junction", 0.0, 1.0,
+                listOf(AdvisorAlternativeTrackDto("track3", "3", points, listOf(AdvisorElementDto(0.0, 1.0, 4.0)))),
+                AdvisorTrackDirectionDto(listOf("track3"), mapOf("odd" to "track3")), AdvisorTrackDirectionDto())))
+    }
+    override suspend fun graph(): AdvisorGraphDto = error("not needed")
+    override suspend fun graphPath(fromStation: String, toStation: String): AdvisorGraphPathDto = error("not needed")
+    override suspend fun postAltitudeContrib(token: String, body: AltitudeContribRequest): AltitudeContribResponse = error("not needed")
+}
+
+class AdvisorAlternativeTracksTest {
+    @Test
+    fun old_sections_decode_without_alternatives() {
+        val old = Json { ignoreUnknownKeys = true }.decodeFromString(AdvisorSectionDto.serializer(), """{"id":"old"}""")
+        assertTrue(old.trackDivergences.isEmpty())
+    }
+
+    @Test
+    fun alternatives_survive_mapping_and_offline_cache() = runBlocking {
+        val cache = AlternativeCache()
+        val repo = SectionProfileRepository(AlternativeApi(), cache)
+        val section = assertNotNull(repo.section("section"))
+        val divergence = section.trackDivergences.single()
+        assertEquals("3", divergence.forward.select(TrainParity.ODD)?.label)
+        assertEquals(4.0, divergence.tracks.getValue("track3").profile.elements.single().gradePermille)
+        val offlineRepo = SectionProfileRepository(AlternativeApi(), cache)
+        val offline = assertNotNull(offlineRepo.cached("section"))
+        assertEquals("3", offline.trackDivergences.single().forward.select(TrainParity.ODD)?.label)
+    }
+}
