@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.assertFalse
 
 class AlternativeRouteTest {
     private fun section(id: String, length: Double, grade: Double) = SectionProfile(
@@ -71,5 +72,18 @@ class AlternativeRouteTest {
         val next = assertNotNull(upcomingTrackChoice(withBlocked, 1.0, false, TrainParity.EVEN))
         assertEquals("d", next.divergence.id)
         assertTrue(next.choices.isEmpty())
+    }
+
+    @Test
+    fun selection_survives_until_reliable_exit() {
+        val rules = TrackChoiceRules(listOf(TrackChoice("3", "3", TrainParity.entries.toSet())))
+        val div = SectionTrackDivergence("d", 2.0, 4.0, emptyMap(), rules, rules)
+        val base = section("base", 10.0, 1.0).copy(trackDivergences = listOf(div))
+        val active = ActiveTrackChoice("base", "d", "3", false)
+        assertFalse(hasExitedTrackDivergence(active, base, 4.3, 50.0, 10.0))
+        assertFalse(hasExitedTrackDivergence(active, base, 4.3, 5.0, null))
+        assertFalse(hasExitedTrackDivergence(active, base, 4.05, 5.0, 10.0))
+        assertTrue(hasExitedTrackDivergence(active, base, 4.3, 5.0, 10.0))
+        assertTrue(hasExitedTrackDivergence(active.copy(reversed = true), base, 1.8, 5.0, 10.0))
     }
 }

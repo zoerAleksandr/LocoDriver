@@ -88,3 +88,31 @@ fun upcomingTrackChoice(
         UpcomingTrackChoice(divergence, distance, choices, rules.select(parity, manualSelections[divergence.id]))
     }.minByOrNull { it.distanceKm }
 }
+
+/** Выбор сохраняется при движении по выбранной оси до подтверждённого выхода из расхождения. */
+data class ActiveTrackChoice(
+    val sectionId: String,
+    val divergenceId: String,
+    val trackId: String,
+    val reversed: Boolean,
+)
+
+/**
+ * Признак выхода требует хорошей привязки к основной оси за границей расхождения.
+ * Отсутствие или неточность GPS не снимает выбранный путь.
+ */
+fun hasExitedTrackDivergence(
+    active: ActiveTrackChoice,
+    section: SectionProfile,
+    basePositionKm: Double?,
+    baseOffsetM: Double?,
+    fixAccuracyM: Double?,
+): Boolean {
+    if (active.sectionId != section.id) return false
+    val divergence = section.trackDivergences.firstOrNull { it.id == active.divergenceId } ?: return false
+    val position = basePositionKm?.takeIf { it.isFinite() } ?: return false
+    val offset = baseOffsetM?.takeIf { it.isFinite() && it >= 0 } ?: return false
+    val accuracy = fixAccuracyM?.takeIf { it.isFinite() && it >= 0 } ?: return false
+    if (offset > 30.0 || accuracy > 25.0) return false
+    return if (active.reversed) position < divergence.fromKm - 0.1 else position > divergence.toKm + 0.1
+}
