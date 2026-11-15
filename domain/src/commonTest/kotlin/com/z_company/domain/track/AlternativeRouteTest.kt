@@ -65,5 +65,11 @@ class AlternativeRouteTest {
         assertEquals(1.0, upcomingTrackChoice(base, 5.0, true, TrainParity.ODD)!!.distanceKm, 1e-9)
         assertNull(upcomingTrackChoice(base, 5.0, false, TrainParity.ODD))
         assertTrue(upcomingTrackChoice(base, 1.0, false, null)!!.choices.size == 2)
+        val blocked = div.copy(forward = TrackChoiceRules(emptyList()))
+        val later = div.copy(id = "later", fromKm = 5.0, toKm = 7.0)
+        val withBlocked = base.copy(trackDivergences = listOf(blocked, later))
+        val next = assertNotNull(upcomingTrackChoice(withBlocked, 1.0, false, TrainParity.EVEN))
+        assertEquals("d", next.divergence.id)
+        assertTrue(next.choices.isEmpty())
     }
 }

@@ -85,7 +85,6 @@ fun upcomingTrackChoice(
         if (distance < 0) return@mapNotNull null
         val rules = if (reversed) divergence.reverse else divergence.forward
         val choices = rules.available(parity)
-        if (choices.isEmpty()) return@mapNotNull null
         UpcomingTrackChoice(divergence, distance, choices, rules.select(parity, manualSelections[divergence.id]))
     }.minByOrNull { it.distanceKm }
 }
