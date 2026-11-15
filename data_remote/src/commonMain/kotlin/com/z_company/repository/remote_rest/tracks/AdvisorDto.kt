@@ -179,6 +179,7 @@ data class AdvisorSectionDto(
     val crossings: List<AdvisorCrossingDto> = emptyList(),
     val brakeTests: List<AdvisorBrakeTestDto> = emptyList(),
     val trackDivergences: List<AdvisorTrackDivergenceDto> = emptyList(),
+    val trackDivergencesInvalid: Boolean = false,
 )
 
 /**

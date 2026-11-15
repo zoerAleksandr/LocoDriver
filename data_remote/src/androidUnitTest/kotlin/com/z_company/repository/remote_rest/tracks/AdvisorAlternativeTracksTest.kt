@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private class AlternativeCache : SectionProfileCache {
@@ -18,14 +19,15 @@ private class AlternativeCache : SectionProfileCache {
     override fun retain(keepIds: Set<String>) { items.keys.retainAll(keepIds) }
 }
 
-private class AlternativeApi : AdvisorApi {
-    override suspend fun sections() = listOf(AdvisorSectionSummaryDto(id = "section", hasGeometry = true, axisHash = "hash", updatedAt = 1.0))
+private class AlternativeApi(var invalid: Boolean = false) : AdvisorApi {
+    override suspend fun sections() = listOf(AdvisorSectionSummaryDto(id = "section", hasGeometry = true, axisHash = "hash", updatedAt = if (invalid) 2.0 else 1.0))
     override suspend fun section(id: String): AdvisorSectionDto {
         val points = listOf(AdvisorGeoPointDto(0.0, 55.0, 48.0), AdvisorGeoPointDto(1.0, 55.01, 48.01))
-        return AdvisorSectionDto(id = id, axisHash = "hash", geometry = points, lengthKm = 1.0, updatedAt = 1.0,
+        return AdvisorSectionDto(id = id, axisHash = "hash", geometry = points, lengthKm = 1.0, updatedAt = if (invalid) 2.0 else 1.0,
             trackDivergences = listOf(AdvisorTrackDivergenceDto("junction", 0.0, 1.0,
                 listOf(AdvisorAlternativeTrackDto("track3", "3", points, listOf(AdvisorElementDto(0.0, 1.0, 4.0)))),
-                AdvisorTrackDirectionDto(listOf("track3"), mapOf("odd" to "track3")), AdvisorTrackDirectionDto())))
+                AdvisorTrackDirectionDto(listOf("track3"), mapOf("odd" to "track3")), AdvisorTrackDirectionDto())),
+            trackDivergencesInvalid = invalid)
     }
     override suspend fun graph(): AdvisorGraphDto = error("not needed")
     override suspend fun graphPath(fromStation: String, toStation: String): AdvisorGraphPathDto = error("not needed")
@@ -50,5 +52,15 @@ class AdvisorAlternativeTracksTest {
         val offlineRepo = SectionProfileRepository(AlternativeApi(), cache)
         val offline = assertNotNull(offlineRepo.cached("section"))
         assertEquals("3", offline.trackDivergences.single().forward.select(TrainParity.ODD)?.label)
+    }
+
+    @Test
+    fun stale_alternatives_are_not_shown_as_regular_profile() = runBlocking {
+        val cache = AlternativeCache()
+        val api = AlternativeApi()
+        assertNotNull(SectionProfileRepository(api, cache).section("section"))
+        api.invalid = true
+        assertNull(SectionProfileRepository(api, cache).section("section"))
+        assertNull(SectionProfileRepository(api, cache).cached("section"))
     }
 }

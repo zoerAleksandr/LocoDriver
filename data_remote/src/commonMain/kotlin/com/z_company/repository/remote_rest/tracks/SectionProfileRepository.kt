@@ -84,6 +84,7 @@ class SectionProfileRepository(
 
     /** Участки, которые сервер отдал, но использовать нельзя (нет оси): id -> `updatedAt`, пока он тот же - заново не качаем. */
     private val unusable = HashMap<String, Double>()
+    private val invalidAlternatives = HashSet<String>()
 
     /** После отказа сервера по лимиту (429) загрузки участков не повторяются [RATE_LIMIT_PAUSE]: повторы только продлевают блокировку. */
     private var pausedUntil: kotlin.time.TimeMark? = null
@@ -142,6 +143,10 @@ class SectionProfileRepository(
         // Кэш устарел (у списка `updatedAt` новее) или его нет - качаем независимо от [refresh]: список уже обновлён,
         // и дополнения автора участка должны доходить до карты. Сбой сети - остаётся прежний кэш.
         val fresh = download(id)
+        if (invalidAlternatives.remove(id)) {
+            memory.remove(id)
+            return null
+        }
         val result = fresh ?: cached
         result?.let { memory[id] = it }
         result?.second
@@ -350,12 +355,21 @@ class SectionProfileRepository(
         val dto = res.getOrNull() ?: return null
         failedUntil.remove(id)
         failCount.remove(id)
+        if (dto.trackDivergencesInvalid) {
+            unusable[id] = dto.updatedAt
+            invalidAlternatives.add(id)
+            // Сохраняем отметку об ошибке вместо устаревшего профиля, чтобы не показать его и после перезапуска.
+            runCatching { cache.save(id, json.encodeToString(AdvisorSectionDto.serializer(), dto)) }
+                .onFailure { runCatching { cache.remove(id) } }
+            return null
+        }
         val profile = withContext(Dispatchers.Default) { toProfile(dto) } ?: run { unusable[id] = dto.updatedAt; return null }
         runCatching { cache.save(id, json.encodeToString(AdvisorSectionDto.serializer(), dto)) }
         return dto.updatedAt to profile
     }
 
     private fun toProfile(d: AdvisorSectionDto): SectionProfile? {
+        if (d.trackDivergencesInvalid) return null
         val hash = d.axisHash ?: return null
         if (d.geometry.size < 2) return null
         return SectionProfile(
