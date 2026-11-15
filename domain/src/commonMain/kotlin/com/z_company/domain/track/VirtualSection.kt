@@ -66,6 +66,16 @@ object VirtualSection {
                 if (!inside(m.km)) continue
                 kmMarks += m.copy(km = mapKm(m.km), dir = if (t.reverse) -m.dir else m.dir)
             }
+            // На границе обрезанного ребра действующая отметка может находиться раньше
+            // диапазона. Переносим её в начало фрагмента, иначе километраж теряется.
+            if (owner.kmMarks.none { abs(it.km - t.startKm) < 1e-9 }) {
+                val active = owner.kmMarks.filter { it.km <= t.startKm }.maxByOrNull { it.km }
+                    ?: owner.kmMarks.minByOrNull { it.km }
+                val absKm = KmMarks.toAbs(owner.kmMarks, t.startKm)
+                if (active != null && absKm != null) {
+                    kmMarks += KmMark(offset, absKm, if (t.reverse) -active.dir else active.dir, active.note)
+                }
+            }
             for (st in owner.stations) {
                 if (!inside(st.km)) continue
                 stations += st.copy(km = mapKm(st.km))

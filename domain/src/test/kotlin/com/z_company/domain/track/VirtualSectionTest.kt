@@ -86,6 +86,21 @@ class VirtualSectionTest {
         assertEquals(1, v.elements.size)
         assertEquals(0.0, v.elements[0].startKm, 1e-9)
         assertEquals(5.0, v.elements[0].endKm, 1e-9)
+        assertEquals(105.0, KmMarks.toAbs(v.kmMarks, 0.0)!!, 1e-9)
+    }
+
+    @Test
+    fun alternative_path_preserves_lengths_and_mileage_in_both_directions() {
+        val alternate = section("alternate", 3.0, 5.0)
+        val route = AlternativeRoute("third-track", 2.0, 4.0, alternate)
+        val forward = assertNotNull(AlternativeRouteComposer.compose(s1, route, false))
+        assertEquals(11.0, forward.lengthKm, 1e-9)
+        assertEquals(100.0, KmMarks.toAbs(forward.kmMarks, 2.0)!!, 1e-9)
+        assertEquals(104.0, KmMarks.toAbs(forward.kmMarks, 5.0)!!, 1e-9)
+        val reverse = assertNotNull(AlternativeRouteComposer.compose(s1, route, true))
+        assertEquals(11.0, reverse.lengthKm, 1e-9)
+        assertEquals(103.0, KmMarks.toAbs(reverse.kmMarks, 6.0)!!, 1e-9)
+        assertEquals(-5.0, reverse.elements.first { it.startKm >= 6.0 && it.endKm <= 9.0 && it.gradePermille == -5.0 }.gradePermille, 1e-9)
     }
 
     @Test
