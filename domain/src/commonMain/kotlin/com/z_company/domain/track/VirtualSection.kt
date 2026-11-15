@@ -30,6 +30,7 @@ object VirtualSection {
         val signals = ArrayList<TrackSignal>()
         val crossings = ArrayList<SectionCrossing>()
         val brakeTests = ArrayList<SectionBrakeTest>()
+        val divergences = ArrayList<SectionTrackDivergence>()
         var offset = 0.0
         for (t in traversals) {
             val owner = sectionsById[t.edge.sectionId] ?: return null
@@ -37,6 +38,27 @@ object VirtualSection {
             val hi = max(t.startKm, t.endKm)
             fun mapKm(km: Double): Double = offset + if (t.reverse) (t.startKm - km) else (km - t.startKm)
             fun inside(km: Double): Boolean = km >= lo - EDGE_EPS_KM && km <= hi + EDGE_EPS_KM
+
+            for (divergence in owner.trackDivergences) {
+                if (divergence.toKm <= lo + 1e-9 || divergence.fromKm >= hi - 1e-9) continue
+                // Нельзя незаметно отбрасывать часть развилки на границе виртуального участка.
+                if (divergence.fromKm < lo - 1e-9 || divergence.toKm > hi + 1e-9) return null
+                val virtualFrom = min(mapKm(divergence.fromKm), mapKm(divergence.toKm))
+                val virtualTo = max(mapKm(divergence.fromKm), mapKm(divergence.toKm))
+                val tracks = divergence.tracks.mapValues { (_, route) ->
+                    val original = route.profile
+                    val profile = if (!t.reverse) original else {
+                        val edge = GraphEdge("${t.edge.id}:${divergence.id}:${route.id}", original.id,
+                            0.0, original.lengthKm, "a", "b", original.lengthKm)
+                        compose(listOf(EdgeTraversal(edge, original.lengthKm, 0.0)), mapOf(original.id to original))
+                            ?: return null
+                    }
+                    route.copy(fromKm = virtualFrom, toKm = virtualTo, profile = profile)
+                }
+                divergences += divergence.copy(fromKm = virtualFrom, toKm = virtualTo, tracks = tracks,
+                    forward = if (t.reverse) divergence.reverse else divergence.forward,
+                    reverse = if (t.reverse) divergence.forward else divergence.reverse)
+            }
 
             // Ось: границы с интерполяцией + внутренние точки; в обратную сторону порядок разворачивается.
             val slice = ArrayList<Pair<Double, Pair<Double, Double>>>()
@@ -118,6 +140,7 @@ object VirtualSection {
             signals = dedupeBy(signals, { it.km }, { it.label }),
             crossings = dedupeBy(crossings, { it.km }, { it.label }),
             brakeTests = dedupeBy(brakeTests, { it.km }, { it.label }),
+            trackDivergences = divergences.sortedBy { it.fromKm },
         )
     }
 
