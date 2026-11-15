@@ -85,7 +85,7 @@ object VirtualSection {
             }
 
             for (m in owner.kmMarks) {
-                if (!inside(m.km)) continue
+                if (m.km < lo - 1e-9 || m.km > hi + 1e-9) continue
                 kmMarks += m.copy(km = mapKm(m.km), dir = if (t.reverse) -m.dir else m.dir)
             }
             // На границе обрезанного ребра действующая отметка может находиться раньше

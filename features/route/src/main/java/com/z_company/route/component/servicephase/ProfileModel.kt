@@ -8,6 +8,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.z_company.domain.track.Calibration
+import com.z_company.domain.track.ActiveTrackChoice
+import com.z_company.domain.track.AlternativeRouteComposer
+import com.z_company.domain.track.TrackChoice
+import com.z_company.domain.track.TrainParity
+import com.z_company.domain.track.hasExitedTrackDivergence
+import com.z_company.domain.track.upcomingTrackChoice
 import com.z_company.domain.track.ElevationLine
 import com.z_company.domain.track.EdgeTraversal
 import com.z_company.domain.track.Branches
@@ -67,7 +73,7 @@ internal class SectionRow(val summary: SectionSummary, val distanceM: Double?, v
 internal data class ProfileTrain(val id: String, val number: String?, val lengthM: Int?, val routeId: String = "")
 
 /** Что показывать вместо графика, когда рисовать нечего. */
-internal enum class ProfileEmpty { LOADING, NO_LOCATION, NO_SECTIONS, OFF_RAILS, NO_NEARBY, NO_DATA, NEED_LOGIN }
+internal enum class ProfileEmpty { LOADING, NO_LOCATION, NO_SECTIONS, OFF_RAILS, NO_NEARBY, NO_DATA, NEED_LOGIN, TRACK_CHOICE }
 
 /**
  * Состояние «Профиля пути» на карте: загруженные участки, выбранный участок (по положению либо вручную), направление и
@@ -181,6 +187,66 @@ internal class ProfileModel(
         private set
     var position by mutableStateOf<LivePosition?>(null)
         private set
+
+    data class TrackChoiceView(val divergenceId: String, val distanceKm: Double, val choices: List<TrackChoice>, val selectedId: String?, val available: Boolean)
+    var trackChoiceView by mutableStateOf<TrackChoiceView?>(null)
+        private set
+    private var activeTrackChoice: ActiveTrackChoice? = null
+    private var composedTrackKey: String? = null
+    private var composedTrack: SectionProfile? = null
+    private var unresolvedTrackInside by mutableStateOf(false)
+
+    private fun trackBase(): SectionProfile? {
+        val id = currentId() ?: return null
+        return sections.firstOrNull { it.id == id } ?: virtualSection?.takeIf { it.id == id }
+    }
+
+    private fun updateTrackChoice(base: SectionProfile, fix: GeoFix) {
+        val reversed = reversedNow(base)
+        val directionKnown = manualReversed != null || motionReversed != null || LegMatch.reversed(base, stopNames) != null
+        var active = activeTrackChoice
+        if (active != null && (active.sectionId != base.id || active.reversed != reversed || base.trackDivergences.none { it.id == active.divergenceId })) {
+            active = null
+        }
+        val projection = base.axis.locator.project(fix.latitude, fix.longitude)
+        if (active != null && hasExitedTrackDivergence(active, base, projection?.kmM?.div(1000), projection?.offsetM, fix.accuracyMeters?.toDouble())) active = null
+        val parity = when (SignalRules.parityOfTrainNumber(train?.number)?.track) {
+            SignalTrack.EVEN -> TrainParity.EVEN
+            SignalTrack.ODD -> TrainParity.ODD
+            else -> null
+        }
+        val accuracy = fix.accuracyMeters
+        val validFix = projection != null && projection.offsetM <= 100.0 && (accuracy == null || accuracy <= 50f)
+        val upcoming = if (directionKnown && validFix) upcomingTrackChoice(base, projection!!.kmM / 1000.0, reversed, parity) else null
+        val defaultChoice = upcoming?.selected
+        if (active == null && upcoming != null && upcoming.distanceKm <= 10.0 && defaultChoice != null) {
+            active = ActiveTrackChoice(base.id, upcoming.divergence.id, defaultChoice.id, reversed)
+        }
+        activeTrackChoice = active
+        val inside = if (directionKnown && validFix) base.trackDivergences.firstOrNull {
+            projection!!.kmM / 1000.0 > it.fromKm && projection.kmM / 1000.0 < it.toKm
+        } else null
+        val divergence = active?.let { choice -> base.trackDivergences.firstOrNull { it.id == choice.divergenceId } }
+            ?: inside ?: upcoming?.takeIf { it.distanceKm <= 10.0 }?.divergence
+        unresolvedTrackInside = active == null && inside != null
+        if (divergence == null) {
+            trackChoiceView = null
+            return
+        }
+        val rules = if (reversed) divergence.reverse else divergence.forward
+        val distance = if (projection == null) 0.0 else (if (reversed) projection.kmM / 1000.0 - divergence.toKm else divergence.fromKm - projection.kmM / 1000.0).coerceAtLeast(0.0)
+        trackChoiceView = TrackChoiceView(divergence.id, distance, rules.available(parity), active?.trackId, true)
+    }
+
+    fun chooseAlternativeTrack(id: String) {
+        val base = trackBase() ?: return
+        val view = trackChoiceView ?: return
+        if (view.choices.none { it.id == id }) return
+        activeTrackChoice = ActiveTrackChoice(base.id, view.divergenceId, id, reversedNow(base))
+        unresolvedTrackInside = false
+        trackChoiceView = view.copy(selectedId = id, available = true)
+        rebuild()
+    }
 
     /** Названия станций плеча поезда по порядку (отправление ... прибытие); меньше двух - плеча нет. */
     var stopNames: List<String> = emptyList()
@@ -753,6 +819,7 @@ internal class ProfileModel(
             section == null && loadingNear -> ProfileEmpty.LOADING
             section == null && offRails == true -> ProfileEmpty.OFF_RAILS
             section == null -> ProfileEmpty.NO_NEARBY
+            unresolvedTrackInside || trackChoiceView?.available == false -> ProfileEmpty.TRACK_CHOICE
             section?.hasProfile != true -> ProfileEmpty.NO_DATA
             else -> null
         }
@@ -859,7 +926,8 @@ internal class ProfileModel(
         if (section == null || position?.offRoute == true) checkRails(fix, timeMs) else offRails = false
         if (sections.isEmpty()) return
         fetchGraphOnce()
-        if (manualId == null) autoPick(fix)
+        if (manualId == null && activeTrackChoice == null) autoPick(fix)
+        trackBase()?.let { updateTrackChoice(it, fix) }
         ensureLive()
         val l = live ?: return
         val p = l.onFix(timeMs, fix.latitude, fix.longitude, speedKmh, fix.accuracyMeters)
@@ -871,7 +939,7 @@ internal class ProfileModel(
         announceWarnings(p, timeMs)
         announceCrossings(p)
         // Участок выбран автоматически, а мы вне его оси - возможно, поезд уехал на другой участок: подберём заново.
-        if (manualId == null && p?.offRoute == true) autoPick(fix, force = true)
+        if (manualId == null && activeTrackChoice == null && p?.offRoute == true) autoPick(fix, force = true)
     }
 
     /**
@@ -1313,10 +1381,19 @@ internal class ProfileModel(
 
     private fun ensureLive() {
         val id = currentId() ?: run { live = null; position = null; return }
-        val s = sections.firstOrNull { it.id == id }
+        val base = sections.firstOrNull { it.id == id }
             ?: virtualSection?.takeIf { it.id == id }
             ?: run { live = null; position = null; return }
-        val rev = reversedNow(s)
+        val rev = reversedNow(base)
+        val choice = activeTrackChoice?.takeIf { it.sectionId == id && it.reversed == rev }
+        val route = choice?.let { c -> base.trackDivergences.firstOrNull { it.id == c.divergenceId }?.tracks?.get(c.trackId) }
+        val key = route?.let { "$id|${base.axisHash}|${it.id}|${it.profile.axisHash}" }
+        if (key != composedTrackKey) {
+            composedTrack = route?.let { AlternativeRouteComposer.compose(base, it, false) }
+            composedTrackKey = key
+        }
+        val s = composedTrack?.takeIf { key != null } ?: base
+        if (route != null && composedTrack == null) trackChoiceView = trackChoiceView?.copy(available = false)
         val cur = live
         if (cur == null || cur.section.id != s.id || cur.reversed != rev || cur.section !== s) {
             // Поворот карты или смена участка: кнопки (путь светофоров, чётность) принимают стандартное для
@@ -1338,6 +1415,16 @@ internal class ProfileModel(
     private fun refreshAxisRange() {
         val l = live ?: return
         l.legAxisRange = LegMatch.axisRange(l.section, legStopNames()) ?: factAxisRange(l.section, l.reversed)
+        val view = trackChoiceView
+        val base = trackBase()
+        val pending = view?.takeIf { it.selectedId == null || !it.available }
+            ?.let { v -> base?.trackDivergences?.firstOrNull { it.id == v.divergenceId } }
+        if (pending != null && base != null && l.section.id == base.id) {
+            val range = l.legAxisRange ?: (0.0..base.lengthKm)
+            val low = if (l.reversed) maxOf(range.start, pending.toKm) else range.start
+            val high = if (l.reversed) range.endInclusive else minOf(range.endInclusive, pending.fromKm)
+            if (high > low) l.legAxisRange = low..high
+        }
         // Чипы веток и превью - по реальному участку «по факту» (не по превью/плечу).
         if (!l.section.id.startsWith("virtual:")) factBaseId = l.section.id
         scope.launch { refreshGraphAhead() }

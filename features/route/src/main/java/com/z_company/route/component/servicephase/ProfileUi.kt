@@ -48,6 +48,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.z_company.domain.track.Calibration
 import com.z_company.domain.track.KmGrid
 import com.z_company.domain.track.ProfileWindow
@@ -122,6 +124,7 @@ private fun emptyBase(model: ProfileModel): String = when (model.emptyReason) {
     ProfileEmpty.NEED_LOGIN -> "Профиль пути доступен после входа в аккаунт. Войдите в приложение (Профиль) — участки загрузятся."
     ProfileEmpty.OFF_RAILS -> "Вы находитесь вне путей."
     ProfileEmpty.NO_DATA -> "Для участка «${model.section?.name.orEmpty()}» данные профиля собираются. Скоро профиль появится."
+    ProfileEmpty.TRACK_CHOICE -> "Выберите путь, чтобы увидеть его профиль."
     null -> ""
 }
 
@@ -146,6 +149,24 @@ internal fun BranchChipsRow(model: ProfileModel, modifier: Modifier = Modifier) 
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 maxLines = 1,
             )
+        }
+    }
+}
+
+@Composable
+internal fun AlternativeTrackChoices(model: ProfileModel, modifier: Modifier = Modifier) {
+    val view = model.trackChoiceView ?: return
+    if (view.choices.size == 1 && view.selectedId != null && view.available) return
+    Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(if (!view.available) "Профиль пути недоступен" else if (view.choices.isEmpty()) "Нет доступного пути" else "Путь:",
+            style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
+        view.choices.forEach { choice ->
+            val selected = choice.id == view.selectedId
+            Text(choice.label, style = Pst.sans.copy(fontSize = 12.sp),
+                color = if (selected) Pst.onAccent else Pst.text,
+                modifier = Modifier.background(if (selected) Pst.accent else Pst.bgSubtle, RoundedCornerShape(8.dp))
+                    .clickable { model.chooseAlternativeTrack(choice.id) }.padding(horizontal = 10.dp, vertical = 4.dp))
         }
     }
 }
@@ -177,6 +198,7 @@ internal fun ProfileStrip(
                 .clickable(enabled = reason == null && live != null, onClickLabel = "Профиль пути на весь экран", onClick = onExpand),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            AlternativeTrackChoices(model)
             if (reason == null && live != null) {
                 val pos = model.position
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -744,6 +766,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                 ) { PstIcon(PstIcons.Warning, 20.dp, if (canWarn) Pst.text else Pst.textMuted) }
             }
             // Скорость и качество GPS занимают строку под шапкой; качество GPS показывается только при проблемах сигнала.
+            AlternativeTrackChoices(model, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp))
             if (speedKmh != null || gnss != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
