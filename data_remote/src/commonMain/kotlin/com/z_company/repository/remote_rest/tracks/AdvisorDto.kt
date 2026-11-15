@@ -131,6 +131,35 @@ data class AdvisorBrakeTestDto(
 @Serializable
 data class AdvisorGeoPointDto(val km: Double, val lat: Double, val lon: Double)
 
+@Serializable
+data class AdvisorAlternativeTrackDto(
+    val id: String,
+    val label: String,
+    val geometry: List<AdvisorGeoPointDto> = emptyList(),
+    val elements: List<AdvisorElementDto> = emptyList(),
+    val kmMarks: List<AdvisorKmMarkDto> = emptyList(),
+    val stations: List<AdvisorStationDto> = emptyList(),
+    val signals: List<AdvisorSignalDto> = emptyList(),
+    val crossings: List<AdvisorCrossingDto> = emptyList(),
+    val brakeTests: List<AdvisorBrakeTestDto> = emptyList(),
+)
+
+@Serializable
+data class AdvisorTrackDirectionDto(
+    val available: List<String> = emptyList(),
+    val defaults: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class AdvisorTrackDivergenceDto(
+    val id: String,
+    val fromKm: Double,
+    val toKm: Double,
+    val tracks: List<AdvisorAlternativeTrackDto> = emptyList(),
+    val forward: AdvisorTrackDirectionDto = AdvisorTrackDirectionDto(),
+    val reverse: AdvisorTrackDirectionDto = AdvisorTrackDirectionDto(),
+)
+
 /** `GET /v1/advisor/sections/{id}`: ось участка и её хэш. */
 @Serializable
 data class AdvisorSectionDto(
@@ -149,6 +178,7 @@ data class AdvisorSectionDto(
     val signals: List<AdvisorSignalDto> = emptyList(),
     val crossings: List<AdvisorCrossingDto> = emptyList(),
     val brakeTests: List<AdvisorBrakeTestDto> = emptyList(),
+    val trackDivergences: List<AdvisorTrackDivergenceDto> = emptyList(),
 )
 
 /**
