@@ -755,6 +755,9 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                         SignalTrackSwitch(model)
                         ParitySwitch(model)
                     }                }
+                if (reason == ProfileEmpty.TRACK_CHOICE && live != null) {
+                    StripButton("Сменить направление", { model.toggleDirection() }) { PstIcon(PstIcons.Swap, 20.dp, Pst.text) }
+                }
                 // «ДУ-61» (предупреждения): видна всегда; без выбранного участка - пояснение вместо окна.
                 val canWarn = model.canEditWarnings
                 Box(
@@ -894,7 +897,10 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
 @Composable
 private fun SignalTrackSwitch(model: ProfileModel) {
     val current = model.signalTrack
-    HeaderToggle(if (current == SignalTrack.ODD) "1П" else "2П") {
+    val label = if (model.usesAlternativeTrack) {
+        if (current == SignalTrack.ODD) "Н" else "Ч"
+    } else if (current == SignalTrack.ODD) "1П" else "2П"
+    HeaderToggle(label) {
         model.chooseSignalTrack(if (current == SignalTrack.ODD) SignalTrack.EVEN else SignalTrack.ODD)
     }
 }

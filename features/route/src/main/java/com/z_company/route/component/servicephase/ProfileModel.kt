@@ -209,6 +209,7 @@ internal class ProfileModel(
     private var activeTrackChoice: ActiveTrackChoice? = null
     private var composedTrackKey: String? = null
     private var composedTrack: SectionProfile? = null
+    val usesAlternativeTrack: Boolean get() = activeTrackChoice != null && composedTrack != null
     private var unresolvedTrackInside by mutableStateOf(false)
 
     private fun trackBase(): SectionProfile? {
