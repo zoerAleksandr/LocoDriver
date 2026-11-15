@@ -21,14 +21,15 @@ data class TrackChoiceRules(
         require(defaults.all { (parity, id) -> choices.any { it.id == id && parity in it.allowedParities } })
     }
 
-    fun available(parity: TrainParity): List<TrackChoice> = choices.filter { parity in it.allowedParities }
+    fun available(parity: TrainParity?): List<TrackChoice> = choices.filter { parity == null || parity in it.allowedParities }
 
     /** Явный выбор имеет приоритет; при неоднозначности без настройки возвращается null. */
-    fun select(parity: TrainParity, selectedId: String? = null): TrackChoice? {
+    fun select(parity: TrainParity?, selectedId: String? = null): TrackChoice? {
         val available = available(parity)
         if (selectedId != null) return available.firstOrNull { it.id == selectedId }
         if (available.size == 1) return available.single()
-        return available.firstOrNull { it.id == defaults[parity] }
+        val defaultId = parity?.let { defaults[it] }
+        return available.firstOrNull { it.id == defaultId }
     }
 }
 
@@ -60,5 +61,31 @@ fun nextTrackJunction(
             distance,
             if (reversed) junction.reverseRules else junction.forwardRules,
         )
+    }.minByOrNull { it.distanceKm }
+}
+
+/** Ближайшее расхождение на текущей оси и доступные при подходе пути. */
+data class UpcomingTrackChoice(
+    val divergence: SectionTrackDivergence,
+    val distanceKm: Double,
+    val choices: List<TrackChoice>,
+    val selected: TrackChoice?,
+)
+
+fun upcomingTrackChoice(
+    section: SectionProfile,
+    positionKm: Double,
+    reversed: Boolean,
+    parity: TrainParity?,
+    manualSelections: Map<String, String> = emptyMap(),
+): UpcomingTrackChoice? {
+    if (!positionKm.isFinite()) return null
+    return section.trackDivergences.mapNotNull { divergence ->
+        val distance = if (reversed) positionKm - divergence.toKm else divergence.fromKm - positionKm
+        if (distance < 0) return@mapNotNull null
+        val rules = if (reversed) divergence.reverse else divergence.forward
+        val choices = rules.available(parity)
+        if (choices.isEmpty()) return@mapNotNull null
+        UpcomingTrackChoice(divergence, distance, choices, rules.select(parity, manualSelections[divergence.id]))
     }.minByOrNull { it.distanceKm }
 }

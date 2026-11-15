@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class AlternativeRouteTest {
     private fun section(id: String, length: Double, grade: Double) = SectionProfile(
@@ -45,5 +46,21 @@ class AlternativeRouteTest {
         assertEquals(forward, mapped.reverse)
         assertEquals(-5.0, mapped.tracks.getValue("3").profile.elements.single().gradePermille, 1e-9)
         assertNull(VirtualSection.compose(listOf(EdgeTraversal(edge, 3.0, 10.0)), mapOf(base.id to base)))
+    }
+
+    @Test
+    fun choice_uses_local_defaults_only_when_parity_is_known() {
+        val track = section("3", 3.0, 1.0)
+        val choices = listOf("3", "4").map { TrackChoice(it, it, TrainParity.entries.toSet()) }
+        val rules = TrackChoiceRules(choices, mapOf(TrainParity.EVEN to "4", TrainParity.ODD to "3"))
+        val div = SectionTrackDivergence("d", 2.0, 4.0,
+            choices.associate { it.id to AlternativeRoute(it.id, 2.0, 4.0, track) }, rules, rules)
+        val base = section("base", 10.0, 1.0).copy(trackDivergences = listOf(div))
+        assertEquals("4", upcomingTrackChoice(base, 1.0, false, TrainParity.EVEN)?.selected?.id)
+        assertNull(upcomingTrackChoice(base, 1.0, false, null)?.selected)
+        assertEquals("3", upcomingTrackChoice(base, 1.0, false, TrainParity.EVEN, mapOf("d" to "3"))?.selected?.id)
+        assertEquals(1.0, upcomingTrackChoice(base, 5.0, true, TrainParity.ODD)!!.distanceKm, 1e-9)
+        assertNull(upcomingTrackChoice(base, 5.0, false, TrainParity.ODD))
+        assertTrue(upcomingTrackChoice(base, 1.0, false, null)!!.choices.size == 2)
     }
 }
