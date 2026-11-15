@@ -91,7 +91,9 @@ class VirtualSectionTest {
 
     @Test
     fun alternative_path_preserves_lengths_and_mileage_in_both_directions() {
-        val alternate = section("alternate", 3.0, 5.0)
+        val alternate = section("alternate", 3.0, 5.0).copy(axis = SectionAxis("alternate", "halternate", listOf(
+            AxisPoint(0.0, 55.04, 30.04), AxisPoint(3.0, 55.08, 30.08),
+        )))
         val route = AlternativeRoute("third-track", 2.0, 4.0, alternate)
         val forward = assertNotNull(AlternativeRouteComposer.compose(s1, route, false))
         assertEquals(11.0, forward.lengthKm, 1e-9)

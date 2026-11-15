@@ -19,6 +19,14 @@ data class SectionTrackDivergence(
 
 /** Собирает ось по выбранному пути с сохранением его собственного километража. */
 object AlternativeRouteComposer {
+    private const val MAX_JOIN_DISTANCE_M = 75.0
+
+    private fun joinDistance(a: Pair<Double, Double>, b: Pair<Double, Double>): Double {
+        val dy = (a.first - b.first) * FlatMetric.M_PER_DEG_LAT
+        val dx = (a.second - b.second) * FlatMetric.kx((a.first + b.first) / 2)
+        return kotlin.math.sqrt(dx * dx + dy * dy)
+    }
+
     fun compose(base: SectionProfile, alternative: AlternativeRoute, reversed: Boolean): SectionProfile? {
         val start = alternative.fromKm
         val end = alternative.toKm
@@ -27,6 +35,12 @@ object AlternativeRouteComposer {
             start < 0 || end <= start || end > base.lengthKm || branch.lengthKm <= 0 ||
             branch.id == base.id || base.axis.points.size < 2 || branch.axis.points.size < 2
         ) return null
+        val baseStart = base.axis.latLonAt(start) ?: return null
+        val baseEnd = base.axis.latLonAt(end) ?: return null
+        val branchStart = branch.axis.latLonAt(0.0) ?: return null
+        val branchEnd = branch.axis.latLonAt(branch.lengthKm) ?: return null
+        if (joinDistance(baseStart, branchStart) > MAX_JOIN_DISTANCE_M ||
+            joinDistance(baseEnd, branchEnd) > MAX_JOIN_DISTANCE_M) return null
 
         fun traversal(owner: SectionProfile, from: Double, to: Double, suffix: String): EdgeTraversal {
             val edge = GraphEdge("${alternative.id}:$suffix", owner.id, minOf(from, to), maxOf(from, to),
