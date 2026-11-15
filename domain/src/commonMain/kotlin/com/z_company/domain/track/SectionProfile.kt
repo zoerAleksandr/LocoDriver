@@ -53,6 +53,7 @@ data class SectionProfile(
     val crossings: List<SectionCrossing> = emptyList(),
     /** Места опробования тормозов на оси; пусто - данных нет. */
     val brakeTests: List<SectionBrakeTest> = emptyList(),
+    val trackDivergences: List<SectionTrackDivergence> = emptyList(),
 ) {
     /** Есть ли что рисовать: хотя бы один элемент профиля. Иначе - «данные профиля собираются». */
     val hasProfile: Boolean get() = elements.any { !it.noData }

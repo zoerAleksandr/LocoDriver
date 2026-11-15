@@ -1,6 +1,11 @@
 package com.z_company.repository.remote_rest.tracks
 
 import com.z_company.domain.track.AxisPoint
+import com.z_company.domain.track.AlternativeRoute
+import com.z_company.domain.track.SectionTrackDivergence
+import com.z_company.domain.track.TrackChoice
+import com.z_company.domain.track.TrackChoiceRules
+import com.z_company.domain.track.TrainParity
 import com.z_company.domain.track.EdgeTraversal
 import com.z_company.domain.track.GraphEdge
 import com.z_company.domain.track.GraphNode
@@ -380,6 +385,34 @@ class SectionProfileRepository(
             }.sortedBy { it.km },
             crossings = d.crossings.map { SectionCrossing(it.km, it.label, it.kind) }.sortedBy { it.km },
             brakeTests = d.brakeTests.map { SectionBrakeTest(it.km, it.label, it.kind) }.sortedBy { it.km },
+            trackDivergences = d.trackDivergences.map { divergence ->
+                runCatching {
+                    require(divergence.fromKm >= 0 && divergence.toKm > divergence.fromKm && divergence.toKm <= d.lengthKm)
+                    val tracks = divergence.tracks.associate { track ->
+                        val id = "${d.id}:${divergence.id}:${track.id}"
+                        val trackDto = d.copy(id = id, axisHash = "$hash:${divergence.id}:${track.id}:${d.version}",
+                            name = "Путь ${track.label}", lengthKm = track.geometry.last().km,
+                            geometry = track.geometry, elements = track.elements, kmMarks = track.kmMarks,
+                            stations = track.stations, signals = track.signals, crossings = track.crossings,
+                            brakeTests = track.brakeTests, trackDivergences = emptyList())
+                        track.id to (toProfile(trackDto) ?: error("Нет оси пути"))
+                    }
+                    require(tracks.size == divergence.tracks.size)
+                    fun rules(input: AdvisorTrackDirectionDto): TrackChoiceRules {
+                        val choices = input.available.map { id ->
+                            val label = divergence.tracks.first { it.id == id }.label
+                            TrackChoice(id, label, setOf(TrainParity.EVEN, TrainParity.ODD))
+                        }
+                        val defaults = input.defaults.map { (parity, id) ->
+                            (when (parity) { "even" -> TrainParity.EVEN; "odd" -> TrainParity.ODD; else -> error("Неизвестное направление") }) to id
+                        }.toMap()
+                        return TrackChoiceRules(choices, defaults)
+                    }
+                    SectionTrackDivergence(divergence.id, divergence.fromKm, divergence.toKm,
+                        tracks.mapValues { (id, profile) -> AlternativeRoute(id, divergence.fromKm, divergence.toKm, profile) },
+                        rules(divergence.forward), rules(divergence.reverse))
+                }.getOrElse { return null }
+            },
         )
     }
 

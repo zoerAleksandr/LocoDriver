@@ -8,6 +8,15 @@ data class AlternativeRoute(
     val profile: SectionProfile,
 )
 
+data class SectionTrackDivergence(
+    val id: String,
+    val fromKm: Double,
+    val toKm: Double,
+    val tracks: Map<String, AlternativeRoute>,
+    val forward: TrackChoiceRules,
+    val reverse: TrackChoiceRules,
+)
+
 /** Собирает ось по выбранному пути с сохранением его собственного километража. */
 object AlternativeRouteComposer {
     fun compose(base: SectionProfile, alternative: AlternativeRoute, reversed: Boolean): SectionProfile? {
