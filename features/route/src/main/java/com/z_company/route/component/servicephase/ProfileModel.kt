@@ -219,13 +219,22 @@ internal class ProfileModel(
         val validFix = projection != null && projection.offsetM <= 100.0 && (accuracy == null || accuracy <= 50f)
         val upcoming = if (directionKnown && validFix) upcomingTrackChoice(base, projection!!.kmM / 1000.0, reversed, parity) else null
         val defaultChoice = upcoming?.selected
-        if (active == null && upcoming != null && upcoming.distanceKm <= 10.0 && defaultChoice != null) {
+        val insideOnBase = if (directionKnown && validFix) base.trackDivergences.firstOrNull {
+            projection!!.kmM / 1000.0 > it.fromKm && projection.kmM / 1000.0 < it.toKm
+        } else null
+        val insideOnAlternative = if (directionKnown && (accuracy == null || accuracy <= 25f)) {
+            base.trackDivergences.filter { divergence ->
+                divergence.tracks.values.any { route ->
+                    val hit = route.profile.axis.locator.project(fix.latitude, fix.longitude)
+                    hit != null && hit.offsetM <= 30.0 && hit.kmM > 100 && hit.kmM < route.profile.lengthKm * 1000 - 100
+                }
+            }.singleOrNull()
+        } else null
+        val inside = insideOnBase ?: insideOnAlternative
+        if (active == null && inside == null && upcoming != null && upcoming.distanceKm <= 10.0 && defaultChoice != null) {
             active = ActiveTrackChoice(base.id, upcoming.divergence.id, defaultChoice.id, reversed)
         }
         activeTrackChoice = active
-        val inside = if (directionKnown && validFix) base.trackDivergences.firstOrNull {
-            projection!!.kmM / 1000.0 > it.fromKm && projection.kmM / 1000.0 < it.toKm
-        } else null
         val divergence = active?.let { choice -> base.trackDivergences.firstOrNull { it.id == choice.divergenceId } }
             ?: inside ?: upcoming?.takeIf { it.distanceKm <= 10.0 }?.divergence
         unresolvedTrackInside = active == null && inside != null
@@ -1356,7 +1365,10 @@ internal class ProfileModel(
         if (branchPreview != null) return
         if (!force && autoId != null && live?.position?.offRoute != true) return
         val names = legStopNames()
-        val near = SectionPicker.nearest(sections.map { it.axis }, fix.latitude, fix.longitude)
+        val axes = sections.flatMap { section -> listOf(section.axis) + section.trackDivergences.flatMap { d -> d.tracks.values.map { it.profile.axis } } }
+        val owners = sections.flatMap { section -> (listOf(section.axis) + section.trackDivergences.flatMap { d -> d.tracks.values.map { it.profile.axis } }).map { it.sectionId to section.id } }.toMap()
+        val near = SectionPicker.nearest(axes, fix.latitude, fix.longitude, limit = axes.size.coerceAtLeast(1))
+            .map { it.copy(sectionId = owners[it.sectionId] ?: it.sectionId) }.distinctBy { it.sectionId }.take(10)
         // Ни одного участка рядом с положением (GPS вне путей или локации нет): держимся за плечо/виртуальный участок.
         if (near.isEmpty()) { autoId = legSectionId() ?: virtualSection?.id ?: autoId; return }
         // Среди близких предпочитаем участок, на котором есть станции плеча.
