@@ -15,6 +15,38 @@ class SealedCacheTest {
     }
 
     @Test
+    fun invalidation_survives_offline_rollback_and_restart() {
+        val dir = createTempDir("invalid-section")
+        val key = seal()
+        val cache = FileSectionProfileCache(dir, key)
+        cache.save("s1", "old")
+        cache.beginOfflineReplace("s1")
+        cache.markInvalid("s1")
+        cache.save("s1", "new")
+        cache.rollbackOfflineReplace("s1")
+        assertNull(cache.load("s1"))
+        val reopened = FileSectionProfileCache(dir, key)
+        assertNull(reopened.load("s1"))
+        reopened.save("s1", "valid")
+        assertEquals("valid", reopened.load("s1"))
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun valid_commit_clears_invalidation() {
+        val dir = createTempDir("invalid-section-commit")
+        val cache = FileSectionProfileCache(dir, seal())
+        cache.save("s1", "old")
+        cache.markInvalid("s1")
+        cache.beginOfflineReplace("s1")
+        cache.save("s1", "valid")
+        assertNull(cache.load("s1"))
+        cache.commitOfflineReplace("s1")
+        assertEquals("valid", cache.load("s1"))
+        dir.deleteRecursively()
+    }
+
+    @Test
     fun roundTripAndOtherKeyCannotOpen() {
         val a = seal()
         val blob = a.seal("{\"lat\":59.1234}".encodeToByteArray())

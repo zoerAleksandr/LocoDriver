@@ -135,12 +135,27 @@ internal class ProfileModel(
         lengthStore?.set(trainId, meters)
         lengthTick++
     }
-    fun chooseTrain(id: String) { selectedTrainId = id }
+    fun chooseTrain(id: String) {
+        val before = train?.let { it.id to it.number }
+        selectedTrainId = id
+        if (before != train?.let { it.id to it.number }) refreshTrackChoice()
+    }
     fun initTrains(list: List<ProfileTrain>, initialId: String?) {
+        val before = train?.let { it.id to it.number }
         trains = list
         if (selectedTrainId == null || list.none { it.id == selectedTrainId }) {
             selectedTrainId = initialId?.takeIf { id -> list.any { it.id == id } } ?: list.lastOrNull()?.id
         }
+        if (before != train?.let { it.id to it.number }) refreshTrackChoice()
+    }
+
+    private fun refreshTrackChoice() {
+        activeTrackChoice = null
+        trackChoiceView = null
+        unresolvedTrackInside = false
+        val fix = lastFix
+        if (fix != null) trackBase()?.let { updateTrackChoice(it, fix) }
+        rebuild()
     }
 
     /** Участок, выбранный пользователем; null - подбирается автоматически по положению и плечу. */
@@ -205,7 +220,8 @@ internal class ProfileModel(
         val reversed = reversedNow(base)
         val directionKnown = manualReversed != null || motionReversed != null || LegMatch.reversed(base, stopNames) != null
         var active = activeTrackChoice
-        if (active != null && (active.sectionId != base.id || active.reversed != reversed || base.trackDivergences.none { it.id == active.divergenceId })) {
+        if (active != null && (active.sectionId != base.id || active.reversed != reversed || active.trainId != train?.id ||
+                    active.trainNumber != train?.number || base.trackDivergences.none { it.id == active.divergenceId })) {
             active = null
         }
         val projection = base.axis.locator.project(fix.latitude, fix.longitude)
@@ -219,10 +235,10 @@ internal class ProfileModel(
         val validFix = projection != null && projection.offsetM <= 100.0 && (accuracy == null || accuracy <= 50f)
         val upcoming = if (directionKnown && validFix) upcomingTrackChoice(base, projection!!.kmM / 1000.0, reversed, parity) else null
         val defaultChoice = upcoming?.selected
-        val insideOnBase = if (directionKnown && validFix) base.trackDivergences.firstOrNull {
+        val insideOnBase = if (validFix) base.trackDivergences.firstOrNull {
             projection!!.kmM / 1000.0 > it.fromKm && projection.kmM / 1000.0 < it.toKm
         } else null
-        val insideOnAlternative = if (directionKnown && (accuracy == null || accuracy <= 25f)) {
+        val insideOnAlternative = if (accuracy == null || accuracy <= 25f) {
             base.trackDivergences.filter { divergence ->
                 divergence.tracks.values.any { route ->
                     val hit = route.profile.axis.locator.project(fix.latitude, fix.longitude)
@@ -231,8 +247,14 @@ internal class ProfileModel(
             }.singleOrNull()
         } else null
         val inside = insideOnBase ?: insideOnAlternative
+        if (!directionKnown && inside != null) {
+            activeTrackChoice = null
+            unresolvedTrackInside = true
+            trackChoiceView = TrackChoiceView(inside.id, 0.0, emptyList(), null, false)
+            return
+        }
         if (active == null && inside == null && upcoming != null && upcoming.distanceKm <= 10.0 && defaultChoice != null) {
-            active = ActiveTrackChoice(base.id, upcoming.divergence.id, defaultChoice.id, reversed)
+            active = ActiveTrackChoice(base.id, upcoming.divergence.id, defaultChoice.id, reversed, train?.id, train?.number)
         }
         activeTrackChoice = active
         val divergence = active?.let { choice -> base.trackDivergences.firstOrNull { it.id == choice.divergenceId } }
@@ -251,7 +273,7 @@ internal class ProfileModel(
         val base = trackBase() ?: return
         val view = trackChoiceView ?: return
         if (view.choices.none { it.id == id }) return
-        activeTrackChoice = ActiveTrackChoice(base.id, view.divergenceId, id, reversedNow(base))
+        activeTrackChoice = ActiveTrackChoice(base.id, view.divergenceId, id, reversedNow(base), train?.id, train?.number)
         unresolvedTrackInside = false
         trackChoiceView = view.copy(selectedId = id, available = true)
         rebuild()
@@ -828,6 +850,7 @@ internal class ProfileModel(
             section == null && loadingNear -> ProfileEmpty.LOADING
             section == null && offRails == true -> ProfileEmpty.OFF_RAILS
             section == null -> ProfileEmpty.NO_NEARBY
+            !hasFix && trackBase()?.trackDivergences?.isNotEmpty() == true -> ProfileEmpty.NO_LOCATION
             unresolvedTrackInside || trackChoiceView?.available == false -> ProfileEmpty.TRACK_CHOICE
             section?.hasProfile != true -> ProfileEmpty.NO_DATA
             else -> null
@@ -1117,7 +1140,7 @@ internal class ProfileModel(
         manualReversed = !reversed
         // Поворот карты - новое направление: кнопка 1П/2П принимает стандартное для него состояние.
         manualSignalTrack = null
-        rebuild()
+        refreshTrackChoice()
     }
 
     /** Направление по чётности: выбор пользователя («Чётное»/«Нечётное»), поверх плеча и движения. */
@@ -1127,7 +1150,7 @@ internal class ProfileModel(
         val wantReversed = dir < 0
         manualReversed = wantReversed
         manualSignalTrack = null
-        rebuild()
+        refreshTrackChoice()
     }
 
     /** Вернуть автоматическое направление (по плечу поезда, а без плеча - по движению). */
@@ -1137,7 +1160,7 @@ internal class ProfileModel(
         manualReversed = null
         motionReversed = null
         resetMotion()
-        rebuild()
+        refreshTrackChoice()
     }
 
     /** Начальное положение 1П/2П: чётность номера поезда, иначе чётность направления движения, иначе 1П. */

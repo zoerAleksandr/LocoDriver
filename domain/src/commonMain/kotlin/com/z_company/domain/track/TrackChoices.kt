@@ -95,6 +95,8 @@ data class ActiveTrackChoice(
     val divergenceId: String,
     val trackId: String,
     val reversed: Boolean,
+    val trainId: String? = null,
+    val trainNumber: String? = null,
 )
 
 /**

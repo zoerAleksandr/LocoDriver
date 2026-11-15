@@ -46,6 +46,9 @@ interface SectionProfileCache {
     /** Удалить один сохранённый участок (пользователь освобождает место). */
     fun remove(sectionId: String) {}
 
+    /** Надёжно запретить показ сохранённой копии, если сервер сообщил об ошибке привязки путей. */
+    fun markInvalid(sectionId: String) { remove(sectionId) }
+
     /** Размер файла сохранённого участка в байтах (0 - нет). */
     fun sizeBytes(sectionId: String): Long = 0L
 
@@ -358,9 +361,8 @@ class SectionProfileRepository(
         if (dto.trackDivergencesInvalid) {
             unusable[id] = dto.updatedAt
             invalidAlternatives.add(id)
-            // Сохраняем отметку об ошибке вместо устаревшего профиля, чтобы не показать его и после перезапуска.
-            runCatching { cache.save(id, json.encodeToString(AdvisorSectionDto.serializer(), dto)) }
-                .onFailure { runCatching { cache.remove(id) } }
+            // Запрет переживает откат атомарной загрузки и перезапуск приложения.
+            runCatching { cache.markInvalid(id) }.onFailure { runCatching { cache.remove(id) } }
             return null
         }
         val profile = withContext(Dispatchers.Default) { toProfile(dto) } ?: run { unusable[id] = dto.updatedAt; return null }

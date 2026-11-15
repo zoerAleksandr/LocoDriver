@@ -124,7 +124,7 @@ private fun emptyBase(model: ProfileModel): String = when (model.emptyReason) {
     ProfileEmpty.NEED_LOGIN -> "Профиль пути доступен после входа в аккаунт. Войдите в приложение (Профиль) — участки загрузятся."
     ProfileEmpty.OFF_RAILS -> "Вы находитесь вне путей."
     ProfileEmpty.NO_DATA -> "Для участка «${model.section?.name.orEmpty()}» данные профиля собираются. Скоро профиль появится."
-    ProfileEmpty.TRACK_CHOICE -> "Выберите путь, чтобы увидеть его профиль."
+    ProfileEmpty.TRACK_CHOICE -> if (model.trackChoiceView?.choices?.isEmpty() == true) "Укажите направление или выберите другой участок." else "Выберите путь, чтобы увидеть его профиль."
     null -> ""
 }
 
@@ -159,7 +159,7 @@ internal fun AlternativeTrackChoices(model: ProfileModel, modifier: Modifier = M
     if (view.choices.size == 1 && view.selectedId != null && view.available) return
     Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(if (!view.available) "Профиль пути недоступен" else if (view.choices.isEmpty()) "Нет доступного пути" else "Путь:",
+        Text(if (!view.available && view.choices.isEmpty()) "Укажите направление" else if (!view.available) "Профиль пути недоступен" else if (view.choices.isEmpty()) "Нет доступного пути" else "Путь:",
             style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
         view.choices.forEach { choice ->
             val selected = choice.id == view.selectedId

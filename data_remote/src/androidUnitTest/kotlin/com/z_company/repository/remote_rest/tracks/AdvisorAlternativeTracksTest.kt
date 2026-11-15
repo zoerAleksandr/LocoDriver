@@ -17,6 +17,7 @@ private class AlternativeCache : SectionProfileCache {
     override fun load(sectionId: String) = items[sectionId]
     override fun save(sectionId: String, text: String) { items[sectionId] = text }
     override fun retain(keepIds: Set<String>) { items.keys.retainAll(keepIds) }
+    override fun remove(sectionId: String) { items.remove(sectionId) }
 }
 
 private class AlternativeApi(var invalid: Boolean = false) : AdvisorApi {

@@ -81,7 +81,10 @@ class FileSectionProfileCache(private val dir: File, private val seal: LocalSeal
         dir.mkdirs()
         val tmp = File(dir, target.name + ".tmp")
         tmp.writeBytes(seal.seal(text.encodeToByteArray()))
-        if (!tmp.renameTo(target)) tmp.delete()
+        if (!tmp.renameTo(target)) {
+            tmp.delete()
+            throw java.io.IOException("Не удалось сохранить файл кэша")
+        }
     }
 
     override fun loadIndex(): String? = File(dir, "index.json").takeIf { it.isFile }?.let { runCatching { seal.open(it.readBytes())?.decodeToString() }.getOrNull() }
@@ -90,11 +93,24 @@ class FileSectionProfileCache(private val dir: File, private val seal: LocalSeal
 
     override fun load(sectionId: String): String? {
         if (!isSafeId(sectionId)) return null
+        if (File(dir, "$sectionId.invalid").isFile) return null
         return File(dir, "$sectionId.json").takeIf { it.isFile }?.let { runCatching { seal.open(it.readBytes())?.decodeToString() }.getOrNull() }
     }
 
     override fun save(sectionId: String, text: String) {
-        if (isSafeId(sectionId)) write(File(dir, "$sectionId.json"), text)
+        if (!isSafeId(sectionId)) return
+        write(File(dir, "$sectionId.json"), text)
+        if (File(dir, "$sectionId.invalid").isFile) {
+            if (File(dir, "$sectionId.offline-txn").isFile) File(dir, "$sectionId.valid-pending").writeText("")
+            else File(dir, "$sectionId.invalid").delete()
+        }
+    }
+
+    override fun markInvalid(sectionId: String) {
+        if (!isSafeId(sectionId)) return
+        dir.mkdirs()
+        File(dir, "$sectionId.invalid").writeText("")
+        File(dir, "$sectionId.valid-pending").delete()
     }
 
     override fun retain(keepIds: Set<String>) {
@@ -128,12 +144,18 @@ class FileSectionProfileCache(private val dir: File, private val seal: LocalSeal
         if (!isSafeId(sectionId)) return
         File(dir, "$sectionId.offline-backup").delete()
         File(dir, "$sectionId.offline-txn").delete()
+        val pending = File(dir, "$sectionId.valid-pending")
+        if (pending.isFile) {
+            File(dir, "$sectionId.invalid").delete()
+            pending.delete()
+        }
     }
 
     override fun rollbackOfflineReplace(sectionId: String) {
         if (!isSafeId(sectionId)) return
         val marker = File(dir, "$sectionId.offline-txn")
         if (!marker.isFile) return
+        File(dir, "$sectionId.valid-pending").delete()
         val target = File(dir, "$sectionId.json")
         val backup = File(dir, "$sectionId.offline-backup")
         if (backup.isFile) {
