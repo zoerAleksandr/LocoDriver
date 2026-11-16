@@ -16,6 +16,8 @@ import com.z_company.core.util.DateAndTimeConverter
 import com.z_company.core.util.isEmailValid
 import com.z_company.domain.entities.setting.CrossMonthTimezone
 import com.z_company.domain.entities.setting.ServicePhase
+import com.z_company.domain.entities.setting.appendOrReplaceServicePhase
+import com.z_company.domain.entities.setting.removeServicePhase
 import com.z_company.domain.entities.User
 import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.entities.route.LocoType
@@ -145,11 +147,7 @@ class SettingsViewModel : ViewModel(), KoinComponent {
     }
 
     fun addServicePhase(servicePhase: ServicePhase, index: Int = -1) {
-        if (index == -1) {
-            servicePhases.add(servicePhase)
-        } else {
-            servicePhases[index] = servicePhase
-        }
+        servicePhases = servicePhases.appendOrReplaceServicePhase(servicePhase, index).toMutableStateList()
         _uiState.update {
             it.copy(
                 selectedServicePhase = null
@@ -174,8 +172,10 @@ class SettingsViewModel : ViewModel(), KoinComponent {
     }
 
     fun deleteServicePhase(phase: ServicePhase) {
-        val removed = servicePhases.removeAll { it.id == phase.id }
-        if (removed) {
+        val current = servicePhases
+        val updated = current.removeServicePhase(phase.id)
+        if (updated != current) {
+            servicePhases = updated.toMutableStateList()
             scheduleAutoSave()
         }
     }
