@@ -135,10 +135,7 @@ class SqlDelightSettingRepository : SettingsRepository, KoinComponent {
     }
 
     override fun updateMonthOfYearInUserSetting(monthOfYear: MonthOfYear): Flow<ResultState<Unit>> {
-        return flowRequest {
-            val current = getUserSettings()
-            insertUserSettings(current.copy(selectMonthOfYear = monthOfYear))
-        }
+        return flowRequest { editLocally { it.copy(selectMonthOfYear = monthOfYear) } }
     }
 
     override fun setCurrentMonthOfYear(monthOfYear: MonthOfYear): Flow<ResultState<Unit>> {

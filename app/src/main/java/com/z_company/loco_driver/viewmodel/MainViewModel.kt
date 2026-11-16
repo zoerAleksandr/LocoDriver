@@ -361,7 +361,7 @@ class MainViewModel : ViewModel(), KoinComponent, DefaultLifecycleObserver {
             viewModelScope.launch {
                 try {
                     val current = settingsUseCase.getUserSetting()
-                    settingsUseCase.saveSetting(
+                    settingsUseCase.saveLocalEdit(
                         current.copy(
                             country = country,
                             timeZone = roundedOffset

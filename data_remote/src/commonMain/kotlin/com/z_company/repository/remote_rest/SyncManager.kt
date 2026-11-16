@@ -4,6 +4,7 @@ package com.z_company.repository.remote_rest
 
 import com.z_company.core.ErrorEntity
 import com.z_company.core.ResultState
+import com.z_company.core.sendMessageToSentry
 import com.z_company.core.sendToSentry
 import com.z_company.domain.brake.LocoSeriesDefaults
 import com.z_company.domain.repositories.LocomotiveSeriesRepository
@@ -21,6 +22,7 @@ import com.z_company.domain.use_cases.SettingsUseCase
 import com.z_company.domain.entities.route.Route
 import com.z_company.repository.remote_rest.request.ClientInfoRequest
 import io.ktor.client.plugins.ClientRequestException
+import io.ktor.client.plugins.ResponseException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -55,6 +57,58 @@ data class SyncDownloadResult(
     var releaseDaysLoaded: Boolean = false,
     var routesLoadedCount: Int = -1
 )
+
+private data class SyncDiagnosticFailure(
+    val stage: String,
+    val causeType: String,
+    val httpStatus: Int? = null,
+    val remoteServicePhaseCount: Int? = null,
+    val localServicePhaseCount: Int? = null,
+)
+
+private fun syncDiagnosticFailure(stage: String, throwable: Throwable?): SyncDiagnosticFailure =
+    SyncDiagnosticFailure(
+        stage = stage,
+        causeType = throwable?.let { it::class.simpleName } ?: "Unknown",
+        httpStatus = (throwable as? ResponseException)?.response?.status?.value,
+    )
+
+private fun reportPartialSync(
+    result: SyncDownloadResult,
+    failures: List<SyncDiagnosticFailure>,
+) {
+    val loadedCount = listOf(
+        result.releaseDaysLoaded,
+        result.salarySettingsLoaded,
+        result.userSettingsLoaded,
+        result.routesLoadedCount >= 0,
+    ).count { it }
+    if (loadedCount == 0) return
+
+    val failedSummary = failures.distinctBy { Triple(it.stage, it.causeType, it.httpStatus) }
+        .joinToString("|") { failure ->
+            buildString {
+                append(failure.stage)
+                append(':')
+                append(failure.causeType)
+                failure.httpStatus?.let { append("/http=").append(it) }
+                if (failure.remoteServicePhaseCount != null || failure.localServicePhaseCount != null) {
+                    append("/servicePhases=")
+                        .append(failure.remoteServicePhaseCount ?: "?")
+                        .append("->")
+                        .append(failure.localServicePhaseCount ?: "?")
+                }
+            }
+        }.ifEmpty { "unreported" }
+
+    sendMessageToSentry(
+        "PartialSync.syncFromRemote failed=$failedSummary " +
+            "loaded=releaseDays:${result.releaseDaysLoaded}," +
+            "salarySettings:${result.salarySettingsLoaded}," +
+            "userSettings:${result.userSettingsLoaded}," +
+            "routes:${result.routesLoadedCount >= 0}"
+    )
+}
 
 // Data class для результата ДВУСТОРОННЕЙ синхронизации (одна кнопка «Синхронизация»).
 // Настройки/отвлечения синхронизируются в обе стороны; для маршрутов ведём отдельные
@@ -474,10 +528,16 @@ class SyncManager(
             emit(ResultState.Loading())
 
         val result = SyncDownloadResult()
+        val failedStages = mutableListOf<SyncDiagnosticFailure>()
 
         // 1. Загрузка дней отвлечений (ReleaseDay)
         settingManager.getReleaseDaysFromRemote(bearerToken)
             .catch { e ->
+                val failure = syncDiagnosticFailure("release_days_download", e)
+                failedStages += failure
+                if (NetworkErrorMapper.isSessionExpiredMessage(NetworkErrorMapper.humanMessage(e))) {
+                    reportPartialSync(result, failedStages)
+                }
                 emit(ResultState.Error(ErrorEntity(message = "Ошибка загрузки дней отвлечений: ${NetworkErrorMapper.humanMessage(e)}")))
                 return@catch
             }
@@ -492,6 +552,7 @@ class SyncManager(
                                         emit(ResultState.Success(result.copy()))
                                     }
                                     is ResultState.Error -> {
+                                        failedStages += syncDiagnosticFailure("release_days_local_save", saveResult.entity.throwable)
                                         emit(ResultState.Error(ErrorEntity(message = "Ошибка сохранения дней отвлечений локально: ${saveResult.entity.message ?: NetworkErrorMapper.humanMessage(saveResult.entity.throwable)}")))
                                         return@collect
                                     }
@@ -500,6 +561,11 @@ class SyncManager(
                             }
                     }
                     is ResultState.Error -> {
+                        val failure = syncDiagnosticFailure("release_days_download", loadState.entity.throwable)
+                        failedStages += failure
+                        if (NetworkErrorMapper.isSessionExpiredMessage(loadState.entity.message)) {
+                            reportPartialSync(result, failedStages)
+                        }
                         emit(ResultState.Error(ErrorEntity(message = "Ошибка загрузки дней отвлечений: ${loadState.entity.message ?: NetworkErrorMapper.humanMessage(loadState.entity.throwable)}")))
                         return@collect
                     }
@@ -526,6 +592,11 @@ class SyncManager(
         // 2. Загрузка SalarySetting
         settingManager.getSalarySettingFromRemote(bearerToken)
             .catch { e ->
+                val failure = syncDiagnosticFailure("salary_settings_download", e)
+                failedStages += failure
+                if (NetworkErrorMapper.isSessionExpiredMessage(NetworkErrorMapper.humanMessage(e))) {
+                    reportPartialSync(result, failedStages)
+                }
                 emit(ResultState.Error(ErrorEntity(message = "Ошибка загрузки SalarySetting: ${NetworkErrorMapper.humanMessage(e)}")))
                 return@catch
             }
@@ -540,6 +611,7 @@ class SyncManager(
                                         emit(ResultState.Success(result.copy()))
                                     }
                                     is ResultState.Error -> {
+                                        failedStages += syncDiagnosticFailure("salary_settings_local_save", saveResult.entity.throwable)
                                         emit(ResultState.Error(ErrorEntity(message = "Ошибка сохранения SalarySetting локально: ${saveResult.entity.message ?: NetworkErrorMapper.humanMessage(saveResult.entity.throwable)}")))
                                         return@collect
                                     }
@@ -548,6 +620,11 @@ class SyncManager(
                             }
                     }
                     is ResultState.Error -> {
+                        val failure = syncDiagnosticFailure("salary_settings_download", loadState.entity.throwable)
+                        failedStages += failure
+                        if (NetworkErrorMapper.isSessionExpiredMessage(loadState.entity.message)) {
+                            reportPartialSync(result, failedStages)
+                        }
                         emit(ResultState.Error(ErrorEntity(message = "Ошибка загрузки SalarySetting: ${loadState.entity.message ?: NetworkErrorMapper.humanMessage(loadState.entity.throwable)}")))
                         return@collect
                     }
@@ -585,6 +662,11 @@ class SyncManager(
         // 3. Загрузка UserSettings — ПОСЛЕ MonthOfYear, чтобы selectMonthOfYear был актуальным
         settingManager.getUserSettingFromRemote(bearerToken)
             .catch { e ->
+                val failure = syncDiagnosticFailure("user_settings_download", e)
+                failedStages += failure
+                if (NetworkErrorMapper.isSessionExpiredMessage(NetworkErrorMapper.humanMessage(e))) {
+                    reportPartialSync(result, failedStages)
+                }
                 emit(ResultState.Error(ErrorEntity(message = "Ошибка загрузки UserSettings: ${NetworkErrorMapper.humanMessage(e)}")))
                 return@catch
             }
@@ -613,10 +695,24 @@ class SyncManager(
                             .collect { saveResult ->
                                 when (saveResult) {
                                     is ResultState.Success -> {
-                                        result.userSettingsLoaded = true
-                                        emit(ResultState.Success(result.copy()))
+                                        val localAfterSave = settingsUseCase.getUserSettingFlow().first()
+                                        if (localAfterSave.updateAt == userSettings.updateAt &&
+                                            localAfterSave.servicePhases != userSettings.servicePhases
+                                        ) {
+                                            failedStages += SyncDiagnosticFailure(
+                                                stage = "user_settings_local_round_trip",
+                                                causeType = "ServicePhaseRoundTripMismatch",
+                                                remoteServicePhaseCount = userSettings.servicePhases.size,
+                                                localServicePhaseCount = localAfterSave.servicePhases.size,
+                                            )
+                                            emit(ResultState.Error(ErrorEntity(message = "Плечи обслуживания не прошли проверку локального сохранения")))
+                                        } else {
+                                            result.userSettingsLoaded = true
+                                            emit(ResultState.Success(result.copy()))
+                                        }
                                     }
                                     is ResultState.Error -> {
+                                        failedStages += syncDiagnosticFailure("user_settings_local_save", saveResult.entity.throwable)
                                         emit(ResultState.Error(ErrorEntity(message = "Ошибка сохранения UserSettings локально: ${saveResult.entity.message ?: NetworkErrorMapper.humanMessage(saveResult.entity.throwable)}")))
                                         return@collect
                                     }
@@ -656,6 +752,11 @@ class SyncManager(
                         }
                     }
                     is ResultState.Error -> {
+                        val failure = syncDiagnosticFailure("user_settings_download", loadState.entity.throwable)
+                        failedStages += failure
+                        if (NetworkErrorMapper.isSessionExpiredMessage(loadState.entity.message)) {
+                            reportPartialSync(result, failedStages)
+                        }
                         emit(ResultState.Error(ErrorEntity(message = "Ошибка загрузки UserSettings: ${loadState.entity.message ?: NetworkErrorMapper.humanMessage(loadState.entity.throwable)}")))
                         return@collect
                     }
@@ -666,6 +767,11 @@ class SyncManager(
         // 4. Загрузка всех маршрутов
         routesManager.getRoutesFromRemote(bearerToken)
             .catch { e ->
+                val failure = syncDiagnosticFailure("routes_download", e)
+                failedStages += failure
+                if (NetworkErrorMapper.isSessionExpiredMessage(NetworkErrorMapper.humanMessage(e))) {
+                    reportPartialSync(result, failedStages)
+                }
                 emit(ResultState.Error(ErrorEntity(message = "Ошибка загрузки маршрутов: ${NetworkErrorMapper.humanMessage(e)}")))
                 return@catch
             }
@@ -699,6 +805,7 @@ class SyncManager(
                                             runCatching { brakeCertificates?.mergeRemote(route.basicData.id, route.brakeCertificates) }
                                         }
                                         is ResultState.Error -> {
+                                            failedStages += syncDiagnosticFailure("routes_local_save", saveResult.entity.throwable)
                                             emit(ResultState.Error(ErrorEntity(message = "Ошибка сохранения маршрута локально: ${saveResult.entity.message ?: NetworkErrorMapper.humanMessage(saveResult.entity.throwable)}")))
                                             return@collect
                                         }
@@ -710,6 +817,11 @@ class SyncManager(
                         emit(ResultState.Success(result.copy()))
                     }
                     is ResultState.Error -> {
+                        val failure = syncDiagnosticFailure("routes_download", loadState.entity.throwable)
+                        failedStages += failure
+                        if (NetworkErrorMapper.isSessionExpiredMessage(loadState.entity.message)) {
+                            reportPartialSync(result, failedStages)
+                        }
                         emit(ResultState.Error(ErrorEntity(message = "Ошибка загрузки маршрутов: ${loadState.entity.message ?: NetworkErrorMapper.humanMessage(loadState.entity.throwable)}")))
                         return@collect
                     }
@@ -717,7 +829,25 @@ class SyncManager(
                 }
             }
 
-        if (result.userSettingsLoaded && result.salarySettingsLoaded && result.releaseDaysLoaded && result.routesLoadedCount >= 0) {
+        val allDataLoaded = result.userSettingsLoaded && result.salarySettingsLoaded &&
+            result.releaseDaysLoaded && result.routesLoadedCount >= 0
+        if (!allDataLoaded) {
+            if (!result.releaseDaysLoaded && failedStages.none { it.stage.startsWith("release_days_") }) {
+                failedStages += syncDiagnosticFailure("release_days_download", null).copy(causeType = "NoSuccessResult")
+            }
+            if (!result.salarySettingsLoaded && failedStages.none { it.stage.startsWith("salary_settings_") }) {
+                failedStages += syncDiagnosticFailure("salary_settings_download", null).copy(causeType = "NoSuccessResult")
+            }
+            if (!result.userSettingsLoaded && failedStages.none { it.stage.startsWith("user_settings_") }) {
+                failedStages += syncDiagnosticFailure("user_settings_download", null).copy(causeType = "NoSuccessResult")
+            }
+            if (result.routesLoadedCount < 0 && failedStages.none { it.stage.startsWith("routes_") }) {
+                failedStages += syncDiagnosticFailure("routes_download", null).copy(causeType = "NoSuccessResult")
+            }
+        }
+        if (!allDataLoaded) reportPartialSync(result, failedStages)
+
+        if (allDataLoaded) {
             emit(ResultState.Success(result))
         } else {
             emit(ResultState.Error(ErrorEntity(message = "Не все данные загружены успешно")))

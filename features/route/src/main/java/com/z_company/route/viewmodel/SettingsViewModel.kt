@@ -373,10 +373,7 @@ class SettingsViewModel : ViewModel(), KoinComponent {
                 settings.servicePhases = servicePhases.toMutableList()
                 saveSettingsJob?.cancel()
                 saveSettingsJob = viewModelScope.launch {
-                    val localSettings = settings.copy(
-                        updateAt = settingsUseCase.nextUpdateAt(settings.updateAt)
-                    )
-                    settingsUseCase.saveSetting(localSettings).collect { result ->
+                    settingsUseCase.saveLocalEdit(settings).collect { result ->
                         if (result is ResultState.Success) autoPushSettings()
                     }
                 }
@@ -401,7 +398,13 @@ class SettingsViewModel : ViewModel(), KoinComponent {
             if (state is ResultState.Success) {
                 state.data?.let { settings ->
                     settings.servicePhases = servicePhases.toMutableList()
-                    settingsUseCase.saveSetting(settings).collect {}
+                    val saveResult = settingsUseCase.saveLocalEdit(settings)
+                        .first { it !is ResultState.Loading }
+                    if (saveResult is ResultState.Success) {
+                        sharedPreferenceStorage.setSettingsSyncPending(true)
+                        val token = secureTokenStorage.getAuthBearerTokenFlow().first()
+                        if (token != null) syncManager.autoPushSettings("Bearer $token").collect {}
+                    }
                 }
             }
         }
@@ -812,7 +815,7 @@ class SettingsViewModel : ViewModel(), KoinComponent {
                 }
 
                 // 5. Сохраняем настройки + обновляем выбранный месяц для пересчёта нормы
-                currentSettings?.let { settingsUseCase.saveSetting(it).collect {} }
+                currentSettings?.let { settingsUseCase.saveLocalEdit(it).collect {} }
                 refreshSelectMonthOfYear()
 
                 _uiState.update { it.copy(regionLoadingState = RegionLoadingState.Success) }

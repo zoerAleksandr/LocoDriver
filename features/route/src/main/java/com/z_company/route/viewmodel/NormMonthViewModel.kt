@@ -220,7 +220,9 @@ class NormMonthViewModel : ViewModel(), KoinComponent {
                 runCatching {
                     calendarUseCase.loadFlowMonthOfYearListState().first()
                         .find { it.year == year && it.month == month }
-                }.getOrNull()?.let { settingsUseCase.setCurrentMonthOfYear(it).first() }
+                }.getOrNull()?.let {
+                    settingsUseCase.setCurrentMonthOfYear(it).first { state -> state !is ResultState.Loading }
+                }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 t.sendToSentry("NormMonthViewModel", "saveDaysOff")
@@ -285,7 +287,9 @@ class NormMonthViewModel : ViewModel(), KoinComponent {
                 runCatching {
                     calendarUseCase.loadFlowMonthOfYearListState().first()
                         .find { it.year == y && it.month == m }
-                }.getOrNull()?.let { settingsUseCase.setCurrentMonthOfYear(it).first() }
+                }.getOrNull()?.let {
+                    settingsUseCase.setCurrentMonthOfYear(it).first { state -> state !is ResultState.Loading }
+                }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 t.sendToSentry("NormMonthViewModel", "setDayOff")

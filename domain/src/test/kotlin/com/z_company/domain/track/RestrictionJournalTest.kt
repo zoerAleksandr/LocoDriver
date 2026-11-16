@@ -269,8 +269,9 @@ class RestrictionJournalTest {
 
     @Test
     fun leg_candidates_fall_back_to_axis_near_both_ends_when_names_differ() {
-        // на оси станции записаны иначе («Луга I»): строго не находится, как «ближайший» на карте - находится по близости оси
-        val s = sectionWithStations(listOf(SectionStation(0.0, "Лужская-1"), SectionStation(20.0, "Луга I")))
+        // Имена действительно различаются (не номерные варианты): без координат строгого совпадения нет,
+        // с координатами ось находится как «ближайший» участок на карте.
+        val s = sectionWithStations(listOf(SectionStation(0.0, "Лужская Новая"), SectionStation(20.0, "Луга Северная")))
         val far = sectionWithStations(emptyList()).copy(id = "far", axis = SectionAxis("far", "h", (0..20).map { AxisPoint(it.toDouble(), 57.0 + it * latPerKm, 31.0) }))
         val from = 55.0 + 1 * latPerKm to lon
         val to = 55.0 + 19 * latPerKm to lon
