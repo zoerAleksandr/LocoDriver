@@ -28,6 +28,7 @@ private class AlternativeApi(var invalid: Boolean = false) : AdvisorApi {
             trackDivergences = listOf(AdvisorTrackDivergenceDto("junction", 0.0, 1.0,
                 listOf(AdvisorAlternativeTrackDto("track3", "3", points, listOf(AdvisorElementDto(0.0, 1.0, 4.0)))),
                 AdvisorTrackDirectionDto(listOf("track3"), mapOf("odd" to "track3")), AdvisorTrackDirectionDto())),
+            trackRanges = listOf(AdvisorTrackInventoryRangeDto(0.0, 1.0, listOf("3", "4"), "4", reverseDefaults = mapOf("odd" to "3"))),
             trackDivergencesInvalid = invalid)
     }
     override suspend fun graph(): AdvisorGraphDto = error("not needed")
@@ -40,6 +41,7 @@ class AdvisorAlternativeTracksTest {
     fun old_sections_decode_without_alternatives() {
         val old = Json { ignoreUnknownKeys = true }.decodeFromString(AdvisorSectionDto.serializer(), """{"id":"old"}""")
         assertTrue(old.trackDivergences.isEmpty())
+        assertTrue(old.trackRanges.isEmpty())
     }
 
     @Test
@@ -50,9 +52,11 @@ class AdvisorAlternativeTracksTest {
         val divergence = section.trackDivergences.single()
         assertEquals("3", divergence.forward.select(TrainParity.ODD)?.label)
         assertEquals(4.0, divergence.tracks.getValue("track3").profile.elements.single().gradePermille)
+        assertEquals(listOf("3", "4"), section.trackRanges.single().labels)
         val offlineRepo = SectionProfileRepository(AlternativeApi(), cache)
         val offline = assertNotNull(offlineRepo.cached("section"))
         assertEquals("3", offline.trackDivergences.single().forward.select(TrainParity.ODD)?.label)
+        assertEquals("3", offline.trackRanges.single().reverseDefaults["odd"])
     }
 
     @Test
