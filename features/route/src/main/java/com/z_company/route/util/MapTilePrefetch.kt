@@ -3,6 +3,7 @@ package com.z_company.route.util
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.z_company.core.sendToSentry
 import com.z_company.domain.track.AxisPoint
 import com.z_company.route.component.servicephase.DARK_STYLE_URL
 import com.z_company.route.component.servicephase.STYLE_URL
@@ -19,6 +20,7 @@ import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.math.cos
 import kotlin.math.ln
@@ -70,10 +72,17 @@ object MapTilePrefetch {
 
     private class Active {
         @Volatile var current: Attempt? = null
+        @Volatile var currentStyleId: String? = null
+        @Volatile var completedResources: Long = 0L
+        @Volatile var requiredResources: Long = 0L
+        val startedAtMs: Long = System.currentTimeMillis()
         val createdRegions = java.util.Collections.synchronizedList(mutableListOf<OfflineRegion>())
         @Volatile var cancelled = false
         @Volatile var complete = false
     }
+
+    /** Dedicated type keeps these actionable offline failures out of the global network-noise filter. */
+    private class OfflineTilePackFailure(message: String) : RuntimeException(message)
 
     private val active = ConcurrentHashMap<String, Active>()
 
@@ -128,10 +137,13 @@ object MapTilePrefetch {
         val app = context.applicationContext
         val createdAt = System.currentTimeMillis()
         return try {
-            withTimeoutOrNull(DOWNLOAD_TIMEOUT_MS) {
+            val result = withTimeoutOrNull(DOWNLOAD_TIMEOUT_MS) {
                 val line = LineString.fromLngLats(points.map { Point.fromLngLat(it.lon, it.lat) })
                 styleUrls.forEachIndexed { index, (styleId, styleUrl) ->
                     if (slot.cancelled) return@withTimeoutOrNull false
+                    slot.currentStyleId = styleId
+                    slot.completedResources = 0L
+                    slot.requiredResources = 0L
                     val ok = downloadStyle(
                         app, sectionId, axisHash, createdAt, styleId, styleUrl, line, slot,
                     ) { done, total ->
@@ -143,7 +155,21 @@ object MapTilePrefetch {
                 }
                 slot.complete = true
                 true
-            } ?: false
+            }
+            if (result == null) {
+                reportFailure(slot, slot.currentStyleId ?: "unknown", "download_timeout", "timeout")
+            }
+            result ?: false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            reportFailure(
+                slot,
+                slot.currentStyleId ?: "unknown",
+                "unexpected_exception",
+                classifyErrorText(e.message.orEmpty()),
+            )
+            false
         } finally {
             active.remove(sectionId, slot)
             if (!slot.complete) discardBatch(slot)
@@ -166,7 +192,10 @@ object MapTilePrefetch {
         val definition = OfflineGeometryRegionDefinition(styleUrl, line, MIN_ZOOM, MAX_ZOOM, 1f)
         return suspendCancellableCoroutine { cont ->
             attempt.cont = cont
-            cont.invokeOnCancellation { discardStaging(attempt) }
+            cont.invokeOnCancellation {
+                attempt.finished = true
+                discardStaging(attempt)
+            }
             manager(app).createOfflineRegion(
                 definition,
                 encodeMetadata(PackMetadata(sectionId, axisHash, STATE_STAGING, createdAt, styleId)),
@@ -181,6 +210,8 @@ object MapTilePrefetch {
                         offlineRegion.setObserver(object : OfflineRegion.OfflineRegionObserver {
                             override fun onStatusChanged(status: OfflineRegionStatus) {
                                 if (attempt.finished || attempt.finishing || batch.cancelled) return
+                                batch.completedResources = status.completedResourceCount.toLong()
+                                batch.requiredResources = status.requiredResourceCount.toLong()
                                 onProgress(status.completedResourceCount.toLong(), status.requiredResourceCount.toLong())
                                 if (isComplete(status)) {
                                     attempt.finishing = true
@@ -189,13 +220,29 @@ object MapTilePrefetch {
                                 }
                             }
 
-                            override fun onError(error: OfflineRegionError) = finishFailure(batch, attempt)
-                            override fun mapboxTileCountLimitExceeded(limit: Long) = finishFailure(batch, attempt)
+                            override fun onError(error: OfflineRegionError) = finishFailure(
+                                batch,
+                                attempt,
+                                "region_observer",
+                                "${safeReason(error.reason)}:${classifyErrorText(error.message)}",
+                            )
+
+                            override fun mapboxTileCountLimitExceeded(limit: Long) = finishFailure(
+                                batch,
+                                attempt,
+                                "tile_count_limit",
+                                "limit_$limit",
+                            )
                         })
                         offlineRegion.setDownloadState(OfflineRegion.STATE_ACTIVE)
                     }
 
-                    override fun onError(error: String) = finishFailure(batch, attempt)
+                    override fun onError(error: String) = finishFailure(
+                        batch,
+                        attempt,
+                        "create_region",
+                        classifyErrorText(error),
+                    )
                 },
             )
         }.also { batch.current = null }
@@ -331,16 +378,58 @@ object MapTilePrefetch {
                     cont.resume(true)
                 }
 
-                override fun onError(error: String) = finishFailure(batch, attempt)
+                override fun onError(error: String) = finishFailure(
+                    batch,
+                    attempt,
+                    "update_region_metadata",
+                    classifyErrorText(error),
+                )
             },
         )
     }
 
-    private fun finishFailure(batch: Active, attempt: Attempt) {
+    private fun finishFailure(batch: Active, attempt: Attempt, stage: String, reason: String) {
         if (attempt.finished) return
         attempt.finished = true
+        reportFailure(batch, batch.currentStyleId ?: "unknown", stage, reason)
         discardStaging(attempt)
         attempt.cont?.let { if (it.isActive) it.resume(false) }
+    }
+
+    /** Error text is reduced to an allowlisted category; raw SDK messages may contain tile URLs/coordinates. */
+    private fun classifyErrorText(raw: String): String {
+        val value = raw.lowercase()
+        val httpStatus = Regex(
+            """(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|response(?: code)?)\s*[:=]?\s*([1-5]\d{2})""",
+        ).find(value)?.groupValues?.get(1)?.toIntOrNull()
+        return when {
+            httpStatus == 429 || "too many requests" in value || "rate limit" in value -> "http_429"
+            httpStatus == 401 || httpStatus == 403 || "unauthorized" in value || "forbidden" in value -> "http_auth"
+            httpStatus == 404 || "not found" in value -> "http_404"
+            (httpStatus != null && httpStatus >= 500) || "server error" in value -> "http_5xx"
+            "unknownhost" in value || "dns" in value || "resolve host" in value -> "dns"
+            "ssl" in value || "certificate" in value || "tls" in value -> "tls"
+            "timeout" in value || "timed out" in value -> "timeout"
+            "connection" in value || "network" in value -> "connection"
+            else -> "other"
+        }
+    }
+
+    private fun safeReason(reason: String): String = when (reason) {
+        OfflineRegionError.REASON_NOT_FOUND -> "not_found"
+        OfflineRegionError.REASON_SERVER -> "server"
+        OfflineRegionError.REASON_CONNECTION -> "connection"
+        OfflineRegionError.REASON_OTHER -> "other"
+        OfflineRegionError.REASON_SUCCESS -> "success"
+        else -> "unknown"
+    }
+
+    private fun reportFailure(batch: Active, styleId: String, stage: String, reason: String) {
+        val elapsedMs = (System.currentTimeMillis() - batch.startedAtMs).coerceAtLeast(0L)
+        OfflineTilePackFailure(
+            "Offline tile pack failed: style=$styleId stage=$stage reason=$reason " +
+                "resources=${batch.completedResources}/${batch.requiredResources} elapsedMs=$elapsedMs",
+        ).sendToSentry("MapTilePrefetch", "download")
     }
 
     private fun discardStaging(attempt: Attempt) {
