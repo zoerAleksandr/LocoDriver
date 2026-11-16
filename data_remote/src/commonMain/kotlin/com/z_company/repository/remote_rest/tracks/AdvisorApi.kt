@@ -53,7 +53,7 @@ class KtorAdvisorApi(
 
     override suspend fun sections(): List<AdvisorSectionSummaryDto> {
         val auth = authorization()
-        return call { client.get("v1/advisor/sections") { header("Authorization", auth) }.body() }
+        return call { client.get("v1/advisor/sections") { header("Authorization", auth); header("X-Advisor-Tracks", "1") }.body() }
     }
 
     override suspend fun graph(): AdvisorGraphDto {
@@ -105,14 +105,14 @@ class KtorAdvisorApi(
 
     /** Слабый режим: без токена устройства, когда регистрация Keystore-ключа не удалась. null - сервер его не отдаёт (403). */
     private suspend fun fetchFallback(id: String, auth: String): ByteArray? = try {
-        call { client.get("v1/advisor/sections/$id") { header("Authorization", auth); header("X-Device-Fallback", "1") }.readRawBytes() }
+        call { client.get("v1/advisor/sections/$id") { header("Authorization", auth); header("X-Device-Fallback", "1"); header("X-Advisor-Tracks", "1") }.readRawBytes() }
     } catch (e: AdvisorApiException) {
         if (e.status == 403) null else throw e
     }
 
     /** Байты конверта либо null, если сервер требует (заново) зарегистрировать устройство. */
     private suspend fun fetchSection(id: String, auth: String, keys: DeviceKeys, account: String, token: String): ByteArray? = try {
-        call { client.get("v1/advisor/sections/$id") { header("Authorization", auth); header("X-Device-Token", token) }.readRawBytes() }
+        call { client.get("v1/advisor/sections/$id") { header("Authorization", auth); header("X-Device-Token", token); header("X-Advisor-Tracks", "1") }.readRawBytes() }
     } catch (e: AdvisorApiException) {
         if (e.status == 403 && e.code == "device_required") { keys.clearToken(account); null } else throw e
     }
