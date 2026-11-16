@@ -88,6 +88,15 @@ class AlternativeRouteTest {
     }
 
     @Test
+    fun strict_track_marks_never_compress_pickets() {
+        val marks = listOf(KmMark(0.0, 730.0, strict = true), KmMark(1.0, 731.05, strict = true))
+        assertEquals(730.5, KmMarks.toAbs(marks, 0.5)!!, 1e-9)
+        assertEquals(731.05, KmMarks.toAbs(marks, 1.0)!!, 1e-9)
+        val ticks = KmGrid.ticks(marks, 0.0, 0.95)
+        assertTrue(ticks.zipWithNext().all { (a, b) -> kotlin.math.abs((b.axisKm - a.axisKm) - 0.1) < 1e-9 })
+    }
+
+    @Test
     fun coordinator_handles_approach_restart_train_change_and_exit() {
         val alternative = section("track", 3.0, 5.0).copy(axis = SectionAxis("track", "hash", listOf(
             AxisPoint(0.0, 55.02, 30.02), AxisPoint(1.5, 55.05, 30.03), AxisPoint(3.0, 55.04, 30.04),

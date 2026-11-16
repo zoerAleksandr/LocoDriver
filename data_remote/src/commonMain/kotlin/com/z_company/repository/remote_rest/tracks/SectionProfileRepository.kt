@@ -370,7 +370,7 @@ class SectionProfileRepository(
         return dto.updatedAt to profile
     }
 
-    private fun toProfile(d: AdvisorSectionDto): SectionProfile? {
+    private fun toProfile(d: AdvisorSectionDto, strictMarks: Boolean = false): SectionProfile? {
         if (d.trackDivergencesInvalid) return null
         val hash = d.axisHash ?: return null
         if (d.geometry.size < 2) return null
@@ -383,7 +383,7 @@ class SectionProfileRepository(
             axisHash = hash,
             axis = SectionAxis(d.id, hash, d.geometry.map { AxisPoint(it.km, it.lat, it.lon) }),
             elements = d.elements.map { ProfileElement(it.startKm, it.endKm, it.gradePermille, it.curveRadiusM, it.speedLimitKmh, it.noData) },
-            kmMarks = d.kmMarks.map { KmMark(it.km, it.kmAbs, it.dir, it.note) },
+            kmMarks = d.kmMarks.map { KmMark(it.km, it.kmAbs, it.dir, it.note, strictMarks) },
             stations = d.stations.map { SectionStation(it.km, it.name, it.lat, it.lon) },
             signals = d.signals.map {
                 TrackSignal(
@@ -411,7 +411,7 @@ class SectionProfileRepository(
                             geometry = track.geometry, elements = track.elements, kmMarks = track.kmMarks,
                             stations = track.stations, signals = track.signals, crossings = track.crossings,
                             brakeTests = track.brakeTests, trackDivergences = emptyList())
-                        track.id to (toProfile(trackDto) ?: error("Нет оси пути"))
+                        track.id to (toProfile(trackDto, strictMarks = true) ?: error("Нет оси пути"))
                     }
                     require(tracks.size == divergence.tracks.size)
                     fun rules(input: AdvisorTrackDirectionDto): TrackChoiceRules {

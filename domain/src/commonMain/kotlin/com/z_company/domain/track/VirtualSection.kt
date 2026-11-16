@@ -95,7 +95,7 @@ object VirtualSection {
                     ?: owner.kmMarks.minByOrNull { it.km }
                 val absKm = KmMarks.toAbs(owner.kmMarks, t.startKm)
                 if (active != null && absKm != null) {
-                    kmMarks += KmMark(offset, absKm, if (t.reverse) -active.dir else active.dir, active.note)
+                    kmMarks += KmMark(offset, absKm, if (t.reverse) -active.dir else active.dir, active.note, active.strict)
                 }
             }
             for (st in owner.stations) {

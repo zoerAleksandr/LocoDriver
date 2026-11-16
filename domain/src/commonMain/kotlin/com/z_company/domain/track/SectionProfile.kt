@@ -24,7 +24,7 @@ data class ProfileElement(
  * Отметка километража: в месте [km] оси километровая координата равна [kmAbs] (142.43 = 142 км 5 пк 30 м),
  * дальше по оси нумерация растёт ([dir] = +1) или убывает (−1) до следующей отметки.
  */
-data class KmMark(val km: Double, val kmAbs: Double, val dir: Int = 1, val note: String = "")
+data class KmMark(val km: Double, val kmAbs: Double, val dir: Int = 1, val note: String = "", val strict: Boolean = false)
 
 /** Станция на оси участка. */
 data class SectionStation(val km: Double, val name: String, val lat: Double? = null, val lon: Double? = null)
@@ -73,6 +73,7 @@ object KmMarks {
 
     private fun slope(current: KmMark, next: KmMark?): Double {
         val direction = if (current.dir == 0) 1 else current.dir
+        if (current.strict) return direction.toDouble()
         if (next == null || next.km <= current.km || (if (next.dir == 0) 1 else next.dir) != direction) return direction.toDouble()
         val span = next.km - current.km
         val delta = next.kmAbs - current.kmAbs
