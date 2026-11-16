@@ -129,6 +129,7 @@ private fun emptyBase(model: ProfileModel): String = when (model.emptyReason) {
         model.trackChoiceView?.choices?.isEmpty() == true -> "Укажите направление или выберите другой участок."
         else -> "Выберите путь, чтобы увидеть его профиль."
     }
+    ProfileEmpty.TRACK_UNAVAILABLE -> "Профиль выбранного пути пока не собран. Выберите другой путь или дождитесь данных."
     null -> ""
 }
 
@@ -159,6 +160,21 @@ internal fun BranchChipsRow(model: ProfileModel, modifier: Modifier = Modifier) 
 
 @Composable
 internal fun AlternativeTrackChoices(model: ProfileModel, modifier: Modifier = Modifier) {
+    val inventory = model.inventoryView
+    if (inventory != null) {
+        if (inventory.labels.size == 1 && inventory.selected != null) return
+        Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Путь:", style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
+            inventory.labels.forEach { label ->
+                val selected = label == inventory.selected
+                Text(label, style = Pst.sans.copy(fontSize = 12.sp), color = if (selected) Pst.onAccent else Pst.text,
+                    modifier = Modifier.background(if (selected) Pst.accent else Pst.bgSubtle, RoundedCornerShape(8.dp))
+                        .clickable { model.chooseInventoryTrack(label) }.padding(horizontal = 10.dp, vertical = 4.dp))
+            }
+        }
+        return
+    }
     val view = model.trackChoiceView ?: return
     if (view.choices.size == 1 && view.selectedId != null && view.available) return
     Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -759,7 +775,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                         SignalTrackSwitch(model)
                         ParitySwitch(model)
                     }                }
-                if (reason == ProfileEmpty.TRACK_CHOICE && live != null) {
+                if ((reason == ProfileEmpty.TRACK_CHOICE || reason == ProfileEmpty.TRACK_UNAVAILABLE) && live != null) {
                     StripButton("Сменить направление", { model.toggleDirection() }) { PstIcon(PstIcons.Swap, 20.dp, Pst.text) }
                 }
                 // «ДУ-61» (предупреждения): видна всегда; без выбранного участка - пояснение вместо окна.

@@ -3,6 +3,7 @@ package com.z_company.repository.remote_rest.tracks
 import com.z_company.domain.track.AxisPoint
 import com.z_company.domain.track.AlternativeRoute
 import com.z_company.domain.track.SectionTrackDivergence
+import com.z_company.domain.track.SectionTrackInventoryRange
 import com.z_company.domain.track.TrackChoice
 import com.z_company.domain.track.TrackChoiceRules
 import com.z_company.domain.track.TrainParity
@@ -410,7 +411,7 @@ class SectionProfileRepository(
                             name = "Путь ${track.label}", lengthKm = track.geometry.last().km,
                             geometry = track.geometry, elements = track.elements, kmMarks = track.kmMarks,
                             stations = track.stations, signals = track.signals, crossings = track.crossings,
-                            brakeTests = track.brakeTests, trackDivergences = emptyList())
+                            brakeTests = track.brakeTests, trackDivergences = emptyList(), trackRanges = emptyList())
                         track.id to (toProfile(trackDto, strictMarks = true) ?: error("Нет оси пути"))
                     }
                     require(tracks.size == divergence.tracks.size)
@@ -429,6 +430,13 @@ class SectionProfileRepository(
                         rules(divergence.forward), rules(divergence.reverse))
                 }.getOrElse { return null }
             },
+            trackRanges = d.trackRanges.map { range ->
+                if (range.fromKm < 0 || range.toKm <= range.fromKm || range.toKm > d.lengthKm ||
+                    range.labels.isEmpty() || range.labels.any { it.isBlank() } || range.labels.distinct().size != range.labels.size ||
+                    (range.baseTrack != null && range.baseTrack !in range.labels) ||
+                    (range.forwardDefaults.values + range.reverseDefaults.values).any { it !in range.labels }) return null
+                SectionTrackInventoryRange(range.fromKm, range.toKm, range.labels, range.baseTrack, range.forwardDefaults, range.reverseDefaults)
+            }.also { ranges -> if (ranges.zipWithNext().any { (a, b) -> b.fromKm < a.toKm }) return null },
         )
     }
 

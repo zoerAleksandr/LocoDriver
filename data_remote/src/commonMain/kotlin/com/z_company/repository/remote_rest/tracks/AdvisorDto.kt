@@ -160,6 +160,16 @@ data class AdvisorTrackDivergenceDto(
     val reverse: AdvisorTrackDirectionDto = AdvisorTrackDirectionDto(),
 )
 
+@Serializable
+data class AdvisorTrackInventoryRangeDto(
+    val fromKm: Double,
+    val toKm: Double,
+    val labels: List<String> = emptyList(),
+    val baseTrack: String? = null,
+    val forwardDefaults: Map<String, String> = emptyMap(),
+    val reverseDefaults: Map<String, String> = emptyMap(),
+)
+
 /** `GET /v1/advisor/sections/{id}`: ось участка и её хэш. */
 @Serializable
 data class AdvisorSectionDto(
@@ -179,6 +189,7 @@ data class AdvisorSectionDto(
     val crossings: List<AdvisorCrossingDto> = emptyList(),
     val brakeTests: List<AdvisorBrakeTestDto> = emptyList(),
     val trackDivergences: List<AdvisorTrackDivergenceDto> = emptyList(),
+    val trackRanges: List<AdvisorTrackInventoryRangeDto> = emptyList(),
     val trackDivergencesInvalid: Boolean = false,
 )
 

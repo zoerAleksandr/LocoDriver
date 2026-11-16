@@ -12,6 +12,8 @@ import com.z_company.domain.track.ActiveTrackChoice
 import com.z_company.domain.track.AlternativeRouteComposer
 import com.z_company.domain.track.TrackChoice
 import com.z_company.domain.track.TrackChoiceCoordinator
+import com.z_company.domain.track.resolveTrackInventory
+import com.z_company.domain.track.profileAvailable
 import com.z_company.domain.track.TrainParity
 import com.z_company.domain.track.ElevationLine
 import com.z_company.domain.track.EdgeTraversal
@@ -72,7 +74,7 @@ internal class SectionRow(val summary: SectionSummary, val distanceM: Double?, v
 internal data class ProfileTrain(val id: String, val number: String?, val lengthM: Int?, val routeId: String = "")
 
 /** Что показывать вместо графика, когда рисовать нечего. */
-internal enum class ProfileEmpty { LOADING, NO_LOCATION, NO_SECTIONS, OFF_RAILS, NO_NEARBY, NO_DATA, NEED_LOGIN, TRACK_CHOICE }
+internal enum class ProfileEmpty { LOADING, NO_LOCATION, NO_SECTIONS, OFF_RAILS, NO_NEARBY, NO_DATA, NEED_LOGIN, TRACK_CHOICE, TRACK_UNAVAILABLE }
 
 /**
  * Состояние «Профиля пути» на карте: загруженные участки, выбранный участок (по положению либо вручную), направление и
@@ -151,6 +153,9 @@ internal class ProfileModel(
     private fun refreshTrackChoice() {
         activeTrackChoice = null
         trackChoiceView = null
+        inventoryManual = null
+        inventoryView = null
+        inventoryUnavailable = false
         unresolvedTrackInside = false
         val fix = lastFix
         if (fix != null) trackBase()?.let { updateTrackChoice(it, fix) }
@@ -210,6 +215,11 @@ internal class ProfileModel(
     private var composedTrack: SectionProfile? = null
     val usesAlternativeTrack: Boolean get() = activeTrackChoice != null && composedTrack != null
     private var unresolvedTrackInside by mutableStateOf(false)
+    data class InventoryView(val labels: List<String>, val selected: String?, val baseTrack: String?)
+    var inventoryView by mutableStateOf<InventoryView?>(null)
+        private set
+    private var inventoryManual: Pair<String, String>? = null
+    private var inventoryUnavailable by mutableStateOf(false)
 
     private fun trackBase(): SectionProfile? {
         val id = currentId() ?: return null
@@ -228,18 +238,56 @@ internal class ProfileModel(
             reversed, directionKnown, parity, train?.id, train?.number, activeTrackChoice)
         activeTrackChoice = result.active
         unresolvedTrackInside = result.unresolvedInside
+        val projection = base.axis.locator.project(fix.latitude, fix.longitude)
+        val positionKm = projection?.takeIf { it.offsetM <= 100.0 }?.kmM?.div(1000)
+        val alternativeInside = base.trackDivergences.firstOrNull { d ->
+            d.tracks.values.any { route ->
+                val hit = route.profile.axis.locator.project(fix.latitude, fix.longitude)
+                hit != null && hit.offsetM <= 30.0 && hit.kmM > 100 && hit.kmM < route.profile.lengthKm * 1000 - 100
+            }
+        }
+        val range = base.trackRanges.firstOrNull { r ->
+            if (positionKm != null) positionKm >= r.fromKm && (positionKm < r.toKm || positionKm == base.lengthKm && positionKm == r.toKm)
+            else alternativeInside != null && r.fromKm <= alternativeInside.fromKm && r.toKm >= alternativeInside.toKm
+        }
+        inventoryUnavailable = base.trackRanges.isNotEmpty() && positionKm == null && alternativeInside == null
+        inventoryView = range?.let { r ->
+            val selection = resolveTrackInventory(r, reversed, if (directionKnown) parity else null,
+                inventoryManual?.takeIf { it.first == base.id }?.second?.takeIf { it in r.labels })
+            val divergence = result.divergence
+            val match = divergence?.let { d -> result.choices.firstOrNull { it.label == selection.selected && it.id in d.tracks } }
+            if (match != null) {
+                activeTrackChoice = ActiveTrackChoice(base.id, divergence.id, match.id, reversed, train?.id, train?.number)
+                unresolvedTrackInside = false
+            }
+            val insideBranch = divergence != null && match != null &&
+                (positionKm != null && positionKm >= divergence.fromKm && positionKm <= divergence.toKm || alternativeInside?.id == divergence.id)
+            inventoryUnavailable = !selection.profileAvailable(insideBranch)
+            InventoryView(selection.labels, selection.selected, r.baseTrack)
+        }
         val divergence = result.divergence
         if (divergence == null) {
             trackChoiceView = null
             return
         }
-        trackChoiceView = TrackChoiceView(divergence.id, result.distanceKm, result.choices, result.active?.trackId, result.directionKnown)
+        trackChoiceView = TrackChoiceView(divergence.id, result.distanceKm, result.choices, activeTrackChoice?.trackId, result.directionKnown)
+    }
+
+    fun chooseInventoryTrack(label: String) {
+        val base = trackBase() ?: return
+        if (inventoryView?.labels?.contains(label) != true) return
+        inventoryManual = base.id to label
+        lastFix?.let { updateTrackChoice(base, it) }
+        rebuild()
     }
 
     fun chooseAlternativeTrack(id: String) {
         val base = trackBase() ?: return
         val view = trackChoiceView ?: return
         if (view.choices.none { it.id == id }) return
+        view.choices.firstOrNull { it.id == id }?.label?.let { label ->
+            if (inventoryView?.labels?.contains(label) == true) inventoryManual = base.id to label
+        }
         activeTrackChoice = ActiveTrackChoice(base.id, view.divergenceId, id, reversedNow(base), train?.id, train?.number)
         unresolvedTrackInside = false
         trackChoiceView = view.copy(selectedId = id, available = true)
@@ -817,7 +865,8 @@ internal class ProfileModel(
             section == null && loadingNear -> ProfileEmpty.LOADING
             section == null && offRails == true -> ProfileEmpty.OFF_RAILS
             section == null -> ProfileEmpty.NO_NEARBY
-            !hasFix && trackBase()?.trackDivergences?.isNotEmpty() == true -> ProfileEmpty.NO_LOCATION
+            inventoryUnavailable -> ProfileEmpty.TRACK_UNAVAILABLE
+            !hasFix && (trackBase()?.trackDivergences?.isNotEmpty() == true || trackBase()?.trackRanges?.isNotEmpty() == true) -> ProfileEmpty.NO_LOCATION
             unresolvedTrackInside || trackChoiceView?.available == false -> ProfileEmpty.TRACK_CHOICE
             section?.hasProfile != true -> ProfileEmpty.NO_DATA
             else -> null
@@ -931,6 +980,7 @@ internal class ProfileModel(
         val l = live ?: return
         val p = l.onFix(timeMs, fix.latitude, fix.longitude, speedKmh, fix.accuracyMeters)
         position = p
+        if (inventoryUnavailable) return
         refreshAxisRange()
         detectMotionDirection(p)
         updateMeasure(fix, p)
@@ -991,7 +1041,7 @@ internal class ProfileModel(
         motionReversed = null
         trainFlipped = false
         resetMotion()
-        rebuild()
+        refreshTrackChoice()
     }
 
     fun useAuto() {
@@ -1003,7 +1053,7 @@ internal class ProfileModel(
         trainFlipped = false
         resetMotion()
         lastFix?.let { autoPick(it, force = true) }
-        rebuild()
+        refreshTrackChoice()
     }
 
     /**
@@ -1419,6 +1469,16 @@ internal class ProfileModel(
         l.legAxisRange = LegMatch.axisRange(l.section, legStopNames()) ?: factAxisRange(l.section, l.reversed)
         val view = trackChoiceView
         val base = trackBase()
+        val selectedLabel = inventoryView?.selected
+        val chosen = activeTrackChoice
+        if (base != null && chosen != null && inventoryView != null && selectedLabel != null && selectedLabel != inventoryView?.baseTrack) {
+            val divergence = base.trackDivergences.firstOrNull { it.id == chosen.divergenceId }
+            val route = divergence?.tracks?.get(chosen.trackId)
+            if (divergence != null && route != null && composedTrack != null) {
+                // До и после подтверждённой линии координаты другого пути неизвестны.
+                l.legAxisRange = divergence.fromKm..(divergence.fromKm + route.profile.lengthKm)
+            }
+        }
         val pending = view?.takeIf { it.selectedId == null || !it.available }
             ?.let { v -> base?.trackDivergences?.firstOrNull { it.id == v.divergenceId } }
         if (pending != null && base != null && l.section.id == base.id) {

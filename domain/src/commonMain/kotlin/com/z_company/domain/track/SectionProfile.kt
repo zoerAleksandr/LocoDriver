@@ -35,6 +35,12 @@ data class SectionCrossing(val km: Double, val label: String = "", val kind: Str
 /** Место опробования тормозов на оси участка: [label] - подпись, [kind] - вид (пока brake_test). */
 data class SectionBrakeTest(val km: Double, val label: String = "", val kind: String = "brake_test")
 
+/** Physical track inventory on the base axis; labels do not imply known geometry or profiles. */
+data class SectionTrackInventoryRange(
+    val fromKm: Double, val toKm: Double, val labels: List<String>, val baseTrack: String?,
+    val forwardDefaults: Map<String, String> = emptyMap(), val reverseDefaults: Map<String, String> = emptyMap(),
+)
+
 /** Участок с осью, профилем, километражем и станциями. */
 data class SectionProfile(
     val id: String,
@@ -54,6 +60,7 @@ data class SectionProfile(
     /** Места опробования тормозов на оси; пусто - данных нет. */
     val brakeTests: List<SectionBrakeTest> = emptyList(),
     val trackDivergences: List<SectionTrackDivergence> = emptyList(),
+    val trackRanges: List<SectionTrackInventoryRange> = emptyList(),
 ) {
     /** Есть ли что рисовать: хотя бы один элемент профиля. Иначе - «данные профиля собираются». */
     val hasProfile: Boolean get() = elements.any { !it.noData }

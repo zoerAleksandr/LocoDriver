@@ -14,6 +14,18 @@ class AlternativeRouteTest {
         listOf(ProfileElement(0.0, length, grade)), listOf(KmMark(0.0, 100.0)), emptyList(),
     )
 
+    @Test fun virtual_section_clips_track_inventory_and_reverses_defaults() {
+        val range = SectionTrackInventoryRange(2.0, 8.0, listOf("1", "2"), "2", mapOf("even" to "2"), mapOf("odd" to "1"))
+        val base = section("base", 10.0, 1.0).copy(trackRanges = listOf(range))
+        val edge = GraphEdge("edge", base.id, 0.0, 10.0, "a", "b", 10.0)
+        val result = assertNotNull(VirtualSection.compose(listOf(EdgeTraversal(edge, 9.0, 5.0)), mapOf(base.id to base)))
+        val actual = result.trackRanges.single()
+        assertEquals(1.0, actual.fromKm)
+        assertEquals(4.0, actual.toKm)
+        assertEquals(mapOf("odd" to "1"), actual.forwardDefaults)
+        assertEquals(mapOf("even" to "2"), actual.reverseDefaults)
+    }
+
     @Test
     fun different_length_and_mileage_in_both_directions() {
         val base = section("base", 10.0, 1.0)

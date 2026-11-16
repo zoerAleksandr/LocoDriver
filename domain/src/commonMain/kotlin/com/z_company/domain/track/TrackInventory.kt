@@ -1,0 +1,24 @@
+package com.z_company.domain.track
+
+/** Physical presence does not imply that the track's geometry or profile is available. */
+data class TrackInventoryChoice(val labels: List<String>, val selected: String?, val hasBaseProfile: Boolean)
+
+/** A physical track with no known axis must never inherit the base track's profile. */
+fun TrackInventoryChoice.profileAvailable(insideMatchingAlternative: Boolean): Boolean =
+    selected != null && (hasBaseProfile || insideMatchingAlternative)
+
+fun resolveTrackInventory(
+    range: SectionTrackInventoryRange,
+    reversed: Boolean,
+    parity: TrainParity?,
+    selected: String? = null,
+): TrackInventoryChoice {
+    val defaults = if (reversed) range.reverseDefaults else range.forwardDefaults
+    val key = when (parity) { TrainParity.EVEN -> "even"; TrainParity.ODD -> "odd"; null -> null }
+    val selectedLabel = when {
+        selected != null -> selected.takeIf { it in range.labels }
+        range.labels.size == 1 -> range.labels.single()
+        else -> key?.let(defaults::get)?.takeIf { it in range.labels }
+    }
+    return TrackInventoryChoice(range.labels, selectedLabel, selectedLabel != null && selectedLabel == range.baseTrack)
+}
