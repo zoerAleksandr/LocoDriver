@@ -129,7 +129,7 @@ private fun emptyBase(model: ProfileModel): String = when (model.emptyReason) {
         model.trackChoiceView?.choices?.isEmpty() == true -> "Укажите направление или выберите другой участок."
         else -> "Выберите путь, чтобы увидеть его профиль."
     }
-    ProfileEmpty.TRACK_UNAVAILABLE -> "Профиль выбранного пути пока не собран. Выберите другой путь или дождитесь данных."
+    ProfileEmpty.TRACK_UNAVAILABLE -> if (model.inventoryView?.selected == null) "Выберите путь, чтобы увидеть его профиль." else "Профиль выбранного пути пока не собран. Выберите другой путь или дождитесь данных."
     null -> ""
 }
 
@@ -237,7 +237,8 @@ internal fun ProfileStrip(
                 ProfileChart(model, model.stripWindow(live, STRIP_BEHIND_KM + STRIP_AHEAD_KM), detailed = false, modifier = Modifier.weight(1f).fillMaxWidth())
             } else {
                 Text("ПРОФИЛЬ ПУТИ", style = Pst.mono.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = Pst.textMuted)
-                Text(emptyText(model), style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 15.sp), color = Pst.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(emptyText(model), style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 15.sp), color = Pst.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    modifier = if (reason == ProfileEmpty.TRACK_UNAVAILABLE) Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(6.dp)).padding(4.dp) else Modifier)
             }
         }
         StripButtons("Профиль пути на весь экран", onExpand, "Скрыть профиль пути", onHide, height)
@@ -874,7 +875,8 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                 NowRow(model, live)
             } else {
                 Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp)
+                        .background(if (reason == ProfileEmpty.TRACK_UNAVAILABLE) Pst.bgSubtle else Color.Transparent, RoundedCornerShape(12.dp)).padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
