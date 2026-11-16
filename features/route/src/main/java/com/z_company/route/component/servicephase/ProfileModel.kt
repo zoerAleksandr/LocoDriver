@@ -11,9 +11,8 @@ import com.z_company.domain.track.Calibration
 import com.z_company.domain.track.ActiveTrackChoice
 import com.z_company.domain.track.AlternativeRouteComposer
 import com.z_company.domain.track.TrackChoice
+import com.z_company.domain.track.TrackChoiceCoordinator
 import com.z_company.domain.track.TrainParity
-import com.z_company.domain.track.hasExitedTrackDivergence
-import com.z_company.domain.track.upcomingTrackChoice
 import com.z_company.domain.track.ElevationLine
 import com.z_company.domain.track.EdgeTraversal
 import com.z_company.domain.track.Branches
@@ -220,54 +219,21 @@ internal class ProfileModel(
     private fun updateTrackChoice(base: SectionProfile, fix: GeoFix) {
         val reversed = reversedNow(base)
         val directionKnown = manualReversed != null || motionReversed != null || LegMatch.reversed(base, stopNames) != null
-        var active = activeTrackChoice
-        if (active != null && (active.sectionId != base.id || active.reversed != reversed || active.trainId != train?.id ||
-                    active.trainNumber != train?.number || base.trackDivergences.none { it.id == active.divergenceId })) {
-            active = null
-        }
-        val projection = base.axis.locator.project(fix.latitude, fix.longitude)
-        if (active != null && hasExitedTrackDivergence(active, base, projection?.kmM?.div(1000), projection?.offsetM, fix.accuracyMeters?.toDouble())) active = null
         val parity = when (SignalRules.parityOfTrainNumber(train?.number)?.track) {
             SignalTrack.EVEN -> TrainParity.EVEN
             SignalTrack.ODD -> TrainParity.ODD
             else -> null
         }
-        val accuracy = fix.accuracyMeters
-        val validFix = projection != null && projection.offsetM <= 100.0 && (accuracy == null || accuracy <= 50f)
-        val upcoming = if (directionKnown && validFix) upcomingTrackChoice(base, projection!!.kmM / 1000.0, reversed, parity) else null
-        val defaultChoice = upcoming?.selected
-        val insideOnBase = if (validFix) base.trackDivergences.firstOrNull {
-            projection!!.kmM / 1000.0 > it.fromKm && projection.kmM / 1000.0 < it.toKm
-        } else null
-        val insideOnAlternative = if (accuracy == null || accuracy <= 25f) {
-            base.trackDivergences.filter { divergence ->
-                divergence.tracks.values.any { route ->
-                    val hit = route.profile.axis.locator.project(fix.latitude, fix.longitude)
-                    hit != null && hit.offsetM <= 30.0 && hit.kmM > 100 && hit.kmM < route.profile.lengthKm * 1000 - 100
-                }
-            }.singleOrNull()
-        } else null
-        val inside = insideOnBase ?: insideOnAlternative
-        if (!directionKnown && inside != null) {
-            activeTrackChoice = null
-            unresolvedTrackInside = true
-            trackChoiceView = TrackChoiceView(inside.id, 0.0, emptyList(), null, false)
-            return
-        }
-        if (active == null && inside == null && upcoming != null && upcoming.distanceKm <= 10.0 && defaultChoice != null) {
-            active = ActiveTrackChoice(base.id, upcoming.divergence.id, defaultChoice.id, reversed, train?.id, train?.number)
-        }
-        activeTrackChoice = active
-        val divergence = active?.let { choice -> base.trackDivergences.firstOrNull { it.id == choice.divergenceId } }
-            ?: inside ?: upcoming?.takeIf { it.distanceKm <= 10.0 }?.divergence
-        unresolvedTrackInside = active == null && inside != null
+        val result = TrackChoiceCoordinator.update(base, fix.latitude, fix.longitude, fix.accuracyMeters?.toDouble(),
+            reversed, directionKnown, parity, train?.id, train?.number, activeTrackChoice)
+        activeTrackChoice = result.active
+        unresolvedTrackInside = result.unresolvedInside
+        val divergence = result.divergence
         if (divergence == null) {
             trackChoiceView = null
             return
         }
-        val rules = if (reversed) divergence.reverse else divergence.forward
-        val distance = if (projection == null) 0.0 else (if (reversed) projection.kmM / 1000.0 - divergence.toKm else divergence.fromKm - projection.kmM / 1000.0).coerceAtLeast(0.0)
-        trackChoiceView = TrackChoiceView(divergence.id, distance, rules.available(parity), active?.trackId, true)
+        trackChoiceView = TrackChoiceView(divergence.id, result.distanceKm, result.choices, result.active?.trackId, result.directionKnown)
     }
 
     fun chooseAlternativeTrack(id: String) {

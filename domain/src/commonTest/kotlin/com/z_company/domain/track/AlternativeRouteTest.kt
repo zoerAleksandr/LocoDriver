@@ -86,4 +86,39 @@ class AlternativeRouteTest {
         assertTrue(hasExitedTrackDivergence(active, base, 4.3, 5.0, 10.0))
         assertTrue(hasExitedTrackDivergence(active.copy(reversed = true), base, 1.8, 5.0, 10.0))
     }
+
+    @Test
+    fun coordinator_handles_approach_restart_train_change_and_exit() {
+        val alternative = section("track", 3.0, 5.0).copy(axis = SectionAxis("track", "hash", listOf(
+            AxisPoint(0.0, 55.02, 30.02), AxisPoint(1.5, 55.05, 30.03), AxisPoint(3.0, 55.04, 30.04),
+        )))
+        val choices = listOf("3", "4").map { TrackChoice(it, it, TrainParity.entries.toSet()) }
+        val rules = TrackChoiceRules(choices, mapOf(TrainParity.EVEN to "4", TrainParity.ODD to "3"))
+        val divergence = SectionTrackDivergence("d", 2.0, 4.0,
+            choices.associate { it.id to AlternativeRoute(it.id, 2.0, 4.0, alternative) }, rules, rules)
+        val base = section("base", 10.0, 1.0).copy(trackDivergences = listOf(divergence))
+        fun update(lat: Double, lon: Double, parity: TrainParity, number: String, prior: ActiveTrackChoice? = null, known: Boolean = true) =
+            TrackChoiceCoordinator.update(base, lat, lon, 10.0, false, known, parity, "train", number, prior)
+
+        val approach = update(55.01, 30.01, TrainParity.EVEN, "2")
+        assertEquals("4", approach.active?.trackId)
+        val changedTrain = update(55.01, 30.01, TrainParity.ODD, "3", approach.active)
+        assertEquals("3", changedTrain.active?.trackId)
+        val midway = update(55.05, 30.03, TrainParity.ODD, "3", changedTrain.active)
+        assertEquals("3", midway.active?.trackId)
+        val restarted = update(55.05, 30.03, TrainParity.ODD, "3")
+        assertNull(restarted.active)
+        assertTrue(restarted.unresolvedInside)
+        assertEquals(2, restarted.choices.size)
+        assertTrue(update(55.05, 30.03, TrainParity.ODD, "3", known = false).unresolvedInside)
+        assertNull(update(55.042, 30.042, TrainParity.ODD, "3", changedTrain.active).active)
+        val reverseApproach = TrackChoiceCoordinator.update(base, 55.05, 30.05, 10.0, true, true,
+            TrainParity.ODD, "train", "3", null)
+        assertEquals("3", reverseApproach.active?.trackId)
+        val onlyFour = TrackChoiceRules(listOf(choices[1]))
+        val changed = base.copy(trackDivergences = listOf(divergence.copy(forward = onlyFour)))
+        val unavailable = TrackChoiceCoordinator.update(changed, 55.01, 30.01, 10.0, false, true,
+            TrainParity.ODD, "train", "3", changedTrain.active)
+        assertEquals("4", unavailable.active?.trackId)
+    }
 }

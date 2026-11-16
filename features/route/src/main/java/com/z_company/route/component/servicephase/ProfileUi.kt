@@ -124,7 +124,11 @@ private fun emptyBase(model: ProfileModel): String = when (model.emptyReason) {
     ProfileEmpty.NEED_LOGIN -> "Профиль пути доступен после входа в аккаунт. Войдите в приложение (Профиль) — участки загрузятся."
     ProfileEmpty.OFF_RAILS -> "Вы находитесь вне путей."
     ProfileEmpty.NO_DATA -> "Для участка «${model.section?.name.orEmpty()}» данные профиля собираются. Скоро профиль появится."
-    ProfileEmpty.TRACK_CHOICE -> if (model.trackChoiceView?.choices?.isEmpty() == true) "Укажите направление или выберите другой участок." else "Выберите путь, чтобы увидеть его профиль."
+    ProfileEmpty.TRACK_CHOICE -> when {
+        model.trackChoiceView == null -> "Не удалось определить путь по местоположению."
+        model.trackChoiceView?.choices?.isEmpty() == true -> "Укажите направление или выберите другой участок."
+        else -> "Выберите путь, чтобы увидеть его профиль."
+    }
     null -> ""
 }
 
