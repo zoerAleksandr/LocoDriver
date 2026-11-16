@@ -39,6 +39,7 @@ data class SectionBrakeTest(val km: Double, val label: String = "", val kind: St
 data class SectionTrackInventoryRange(
     val fromKm: Double, val toKm: Double, val labels: List<String>, val baseTrack: String?,
     val forwardDefaults: Map<String, String> = emptyMap(), val reverseDefaults: Map<String, String> = emptyMap(),
+    val sharedProfile: Boolean = true,
 )
 
 /** Участок с осью, профилем, километражем и станциями. */

@@ -215,7 +215,7 @@ internal class ProfileModel(
     private var composedTrack: SectionProfile? = null
     val usesAlternativeTrack: Boolean get() = activeTrackChoice != null && composedTrack != null
     private var unresolvedTrackInside by mutableStateOf(false)
-    data class InventoryView(val labels: List<String>, val selected: String?, val baseTrack: String?)
+    data class InventoryView(val labels: List<String>, val selected: String?, val baseTrack: String?, val sharedProfile: Boolean, val approximatePosition: Boolean)
     var inventoryView by mutableStateOf<InventoryView?>(null)
         private set
     private var inventoryManual: Pair<String, String>? = null
@@ -263,7 +263,8 @@ internal class ProfileModel(
             val insideBranch = divergence != null && match != null &&
                 (positionKm != null && positionKm >= divergence.fromKm && positionKm <= divergence.toKm || alternativeInside?.id == divergence.id)
             inventoryUnavailable = !selection.profileAvailable(insideBranch)
-            InventoryView(selection.labels, selection.selected, r.baseTrack)
+            InventoryView(selection.labels, selection.selected, r.baseTrack, r.sharedProfile,
+                r.sharedProfile && selection.selected != null && selection.selected != r.baseTrack && !insideBranch)
         }
         val divergence = result.divergence
         if (divergence == null) {
@@ -1471,7 +1472,7 @@ internal class ProfileModel(
         val base = trackBase()
         val selectedLabel = inventoryView?.selected
         val chosen = activeTrackChoice
-        if (base != null && chosen != null && inventoryView != null && selectedLabel != null && selectedLabel != inventoryView?.baseTrack) {
+        if (base != null && chosen != null && inventoryView?.sharedProfile == false && selectedLabel != null && selectedLabel != inventoryView?.baseTrack) {
             val divergence = base.trackDivergences.firstOrNull { it.id == chosen.divergenceId }
             val route = divergence?.tracks?.get(chosen.trackId)
             if (divergence != null && route != null && composedTrack != null) {

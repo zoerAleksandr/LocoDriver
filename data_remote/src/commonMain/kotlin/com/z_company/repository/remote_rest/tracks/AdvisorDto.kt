@@ -166,6 +166,7 @@ data class AdvisorTrackInventoryRangeDto(
     val toKm: Double,
     val labels: List<String> = emptyList(),
     val baseTrack: String? = null,
+    val sharedProfile: Boolean = true,
     val forwardDefaults: Map<String, String> = emptyMap(),
     val reverseDefaults: Map<String, String> = emptyMap(),
 )

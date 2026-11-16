@@ -435,7 +435,7 @@ class SectionProfileRepository(
                     range.labels.isEmpty() || range.labels.any { it.isBlank() } || range.labels.distinct().size != range.labels.size ||
                     (range.baseTrack != null && range.baseTrack !in range.labels) ||
                     (range.forwardDefaults.values + range.reverseDefaults.values).any { it !in range.labels }) return null
-                SectionTrackInventoryRange(range.fromKm, range.toKm, range.labels, range.baseTrack, range.forwardDefaults, range.reverseDefaults)
+                SectionTrackInventoryRange(range.fromKm, range.toKm, range.labels, range.baseTrack, range.forwardDefaults, range.reverseDefaults, range.sharedProfile)
             }.also { ranges -> if (ranges.zipWithNext().any { (a, b) -> b.fromKm < a.toKm }) return null },
         )
     }

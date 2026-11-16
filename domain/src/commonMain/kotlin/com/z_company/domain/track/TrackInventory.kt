@@ -3,7 +3,7 @@ package com.z_company.domain.track
 /** Physical presence does not imply that the track's geometry or profile is available. */
 data class TrackInventoryChoice(val labels: List<String>, val selected: String?, val hasBaseProfile: Boolean)
 
-/** A physical track with no known axis must never inherit the base track's profile. */
+/** An explicitly shared profile may be used without claiming that the other track's axis is known. */
 fun TrackInventoryChoice.profileAvailable(insideMatchingAlternative: Boolean): Boolean =
     selected != null && (hasBaseProfile || insideMatchingAlternative)
 
@@ -20,5 +20,5 @@ fun resolveTrackInventory(
         range.labels.size == 1 -> range.labels.single()
         else -> key?.let(defaults::get)?.takeIf { it in range.labels }
     }
-    return TrackInventoryChoice(range.labels, selectedLabel, selectedLabel != null && selectedLabel == range.baseTrack)
+    return TrackInventoryChoice(range.labels, selectedLabel, selectedLabel != null && (range.sharedProfile || selectedLabel == range.baseTrack))
 }

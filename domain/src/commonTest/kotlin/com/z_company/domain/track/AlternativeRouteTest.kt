@@ -44,6 +44,19 @@ class AlternativeRouteTest {
         assertNull(AlternativeRouteComposer.compose(base, alternative.copy(profile = section("other", 3.0, 5.0)), false))
     }
 
+    @Test fun specified_track_profile_overrides_shared_profile_without_filling_unknowns() {
+        val base = section("base", 10.0, 1.0).copy(trackRanges = listOf(
+            SectionTrackInventoryRange(0.0, 10.0, listOf("1", "2"), "2", sharedProfile = true)))
+        val branch = section("first", 2.0, 5.0).copy(
+            axis = SectionAxis("first", "first", listOf(AxisPoint(0.0, 55.02, 30.02), AxisPoint(2.0, 55.04, 30.04))),
+            elements = listOf(ProfileElement(0.0, 1.0, 5.0), ProfileElement(1.0, 2.0, noData = true)))
+        val result = assertNotNull(AlternativeRouteComposer.compose(base, AlternativeRoute("first", 2.0, 4.0, branch), false))
+        assertEquals(1.0, result.elements.first { it.startKm == 0.0 }.gradePermille)
+        assertEquals(5.0, result.elements.first { it.startKm == 2.0 }.gradePermille)
+        assertTrue(result.elements.first { it.startKm == 3.0 }.noData)
+        assertEquals(1.0, result.elements.first { it.startKm == 4.0 }.gradePermille)
+    }
+
     @Test
     fun virtual_section_keeps_divergence_and_reverses_rules() {
         val track = section("3", 3.0, 5.0)

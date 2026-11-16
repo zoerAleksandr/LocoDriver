@@ -172,6 +172,7 @@ internal fun AlternativeTrackChoices(model: ProfileModel, modifier: Modifier = M
                     modifier = Modifier.background(if (selected) Pst.accent else Pst.bgSubtle, RoundedCornerShape(8.dp))
                         .clickable { model.chooseInventoryTrack(label) }.padding(horizontal = 10.dp, vertical = 4.dp))
             }
+            if (inventory.approximatePosition) Text("Общий профиль · положение приблизительно", style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
         }
         return
     }
