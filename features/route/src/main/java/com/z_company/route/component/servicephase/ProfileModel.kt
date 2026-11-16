@@ -980,9 +980,9 @@ internal class ProfileModel(
         val l = live ?: return
         val p = l.onFix(timeMs, fix.latitude, fix.longitude, speedKmh, fix.accuracyMeters)
         position = p
+        detectMotionDirection(p)
         if (inventoryUnavailable) return
         refreshAxisRange()
-        detectMotionDirection(p)
         updateMeasure(fix, p)
         syncWarnings()
         announceWarnings(p, timeMs)
