@@ -154,13 +154,27 @@ class SectionProfileRepository(
         }
         val result = fresh ?: cached
         result?.let { memory[id] = it }
-        result?.second
+        result?.let { (version, profile) ->
+            if (summary != null && version != summary.updatedAt) profile.withoutStalePermanentSpeeds() else profile
+        }
     }
 
     /** Участок только из памяти/диска, без сети (фоновые потребители вроде журнала проследования); null - не сохранён. */
     suspend fun cached(id: String): SectionProfile? = lock.withLock {
-        memory[id]?.second ?: readCached(id)?.also { memory[id] = it }?.second
+        val entry = memory[id] ?: readCached(id)?.also { memory[id] = it } ?: return@withLock null
+        val summary = loadIndexLocked(false).firstOrNull { it.id == id }
+        if (summary != null && entry.first != summary.updatedAt) entry.second.withoutStalePermanentSpeeds() else entry.second
     }
+
+    /** Keep the usable cached profile, but never expose speeds known to have been superseded. */
+    private fun SectionProfile.withoutStalePermanentSpeeds(): SectionProfile = copy(
+        permanentSpeeds = emptyList(),
+        trackDivergences = trackDivergences.map { divergence ->
+            divergence.copy(tracks = divergence.tracks.mapValues { (_, route) ->
+                route.copy(profile = route.profile.withoutStalePermanentSpeeds())
+            })
+        },
+    )
 
     /**
      * Граф стыков и развилок (топология участков для плеча через несколько участков). Сеть - не чаще [GRAPH_REFRESH_MIN];
