@@ -285,14 +285,14 @@ private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow
             val label = measurer.measure(speed.toString(), speedLabelStyle)
             if (x > label.size.width + 8f * density) {
                 val textX = x - label.size.width - 7f * density
-                val textY = (oldY - label.size.height / 2f).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
+                val textY = (oldY + 3f * density).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
                 drawText(label, topLeft = Offset(textX, textY))
             }
         }
         after?.let { speed ->
             val label = measurer.measure(speed.toString(), speedLabelStyle)
             val textX = (x + 7f * density).coerceAtMost((w - label.size.width).coerceAtLeast(0f))
-            val textY = (newY - label.size.height / 2f).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
+            val textY = (newY - label.size.height - 3f * density).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
             drawText(label, topLeft = Offset(textX, textY))
         }
     }
