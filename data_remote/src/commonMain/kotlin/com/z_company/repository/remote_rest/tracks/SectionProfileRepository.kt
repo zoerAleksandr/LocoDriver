@@ -4,6 +4,7 @@ import com.z_company.domain.track.AxisPoint
 import com.z_company.domain.track.AlternativeRoute
 import com.z_company.domain.track.SectionTrackDivergence
 import com.z_company.domain.track.SectionTrackInventoryRange
+import com.z_company.domain.track.PermanentSpeedRange
 import com.z_company.domain.track.TrackChoice
 import com.z_company.domain.track.TrackChoiceRules
 import com.z_company.domain.track.TrainParity
@@ -411,7 +412,8 @@ class SectionProfileRepository(
                             name = "Путь ${track.label}", lengthKm = track.geometry.last().km,
                             geometry = track.geometry, elements = track.elements, kmMarks = track.kmMarks,
                             stations = track.stations, signals = track.signals, crossings = track.crossings,
-                            brakeTests = track.brakeTests, trackDivergences = emptyList(), trackRanges = emptyList())
+                            brakeTests = track.brakeTests, trackDivergences = emptyList(), trackRanges = emptyList(),
+                            permanentSpeeds = track.permanentSpeeds.map { AdvisorPermanentSpeedDto(track.label, it.fromKm, it.toKm, it.freight, it.freightEmpty, it.passenger) })
                         track.id to (toProfile(trackDto, strictMarks = true) ?: error("Нет оси пути"))
                     }
                     require(tracks.size == divergence.tracks.size)
@@ -430,6 +432,11 @@ class SectionProfileRepository(
                         rules(divergence.forward), rules(divergence.reverse))
                 }.getOrElse { return null }
             },
+            permanentSpeeds = d.permanentSpeeds.filter { speed ->
+                speed.track.isNotBlank() && speed.fromKm.isFinite() && speed.toKm.isFinite() &&
+                    speed.fromKm >= 0 && speed.toKm > speed.fromKm && speed.toKm <= d.lengthKm &&
+                    listOf(speed.freight, speed.freightEmpty, speed.passenger).all { it == null || it in 1..250 }
+            }.map { PermanentSpeedRange(it.track, it.fromKm, it.toKm, it.freight, it.freightEmpty, it.passenger) },
             trackRanges = d.trackRanges.map { range ->
                 if (range.fromKm < 0 || range.toKm <= range.fromKm || range.toKm > d.lengthKm ||
                     range.labels.isEmpty() || range.labels.any { it.isBlank() } || range.labels.distinct().size != range.labels.size ||

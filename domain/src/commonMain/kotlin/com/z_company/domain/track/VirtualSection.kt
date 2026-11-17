@@ -32,6 +32,7 @@ object VirtualSection {
         val brakeTests = ArrayList<SectionBrakeTest>()
         val divergences = ArrayList<SectionTrackDivergence>()
         val trackRanges = ArrayList<SectionTrackInventoryRange>()
+        val permanentSpeeds = ArrayList<PermanentSpeedRange>()
         var offset = 0.0
         for (t in traversals) {
             val owner = sectionsById[t.edge.sectionId] ?: return null
@@ -39,6 +40,15 @@ object VirtualSection {
             val hi = max(t.startKm, t.endKm)
             fun mapKm(km: Double): Double = offset + if (t.reverse) (t.startKm - km) else (km - t.startKm)
             fun inside(km: Double): Boolean = km >= lo - EDGE_EPS_KM && km <= hi + EDGE_EPS_KM
+
+            for (speed in owner.permanentSpeeds) {
+                val start = max(speed.fromKm, lo)
+                val end = min(speed.toKm, hi)
+                if (end <= start + 1e-9) continue
+                val a = mapKm(start)
+                val b = mapKm(end)
+                permanentSpeeds += speed.copy(fromKm = min(a, b), toKm = max(a, b))
+            }
 
             for (range in owner.trackRanges) {
                 val start = max(range.fromKm, lo)
@@ -154,6 +164,7 @@ object VirtualSection {
             brakeTests = dedupeBy(brakeTests, { it.km }, { it.label }),
             trackDivergences = divergences.sortedBy { it.fromKm },
             trackRanges = trackRanges.sortedBy { it.fromKm },
+            permanentSpeeds = permanentSpeeds.sortedBy { it.fromKm },
         )
     }
 

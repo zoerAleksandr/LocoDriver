@@ -790,6 +790,22 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                     contentAlignment = Alignment.Center,
                 ) { PstIcon(PstIcons.Warning, 20.dp, if (canWarn) Pst.text else Pst.textMuted) }
             }
+            if (model.live?.section?.permanentSpeeds?.isNotEmpty() == true) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Тип поезда:", style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
+                    listOf(com.z_company.domain.track.PermanentSpeedCategory.FREIGHT to "Грузовой",
+                        com.z_company.domain.track.PermanentSpeedCategory.FREIGHT_EMPTY to "С порожними вагонами",
+                        com.z_company.domain.track.PermanentSpeedCategory.PASSENGER to "Пассажирский").forEach { (category, label) ->
+                        val selected = model.permanentSpeedCategory == category
+                        Text(label, style = Pst.sans.copy(fontSize = 12.sp), color = if (selected) Pst.onAccent else Pst.text,
+                            modifier = Modifier.background(if (selected) Pst.accent else Pst.bgSubtle, RoundedCornerShape(8.dp))
+                                .clickable { model.choosePermanentSpeedCategory(category) }.padding(horizontal = 8.dp, vertical = 4.dp))
+                    }
+                    Text(model.permanentSpeedKmh?.let { "Постоянная: $it км/ч" } ?: "Постоянная скорость: нет данных",
+                        style = Pst.sans.copy(fontSize = 12.sp), color = Pst.text)
+                }
+            }
             // Скорость и качество GPS занимают строку под шапкой; качество GPS показывается только при проблемах сигнала.
             AlternativeTrackChoices(model, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp))
             if (speedKmh != null || gnss != null) {

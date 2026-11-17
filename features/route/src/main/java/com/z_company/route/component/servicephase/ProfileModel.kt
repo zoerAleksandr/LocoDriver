@@ -122,6 +122,34 @@ internal class ProfileModel(
     val train: ProfileTrain? get() = trains.firstOrNull { it.id == selectedTrainId } ?: trains.firstOrNull()
     val trainLengthKm: Double? get() = train?.let { trainLengthM(it) }?.let { it / 1000.0 }
 
+    var permanentSpeedCategory by mutableStateOf<com.z_company.domain.track.PermanentSpeedCategory?>(null)
+        private set
+
+    fun choosePermanentSpeedCategory(category: com.z_company.domain.track.PermanentSpeedCategory) {
+        permanentSpeedCategory = category
+    }
+
+    /** Only the permanent track speed; other operating restrictions still apply. */
+    val permanentSpeedKmh: Int?
+        get() {
+            val profile = live ?: return null
+            val pos = position?.takeIf { !it.offRoute } ?: return null
+            val selection = inventoryView ?: return null
+            if (selection.approximatePosition || inventoryUnavailable || unresolvedTrackInside) return null
+            val base = trackBase() ?: return null
+            if (manualReversed == null && motionReversed == null && LegMatch.reversed(base, stopNames) == null) return null
+            val fix = lastFix ?: return null
+            if (fix.accuracyMeters == null || fix.accuracyMeters!! > 25f) return null
+            val length = trainLengthKm ?: return null
+            val tail = pos.kmAxis + if (profile.reversed) length else -length
+            val uncertaintyKm = fix.accuracyMeters!!.toDouble() / 1000.0
+            val from = minOf(pos.kmAxis, tail) - uncertaintyKm
+            val to = maxOf(pos.kmAxis, tail) + uncertaintyKm
+            if (from < 0 || to > profile.section.lengthKm) return null
+            return com.z_company.domain.track.permanentSpeedForOccupiedRange(profile.section.permanentSpeeds,
+                selection.selected, permanentSpeedCategory, from, to)
+        }
+
     private var lengthTick by mutableStateOf(0)
 
     /** Длина поезда, м: из данных поезда (приоритетна), иначе введённая вручную на профиле; null - не указана. */
@@ -151,6 +179,7 @@ internal class ProfileModel(
     }
 
     private fun refreshTrackChoice() {
+        permanentSpeedCategory = null
         activeTrackChoice = null
         trackChoiceView = null
         inventoryManual = null
