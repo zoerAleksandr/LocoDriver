@@ -11,11 +11,16 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
 import kotlin.time.Clock
 
 class SettingsUseCase(private val settingsRepository: SettingsRepository) {
+
+    private val localSettingsEditMutex = Mutex()
 
     fun getTimeZone(timeZoneInMillis: Long = 0L): String {
         val offsetInMillis = timeZoneInMillis + 10_800_000
@@ -115,6 +120,27 @@ class SettingsUseCase(private val settingsRepository: SettingsRepository) {
     /** Сохраняет как есть (updateAt из [settings]) — для данных с сервера и правок, уже проштампованных [nextUpdateAt]. */
     fun saveSetting(settings: UserSettings): Flow<ResultState<Unit>> {
         return settingsRepository.setSettings(settings)
+    }
+
+    /**
+     * Сохраняет пользовательскую правку UserSettings и монотонно обновляет
+     * updateAt. Серверные загрузки должны по-прежнему идти через [saveSetting],
+     * чтобы сохранить метку, присланную сервером.
+     */
+    fun saveLocalEdit(settings: UserSettings): Flow<ResultState<Unit>> = flow {
+        localSettingsEditMutex.lock()
+        try {
+            val stored = settingsRepository.getUserSettings()
+            if (settings.copy(updateAt = stored.updateAt) == stored) {
+                emit(ResultState.Success(Unit))
+                return@flow
+            }
+
+            val stamp = nextUpdateAt(maxOf(stored.updateAt, settings.updateAt))
+            emitAll(settingsRepository.setSettings(settings.copy(updateAt = stamp)))
+        } finally {
+            localSettingsEditMutex.unlock()
+        }
     }
 
     /**

@@ -149,7 +149,7 @@ class SalaryCalculationViewModel : ViewModel(), KoinComponent {
             val month = calendarUseCase.loadFlowMonthOfYearListState().first()
                 .find { it.year == yearAndMonth.first && it.month == yearAndMonth.second }
                 ?: return@launch
-            settingsUseCase.setCurrentMonthOfYear(month).first()
+            settingsUseCase.setCurrentMonthOfYear(month).first { it !is ResultState.Loading }
         }
     }
 

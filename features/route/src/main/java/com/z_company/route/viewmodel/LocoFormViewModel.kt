@@ -633,7 +633,7 @@ class LocoFormViewModel(
     private fun saveSettingsQuietly() {
         _settings.value?.let { settings ->
             viewModelScope.launch {
-                settingsUseCase.saveSetting(settings).collect { }
+                settingsUseCase.saveLocalEdit(settings).collect { }
                 sharedPreferenceStorage.setSettingsSyncPending(true)
             }
         }

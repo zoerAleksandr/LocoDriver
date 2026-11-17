@@ -181,6 +181,15 @@ class BranchesTest {
     private val e3 = GraphEdge("e3", "s3", 0.0, 4.0, "D", "B", 4.0)
     private val graph = SectionGraph("v1", listOf(nA, nB, nC, nD), listOf(e1, e2, e2Parallel, e3))
 
+    private fun section(id: String, lengthKm: Double, stations: List<SectionStation>) = SectionProfile(
+        id = id, name = "Уч $id", fromStation = "", toStation = "", lengthKm = lengthKm,
+        axisHash = "h$id",
+        axis = SectionAxis(id, "h$id", listOf(AxisPoint(0.0, 55.0, 30.0), AxisPoint(lengthKm, 55.2, 30.0))),
+        elements = listOf(ProfileElement(0.0, lengthKm, gradePermille = 2.0)),
+        kmMarks = listOf(KmMark(0.0, 100.0, 1)),
+        stations = stations,
+    )
+
     @Test
     fun branches_exclude_incoming_edge_and_carry_titles() {
         val s = SectionProfile(

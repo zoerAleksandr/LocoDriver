@@ -228,10 +228,9 @@ class SettingSalaryViewModel : ViewModel(), KoinComponent {
             phase.copy(surchargeHeavyTrainsList = heavy, surchargeLongTrainsList = long)
         }
         if (!changed) return
-        userSettingUseCase.saveSetting(
+        userSettingUseCase.saveLocalEdit(
             settings.copy(
                 servicePhases = phases,
-                updateAt = userSettingUseCase.nextUpdateAt(settings.updateAt),
             )
         ).collect {}
         autoPushSettings()
@@ -346,7 +345,7 @@ class SettingSalaryViewModel : ViewModel(), KoinComponent {
                     salarySettingUseCase.updateMonthOfYear(month).collect {}
                     // 2. снимок в UserSettings
                     val userSettings = userSettingUseCase.getUserSetting()
-                    userSettingUseCase.saveSetting(
+                    userSettingUseCase.saveLocalEdit(
                         userSettings.copy(selectMonthOfYear = month)
                     ).collect {}
                     isChangeSaved = true

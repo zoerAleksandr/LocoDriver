@@ -9,6 +9,8 @@ import com.z_company.core.ResultState
 import com.z_company.core.util.DateAndTimeConverter
 import com.z_company.core.util.TimeManager
 import com.z_company.domain.entities.setting.ServicePhase
+import com.z_company.domain.entities.setting.removeServicePhase
+import com.z_company.domain.entities.setting.upsertServicePhase
 import com.z_company.domain.entities.route.Route
 import com.z_company.domain.entities.route.Station
 import com.z_company.domain.entities.route.Train
@@ -559,7 +561,7 @@ class TrainFormViewModel(
             val updatedSettings = currentSettings.copy(
                 servicePhases = currentSettings.servicePhases + newPhases
             )
-            settingsUseCase.saveSetting(updatedSettings).first()
+            settingsUseCase.saveLocalEdit(updatedSettings).first { it !is ResultState.Loading }
             sharedPreferenceStorage.setSettingsSyncPending(true)
 
             // Now save the train
@@ -830,7 +832,8 @@ class TrainFormViewModel(
                 val existing = settings.stationList.map { it.trim().lowercase() }.toSet()
                 val fresh = names.map(String::trim).filter { it.isNotBlank() && it.lowercase() !in existing }.distinct()
                 if (fresh.isEmpty()) return@withLock
-                settingsUseCase.saveSetting(settings.copy(stationList = fresh + settings.stationList)).first()
+                settingsUseCase.saveLocalEdit(settings.copy(stationList = fresh + settings.stationList))
+                    .first { it !is ResultState.Loading }
                 sharedPreferenceStorage.setSettingsSyncPending(true)
                 fresh.forEach { if (it !in mutableStationList) mutableStationList.add(it) }
             }
@@ -845,13 +848,9 @@ class TrainFormViewModel(
         viewModelScope.launch {
             settingsMutex.withLock {
             val settings = settingsUseCase.getUserSettingFlow().first()
-            val phases = if (settings.servicePhases.any { it.id == phase.id }) {
-                settings.servicePhases.map { if (it.id == phase.id) phase else it }
-            } else {
-                settings.servicePhases + phase
-            }
+            val phases = settings.servicePhases.upsertServicePhase(phase)
             val updated = settings.copy(servicePhases = phases)
-            settingsUseCase.saveSetting(updated).first()
+            settingsUseCase.saveLocalEdit(updated).first { it !is ResultState.Loading }
             sharedPreferenceStorage.setSettingsSyncPending(true)
             }
         }
@@ -864,12 +863,9 @@ class TrainFormViewModel(
                 val settings = settingsUseCase.getUserSettingFlow().first()
                 // Upsert: «Новое плечо» приходит с новым id - без добавления оно терялось
                 // (жило только в памяти экрана и пропадало после перезапуска).
-                val updatedList = if (settings.servicePhases.any { it.id == newPhase.id }) {
-                    settings.servicePhases.map { if (it.id == newPhase.id) newPhase else it }
-                } else {
-                    settings.servicePhases + newPhase
-                }
-                settingsUseCase.saveSetting(settings.copy(servicePhases = updatedList)).first()
+                val updatedList = settings.servicePhases.upsertServicePhase(newPhase)
+                settingsUseCase.saveLocalEdit(settings.copy(servicePhases = updatedList))
+                    .first { it !is ResultState.Loading }
             }
             sharedPreferenceStorage.setSettingsSyncPending(true)
             if (_uiState.value.selectedServicePhase?.id == newPhase.id) {
@@ -883,8 +879,9 @@ class TrainFormViewModel(
     fun deleteServicePhase(phase: ServicePhase) {
         viewModelScope.launch {
             val settings = settingsUseCase.getUserSettingFlow().first()
-            val updatedList = settings.servicePhases.filterNot { it.id == phase.id }
-            settingsUseCase.saveSetting(settings.copy(servicePhases = updatedList)).first()
+            val updatedList = settings.servicePhases.removeServicePhase(phase.id)
+            settingsUseCase.saveLocalEdit(settings.copy(servicePhases = updatedList))
+                .first { it !is ResultState.Loading }
             sharedPreferenceStorage.setSettingsSyncPending(true)
             if (_uiState.value.selectedServicePhase?.id == phase.id) {
                 _uiState.update { it.copy(selectedServicePhase = null) }

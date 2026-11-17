@@ -16,6 +16,8 @@ import com.z_company.core.util.DateAndTimeConverter
 import com.z_company.core.util.isEmailValid
 import com.z_company.domain.entities.setting.CrossMonthTimezone
 import com.z_company.domain.entities.setting.ServicePhase
+import com.z_company.domain.entities.setting.appendOrReplaceServicePhase
+import com.z_company.domain.entities.setting.removeServicePhase
 import com.z_company.domain.entities.User
 import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.entities.route.LocoType
@@ -145,11 +147,7 @@ class SettingsViewModel : ViewModel(), KoinComponent {
     }
 
     fun addServicePhase(servicePhase: ServicePhase, index: Int = -1) {
-        if (index == -1) {
-            servicePhases.add(servicePhase)
-        } else {
-            servicePhases[index] = servicePhase
-        }
+        servicePhases = servicePhases.appendOrReplaceServicePhase(servicePhase, index).toMutableStateList()
         _uiState.update {
             it.copy(
                 selectedServicePhase = null
@@ -174,8 +172,10 @@ class SettingsViewModel : ViewModel(), KoinComponent {
     }
 
     fun deleteServicePhase(phase: ServicePhase) {
-        val removed = servicePhases.removeAll { it.id == phase.id }
-        if (removed) {
+        val current = servicePhases
+        val updated = current.removeServicePhase(phase.id)
+        if (updated != current) {
+            servicePhases = updated.toMutableStateList()
             scheduleAutoSave()
         }
     }
@@ -373,10 +373,7 @@ class SettingsViewModel : ViewModel(), KoinComponent {
                 settings.servicePhases = servicePhases.toMutableList()
                 saveSettingsJob?.cancel()
                 saveSettingsJob = viewModelScope.launch {
-                    val localSettings = settings.copy(
-                        updateAt = settingsUseCase.nextUpdateAt(settings.updateAt)
-                    )
-                    settingsUseCase.saveSetting(localSettings).collect { result ->
+                    settingsUseCase.saveLocalEdit(settings).collect { result ->
                         if (result is ResultState.Success) autoPushSettings()
                     }
                 }
@@ -401,7 +398,13 @@ class SettingsViewModel : ViewModel(), KoinComponent {
             if (state is ResultState.Success) {
                 state.data?.let { settings ->
                     settings.servicePhases = servicePhases.toMutableList()
-                    settingsUseCase.saveSetting(settings).collect {}
+                    val saveResult = settingsUseCase.saveLocalEdit(settings)
+                        .first { it !is ResultState.Loading }
+                    if (saveResult is ResultState.Success) {
+                        sharedPreferenceStorage.setSettingsSyncPending(true)
+                        val token = secureTokenStorage.getAuthBearerTokenFlow().first()
+                        if (token != null) syncManager.autoPushSettings("Bearer $token").collect {}
+                    }
                 }
             }
         }
@@ -812,7 +815,7 @@ class SettingsViewModel : ViewModel(), KoinComponent {
                 }
 
                 // 5. Сохраняем настройки + обновляем выбранный месяц для пересчёта нормы
-                currentSettings?.let { settingsUseCase.saveSetting(it).collect {} }
+                currentSettings?.let { settingsUseCase.saveLocalEdit(it).collect {} }
                 refreshSelectMonthOfYear()
 
                 _uiState.update { it.copy(regionLoadingState = RegionLoadingState.Success) }

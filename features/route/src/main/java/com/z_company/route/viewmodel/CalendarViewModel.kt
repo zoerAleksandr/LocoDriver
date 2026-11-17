@@ -195,7 +195,7 @@ class CalendarViewModel : ViewModel(), KoinComponent {
                     _uiState.update { it.copy(isLoading = false) }
                     return@launch
                 }
-                settingsUseCase.setCurrentMonthOfYear(found).first()
+                settingsUseCase.setCurrentMonthOfYear(found).first { it !is ResultState.Loading }
                 currentMonth = found
                 loadMonth()
             } catch (t: Throwable) {
@@ -257,7 +257,7 @@ class CalendarViewModel : ViewModel(), KoinComponent {
                     val updated = current.copy(
                         standardTimesStartWork = (current.standardTimesStartWork + millis).sorted()
                     )
-                    settingsUseCase.saveSetting(updated).first()
+                    settingsUseCase.saveLocalEdit(updated).first { it !is ResultState.Loading }
                     userSettings = updated
                 }
             }
@@ -395,7 +395,9 @@ class CalendarViewModel : ViewModel(), KoinComponent {
                 runCatching {
                     calendarUseCase.loadFlowMonthOfYearListState().first()
                         .find { it.year == m.year && it.month == m.month }
-                }.getOrNull()?.let { merged -> settingsUseCase.setCurrentMonthOfYear(merged).first() }
+                }.getOrNull()?.let { merged ->
+                    settingsUseCase.setCurrentMonthOfYear(merged).first { it !is ResultState.Loading }
+                }
                 loadMonth()
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
@@ -422,7 +424,7 @@ class CalendarViewModel : ViewModel(), KoinComponent {
                     calendarUseCase.loadFlowMonthOfYearListState().first()
                         .find { it.year == m.year && it.month == m.month }
                 }.getOrNull()?.let { merged ->
-                    settingsUseCase.setCurrentMonthOfYear(merged).first()
+                    settingsUseCase.setCurrentMonthOfYear(merged).first { it !is ResultState.Loading }
                 }
                 loadMonth()
             } catch (t: Throwable) {
@@ -463,7 +465,7 @@ class CalendarViewModel : ViewModel(), KoinComponent {
                     calendarUseCase.loadFlowMonthOfYearListState().first()
                         .find { it.year == m.year && it.month == m.month }
                 }.getOrNull()?.let { merged ->
-                    settingsUseCase.setCurrentMonthOfYear(merged).first()
+                    settingsUseCase.setCurrentMonthOfYear(merged).first { it !is ResultState.Loading }
                 }
                 loadMonth()
             } catch (t: Throwable) {

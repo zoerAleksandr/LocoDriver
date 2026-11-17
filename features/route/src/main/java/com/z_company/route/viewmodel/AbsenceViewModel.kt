@@ -2,6 +2,7 @@ package com.z_company.route.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.z_company.core.ResultState
 import com.z_company.core.sendToSentry
 import com.z_company.core.ui.snackbar.ISnackbarManager
 import com.z_company.domain.entities.MonthOfYear
@@ -186,7 +187,7 @@ class AbsenceViewModel : ViewModel(), KoinComponent {
                         val affected = days.map { it.year to (it.monthNumber - 1) }.distinct()
                         affected.forEach { (y, m) ->
                             allMonths.find { it.year == y && it.month == m }?.let { merged ->
-                                settingsUseCase.setCurrentMonthOfYear(merged).first()
+                                settingsUseCase.setCurrentMonthOfYear(merged).first { it !is ResultState.Loading }
                             }
                         }
                     }
