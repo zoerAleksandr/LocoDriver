@@ -233,7 +233,7 @@ private fun NextPermanentSpeed(model: ProfileModel, compact: Boolean = false, si
         Box(Modifier.size(signSize).background(Color.White, CircleShape)
             .border(3.dp, if (change.after == null) Color.Gray else Color(0xFFD62828), CircleShape), contentAlignment = Alignment.Center) {
             Text(change.after?.toString() ?: "—", color = if (change.after == null) Color.Gray else Color.Black,
-                style = Pst.sans.copy(fontSize = if (compact) 10.sp else if (signSize <= 34.dp) 12.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+                style = Pst.sans.copy(fontSize = if (compact) 10.sp else if (signSize <= 34.dp) 12.sp else if (signSize >= 48.dp) 17.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
         }
         Text(if (change.after == null) "нет данных через $distanceText" else "через $distanceText", style = Pst.sans.copy(fontSize = if (compact) 10.sp else 11.sp), color = Pst.textMuted, maxLines = 1)
     }
@@ -906,14 +906,13 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                 }
                 Box(Modifier.weight(1f))
                 Row(
-                    modifier = Modifier.background(Pst.surface, RoundedCornerShape(12.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (speedKmh != null) {
                         Box(
                             modifier = Modifier
-                                .background(Pst.bgSubtle, RoundedCornerShape(8.dp))
                                 .clickable(onClickLabel = "О скорости GPS") { showSpeedHint = true }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center,
@@ -921,8 +920,8 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                             Text("${speedKmh.toInt()} км/ч", style = Pst.sans.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold), color = Pst.text, maxLines = 1)
                         }
                     }
-                    PermanentSpeedSign(model, 32.dp)
-                    NextPermanentSpeed(model, signSize = 44.dp)
+                    PermanentSpeedSign(model, 30.dp)
+                    NextPermanentSpeed(model, signSize = 48.dp)
                 }
             }
             if (gnss != null) {
