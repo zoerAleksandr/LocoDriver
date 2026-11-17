@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -343,7 +344,7 @@ internal fun ProfileChart(
     val onOdd = Pst.ctaInk
     val crossingSign = androidx.compose.ui.graphics.ImageBitmap.imageResource(com.z_company.route.R.drawable.level_crossing_sign)
     val signalStyle: TextStyle = Pst.mono.copy(fontSize = if (detailed) 10.sp else 8.sp, fontWeight = FontWeight.Bold)
-    val speedMarkerStyle = Pst.sans.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold)
+    val speedBackdropStyle = Pst.sans.copy(fontSize = 52.sp, fontWeight = FontWeight.Bold, color = ink.copy(alpha = 0.14f))
     val hasCurves = remember(section) { section.elements.any { it.curveRadiusM > 0 } }
     // Лямбда меняется при каждой перерисовке: ключом жеста берём только «жесты включены», иначе жест рвётся посреди движения.
     val transform by rememberUpdatedState(onTransform)
@@ -727,24 +728,52 @@ internal fun ProfileChart(
             }
         }
 
-        // Persistent speed boundaries: the circle marks the new value, the line marks its position.
-        var lastSpeedSignX = Float.NEGATIVE_INFINITY
+        // Полупрозрачная ступень смены постоянной скорости. Горизонтальные края мягко исчезают;
+        // крупная новая скорость остаётся фоном под профилем, предупреждениями и маркерами.
         speedChanges.forEach { change ->
             val viewKm = live.toView(change.axisKm)
-            if (viewKm < window.fromX || viewKm > window.toX) return@forEach
-            val xx = px(viewKm)
-            val radius = 12f * dp
-            val cy = topPad + radius + 4f * dp
-            val color = if (change.after == null) Color.Gray else Color(0xFFD62828)
-            drawLine(color.copy(alpha = .65f), Offset(xx, cy + radius), Offset(xx, bottomOfRows),
-                strokeWidth = 1f * dp, pathEffect = dash)
-            if (xx < radius || xx > w - radius || kotlin.math.abs(xx - lastSpeedSignX) < radius * 2.5f) return@forEach
-            lastSpeedSignX = xx
-            drawCircle(Color.White, radius, Offset(xx, cy))
-            drawCircle(color, radius, Offset(xx, cy), style = Stroke(width = 2.5f * dp))
-            val text = measurer.measure(change.after?.toString() ?: "—",
-                speedMarkerStyle.copy(color = if (change.after == null) Color.Gray else Color.Black))
-            drawText(text, topLeft = Offset(xx - text.size.width / 2f, cy - text.size.height / 2f))
+            if (viewKm !in window.fromX..window.toX) return@forEach
+            val x = px(viewKm)
+            val lineColor = if (change.after == null) muted else Color(0xFFB8D8E8)
+            val nextSpeed = change.after
+            val previousSpeed = change.before
+            val oldY = topPad + plotH * 0.25f
+            val step = minOf(max(16f * dp, plotH * 0.16f), plotH * 0.32f)
+            val decreasing = nextSpeed == null || (previousSpeed != null && nextSpeed < previousSpeed)
+            val newY = (oldY + if (decreasing) step else -step).coerceIn(topPad + 5f * dp, plotBottom - 5f * dp)
+            val fade = 0.40f
+            if (x > 1f) {
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        0f to lineColor.copy(alpha = 0f), 1f to lineColor.copy(alpha = fade),
+                        startX = 0f, endX = x,
+                    ),
+                    start = Offset(0f, oldY), end = Offset(x, oldY), strokeWidth = 2f * dp,
+                    cap = StrokeCap.Round,
+                )
+            }
+            drawLine(
+                lineColor.copy(alpha = fade), Offset(x, oldY), Offset(x, newY),
+                strokeWidth = 2f * dp, cap = StrokeCap.Round,
+            )
+            if (x < w - 1f) {
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        0f to lineColor.copy(alpha = fade), 1f to lineColor.copy(alpha = 0f),
+                        startX = x, endX = w,
+                    ),
+                    start = Offset(x, newY), end = Offset(w, newY), strokeWidth = 2f * dp,
+                    cap = StrokeCap.Round,
+                )
+            }
+            nextSpeed?.let { speed ->
+                val text = measurer.measure(
+                    speed.toString(),
+                    speedBackdropStyle,
+                )
+                val tx = (x + 12f * dp).coerceAtMost((w - text.size.width).coerceAtLeast(0f))
+                drawText(text, topLeft = Offset(tx, (newY - text.size.height / 2f).coerceIn(topPad, plotBottom - text.size.height)))
+            }
         }
 
         // Живой маркер.
@@ -815,8 +844,6 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
             ) {
                 MapButton(onClick = onDismiss, description = "Назад", size = 38.dp) { PstIcon(PstIcons.ChevronLeft, 22.dp, Pst.text) }
                 SectionHeader(model, Modifier.weight(1f)) { showPicker = true }
-                PermanentSpeedSign(model)
-                NextPermanentSpeed(model)
                 if (reason == null && live != null) {
                     val length = live.viewSpanKm
                     ProfileScale.values().forEach { sc ->
@@ -863,6 +890,20 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                         .clickable(onClickLabel = "ДУ-61") { if (canWarn) showWarnings = true else warnHint = !warnHint },
                     contentAlignment = Alignment.Center,
                 ) { PstIcon(PstIcons.Warning, 20.dp, if (canWarn) Pst.text else Pst.textMuted) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.background(Pst.surface, RoundedCornerShape(12.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PermanentSpeedSign(model)
+                    NextPermanentSpeed(model)
+                }
             }
             // Скорость и качество GPS занимают строку под шапкой; качество GPS показывается только при проблемах сигнала.
             AlternativeTrackChoices(model, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp))
