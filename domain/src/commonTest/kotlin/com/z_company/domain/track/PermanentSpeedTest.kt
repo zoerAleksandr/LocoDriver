@@ -18,6 +18,12 @@ class PermanentSpeedTest {
         assertNull(permanentSpeedForOccupiedRange(ranges, "3", null, 0.0, 0.1))
     }
 
+    @Test fun `higher speed waits until the entire train leaves the lower speed`() {
+        val speeds = listOf(PermanentSpeedRange("3", 0.0, 1.0, freight = 60), PermanentSpeedRange("3", 1.0, 2.0, freight = 80))
+        assertEquals(60, permanentSpeedForOccupiedRange(speeds, "3", PermanentSpeedCategory.FREIGHT, 0.9, 1.3))
+        assertEquals(80, permanentSpeedForOccupiedRange(speeds, "3", PermanentSpeedCategory.FREIGHT, 1.0, 1.3))
+    }
+
     @Test fun `gaps overlaps and unknown path are not guessed`() {
         assertNull(permanentSpeedForOccupiedRange(ranges, "2", PermanentSpeedCategory.FREIGHT, 0.0, 0.1))
         assertNull(permanentSpeedForOccupiedRange(ranges, "3", PermanentSpeedCategory.FREIGHT, 1.9, 2.1))
@@ -38,5 +44,22 @@ class PermanentSpeedCategoryTest {
         assertEquals(PermanentSpeedCategory.FREIGHT, defaultPermanentSpeedCategory("2602", empty.copy(rows = listOf(com.z_company.domain.brake.AxleRowData("4,5", "4")))))
         assertEquals(PermanentSpeedCategory.FREIGHT, defaultPermanentSpeedCategory("2602", empty.copy(rows = listOf(com.z_company.domain.brake.AxleRowData("3,5", "")))))
         assertEquals(PermanentSpeedCategory.FREIGHT, defaultPermanentSpeedCategory(null, null))
+    }
+}
+
+class PermanentSpeedChangeTest {
+    private val speeds = listOf(
+        PermanentSpeedRange("3", 0.0, 1.0, freight = 80),
+        PermanentSpeedRange("3", 1.0, 2.0, freight = 60),
+        PermanentSpeedRange("3", 2.5, 3.0, freight = 90),
+        PermanentSpeedRange("4", 0.0, 3.0, freight = 50),
+    )
+    @Test fun transitionsRespectDirectionTrackAndUnknownGaps() {
+        val forward = permanentSpeedChanges(speeds, "3", PermanentSpeedCategory.FREIGHT, 3.0, false)
+        assertEquals(listOf(PermanentSpeedChange(1.0, 80, 60), PermanentSpeedChange(2.0, 60, null), PermanentSpeedChange(2.5, null, 90)), forward)
+        val reverse = permanentSpeedChanges(speeds, "3", PermanentSpeedCategory.FREIGHT, 3.0, true)
+        assertEquals(listOf(PermanentSpeedChange(2.5, 90, null), PermanentSpeedChange(2.0, null, 60), PermanentSpeedChange(1.0, 60, 80)), reverse)
+        assertEquals(emptyList(), permanentSpeedChanges(speeds, "4", PermanentSpeedCategory.FREIGHT, 3.0, false))
+        assertEquals(emptyList(), permanentSpeedChanges(speeds, "3", PermanentSpeedCategory.PASSENGER, 3.0, false))
     }
 }

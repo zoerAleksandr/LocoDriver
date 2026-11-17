@@ -165,6 +165,25 @@ internal class ProfileModel(
             return permanentSpeedChoices[permanentSpeedCategory]
         }
 
+    /** Changes are available only while the chosen track and current speed are reliable. */
+    val permanentSpeedChanges: List<com.z_company.domain.track.PermanentSpeedChange>
+        get() {
+            val profile = live ?: return emptyList()
+            val track = inventoryView?.selected ?: return emptyList()
+            if (permanentSpeedKmh == null) return emptyList()
+            return com.z_company.domain.track.permanentSpeedChanges(
+                profile.section.permanentSpeeds, track, permanentSpeedCategory, profile.section.lengthKm, profile.reversed)
+        }
+
+    val nextPermanentSpeedChange: Pair<com.z_company.domain.track.PermanentSpeedChange, Double>?
+        get() {
+            val profile = live ?: return null
+            val position = position?.takeIf { !it.offRoute } ?: return null
+            val here = profile.toView(position.kmAxis)
+            return permanentSpeedChanges.map { it to (profile.toView(it.axisKm) - here) }
+                .firstOrNull { it.second > 0.000001 && profile.toView(it.first.axisKm) <= profile.viewTo }
+        }
+
     private var lengthTick by mutableStateOf(0)
 
     /** Длина поезда, м: из данных поезда (приоритетна), иначе введённая вручную на профиле; null - не указана. */

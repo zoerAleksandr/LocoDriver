@@ -58,3 +58,23 @@ fun defaultPermanentSpeedCategory(
         return PermanentSpeedCategory.FREIGHT_EMPTY
     return PermanentSpeedCategory.FREIGHT
 }
+
+/** A boundary on the chosen physical axis. Null speed is an explicit transition into a gap. */
+data class PermanentSpeedChange(val axisKm: Double, val before: Int?, val after: Int?)
+
+fun permanentSpeedChanges(
+    ranges: List<PermanentSpeedRange>, track: String?, category: PermanentSpeedCategory?, lengthKm: Double, reversed: Boolean,
+): List<PermanentSpeedChange> {
+    if (track.isNullOrBlank() || category == null || !lengthKm.isFinite() || lengthKm <= 0) return emptyList()
+    val selected = ranges.filter { it.track == track && it.fromKm.isFinite() && it.toKm.isFinite() && it.fromKm < it.toKm }
+    fun speed(km: Double): Int? = selected.filter { km >= it.fromKm && km < it.toKm }
+        .singleOrNull()?.speed(category)?.takeIf { it in 1..250 }
+    val boundaries = selected.flatMap { listOf(it.fromKm, it.toKm) }.filter { it > 0 && it < lengthKm }.distinct().sorted()
+    return boundaries.mapNotNull { km ->
+        val left = speed(km - 1e-7)
+        val right = speed(km)
+        val before = if (reversed) right else left
+        val after = if (reversed) left else right
+        if (before == after) null else PermanentSpeedChange(km, before, after)
+    }.let { if (reversed) it.asReversed() else it }
+}

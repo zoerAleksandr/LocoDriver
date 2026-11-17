@@ -223,6 +223,22 @@ private fun PermanentSpeedSign(model: ProfileModel, size: Dp = 44.dp) {
     }
 }
 
+@Composable
+private fun NextPermanentSpeed(model: ProfileModel, compact: Boolean = false) {
+    val (change, distance) = model.nextPermanentSpeedChange ?: return
+    val metres = (distance * 1000).roundToInt()
+    val distanceText = if (metres < 1000) "$metres м" else "${fmt1(distance)} км"
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("→", style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted)
+        Box(Modifier.size(if (compact) 26.dp else 32.dp).background(Color.White, CircleShape)
+            .border(3.dp, if (change.after == null) Color.Gray else Color(0xFFD62828), CircleShape), contentAlignment = Alignment.Center) {
+            Text(change.after?.toString() ?: "—", color = if (change.after == null) Color.Gray else Color.Black,
+                style = Pst.sans.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+        }
+        Text(if (change.after == null) "нет данных через $distanceText" else "через $distanceText", style = Pst.sans.copy(fontSize = if (compact) 10.sp else 11.sp), color = Pst.textMuted, maxLines = 1)
+    }
+}
+
 /**
  * Полоса «Профиль пути»: слева над графиком километр и уклон, мини-профиль впереди по ходу; справа кнопки по вертикали:
  * «Развернуть на весь экран» вверху, «Скрыть» внизу. Нет данных - пояснение вместо графика.
@@ -275,6 +291,7 @@ internal fun ProfileStrip(
             }
         }
         PermanentSpeedSign(model, 36.dp)
+        NextPermanentSpeed(model, compact = true)
         StripButtons("Профиль пути на весь экран", onExpand, "Скрыть профиль пути", onHide, height)
     }
 }
@@ -315,6 +332,7 @@ internal fun ProfileChart(
     val stationStyle: TextStyle = Pst.sans.copy(fontSize = 10.sp, color = muted)
     val noDataStyle: TextStyle = Pst.sans.copy(fontSize = if (detailed) 12.sp else 10.sp, color = ink.copy(alpha = 0.7f))
     val section = live.section
+    val speedChanges = if (detailed) model.permanentSpeedChanges else emptyList()
     val marks = section.kmMarks
     // Светофоры нужного литера (по направлению и пути); сторона оси, в которую идёт поезд, - чтобы отличить «спиной».
     val signals = model.shownSignals
@@ -325,6 +343,7 @@ internal fun ProfileChart(
     val onOdd = Pst.ctaInk
     val crossingSign = androidx.compose.ui.graphics.ImageBitmap.imageResource(com.z_company.route.R.drawable.level_crossing_sign)
     val signalStyle: TextStyle = Pst.mono.copy(fontSize = if (detailed) 10.sp else 8.sp, fontWeight = FontWeight.Bold)
+    val speedMarkerStyle = Pst.sans.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold)
     val hasCurves = remember(section) { section.elements.any { it.curveRadiusM > 0 } }
     // Лямбда меняется при каждой перерисовке: ключом жеста берём только «жесты включены», иначе жест рвётся посреди движения.
     val transform by rememberUpdatedState(onTransform)
@@ -708,6 +727,26 @@ internal fun ProfileChart(
             }
         }
 
+        // Persistent speed boundaries: the circle marks the new value, the line marks its position.
+        var lastSpeedSignX = Float.NEGATIVE_INFINITY
+        speedChanges.forEach { change ->
+            val viewKm = live.toView(change.axisKm)
+            if (viewKm < window.fromX || viewKm > window.toX) return@forEach
+            val xx = px(viewKm)
+            val radius = 12f * dp
+            val cy = topPad + radius + 4f * dp
+            val color = if (change.after == null) Color.Gray else Color(0xFFD62828)
+            drawLine(color.copy(alpha = .65f), Offset(xx, cy + radius), Offset(xx, bottomOfRows),
+                strokeWidth = 1f * dp, pathEffect = dash)
+            if (xx < radius || xx > w - radius || kotlin.math.abs(xx - lastSpeedSignX) < radius * 2.5f) return@forEach
+            lastSpeedSignX = xx
+            drawCircle(Color.White, radius, Offset(xx, cy))
+            drawCircle(color, radius, Offset(xx, cy), style = Stroke(width = 2.5f * dp))
+            val text = measurer.measure(change.after?.toString() ?: "—",
+                speedMarkerStyle.copy(color = if (change.after == null) Color.Gray else Color.Black))
+            drawText(text, topLeft = Offset(xx - text.size.width / 2f, cy - text.size.height / 2f))
+        }
+
         // Живой маркер.
         if (pos != null) {
             val vx = live.toView(pos.kmAxis)
@@ -777,6 +816,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                 MapButton(onClick = onDismiss, description = "Назад", size = 38.dp) { PstIcon(PstIcons.ChevronLeft, 22.dp, Pst.text) }
                 SectionHeader(model, Modifier.weight(1f)) { showPicker = true }
                 PermanentSpeedSign(model)
+                NextPermanentSpeed(model)
                 if (reason == null && live != null) {
                     val length = live.viewSpanKm
                     ProfileScale.values().forEach { sc ->
