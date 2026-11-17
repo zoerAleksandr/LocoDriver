@@ -209,11 +209,11 @@ private fun PermanentSpeedSign(model: ProfileModel, size: Dp = 44.dp) {
         com.z_company.domain.track.PermanentSpeedCategory.PASSENGER to "Пассажирский",
     )
     Box {
-        Box(Modifier.size(size).background(Color.White, CircleShape).border(4.dp, Color(0xFFD62828), CircleShape)
+        Box(Modifier.size(size).background(Color.White, CircleShape).border(3.dp, Color(0xFFD62828), CircleShape)
             .clickable(enabled = choices.size > 1, onClickLabel = "Выбрать тип поезда и постоянную скорость") { expanded = true },
             contentAlignment = Alignment.Center) {
             Text(speed?.toString() ?: "—", color = Color.Black,
-                style = Pst.sans.copy(fontSize = if (size < 40.dp) 13.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+                style = Pst.sans.copy(fontSize = if (size <= 34.dp) 11.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
         }
         DropdownMenu(expanded = expanded && choices.size > 1, onDismissRequest = { expanded = false }) {
             choices.forEach { (category, value) ->
@@ -225,18 +225,73 @@ private fun PermanentSpeedSign(model: ProfileModel, size: Dp = 44.dp) {
 }
 
 @Composable
-private fun NextPermanentSpeed(model: ProfileModel, compact: Boolean = false) {
+private fun NextPermanentSpeed(model: ProfileModel, compact: Boolean = false, signSize: Dp = 44.dp) {
     val (change, distance) = model.nextPermanentSpeedChange ?: return
     val metres = (distance * 1000).roundToInt()
     val distanceText = if (metres < 1000) "$metres м" else "${fmt1(distance)} км"
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("→", style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted)
-        Box(Modifier.size(if (compact) 26.dp else 32.dp).background(Color.White, CircleShape)
+        Box(Modifier.size(signSize).background(Color.White, CircleShape)
             .border(3.dp, if (change.after == null) Color.Gray else Color(0xFFD62828), CircleShape), contentAlignment = Alignment.Center) {
             Text(change.after?.toString() ?: "—", color = if (change.after == null) Color.Gray else Color.Black,
-                style = Pst.sans.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+                style = Pst.sans.copy(fontSize = if (compact) 10.sp else if (signSize <= 34.dp) 12.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
         }
         Text(if (change.after == null) "нет данных через $distanceText" else "через $distanceText", style = Pst.sans.copy(fontSize = if (compact) 10.sp else 11.sp), color = Pst.textMuted, maxLines = 1)
+    }
+}
+
+/** Отдельная дорожка-индикатор смены скорости над графиком, чтобы не смешивать её с высотным профилем. */
+@Composable
+private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow, live: LiveProfile) {
+    val changes = model.permanentSpeedChanges
+    if (changes.isEmpty()) return
+    val density = LocalDensity.current.density
+    val measurer = rememberTextMeasurer()
+    val lineColor = Color(0xFFBEDDEB)
+    val unknownColor = Pst.textMuted
+    val newSpeedStyle = Pst.sans.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Pst.text.copy(alpha = 0.42f))
+    Canvas(
+        Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp)
+            .background(Pst.surface, RoundedCornerShape(10.dp)),
+    ) {
+        val w = size.width
+        val h = size.height
+        val span = (window.toX - window.fromX).coerceAtLeast(1e-6)
+        fun px(km: Double) = ((live.toView(km) - window.fromX) / span * w).toFloat()
+        val oldY = h * 0.22f
+        val drop = h * 0.55f
+        val fadeAlpha = 0.8f
+        changes.forEach { change ->
+            val km = live.toView(change.axisKm)
+            if (km !in window.fromX..window.toX) return@forEach
+            val x = px(change.axisKm).coerceIn(0f, w)
+            val after = change.after
+            val before = change.before
+            val lower = after == null || (before != null && after < before)
+            val newY = (oldY + if (lower) drop else -drop).coerceIn(4f * density, h - 4f * density)
+            val color = if (after == null) unknownColor else lineColor
+            if (x > 1f) drawLine(
+                brush = Brush.horizontalGradient(
+                    0f to color.copy(alpha = 0f), 1f to color.copy(alpha = fadeAlpha), startX = 0f, endX = x,
+                ),
+                start = Offset(0f, oldY), end = Offset(x, oldY), strokeWidth = 1.6f * density,
+                cap = StrokeCap.Round,
+            )
+            drawLine(color.copy(alpha = fadeAlpha), Offset(x, oldY), Offset(x, newY), strokeWidth = 1.6f * density)
+            if (x < w - 1f) drawLine(
+                brush = Brush.horizontalGradient(
+                    0f to color.copy(alpha = fadeAlpha), 1f to color.copy(alpha = 0f), startX = x, endX = w,
+                ),
+                start = Offset(x, newY), end = Offset(w, newY), strokeWidth = 1.6f * density,
+                cap = StrokeCap.Round,
+            )
+            after?.let { speed ->
+                val label = measurer.measure(speed.toString(), newSpeedStyle)
+                val textX = (x + 7f * density).coerceAtMost((w - label.size.width).coerceAtLeast(0f))
+                val textY = (newY - label.size.height / 2f).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
+                drawText(label, topLeft = Offset(textX, textY))
+            }
+        }
     }
 }
 
@@ -291,8 +346,8 @@ internal fun ProfileStrip(
                     modifier = if (reason == ProfileEmpty.TRACK_UNAVAILABLE) Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(6.dp)).padding(4.dp) else Modifier)
             }
         }
-        PermanentSpeedSign(model, 36.dp)
-        NextPermanentSpeed(model, compact = true)
+        PermanentSpeedSign(model, 28.dp)
+        NextPermanentSpeed(model, compact = true, signSize = 36.dp)
         StripButtons("Профиль пути на весь экран", onExpand, "Скрыть профиль пути", onHide, height)
     }
 }
@@ -333,7 +388,6 @@ internal fun ProfileChart(
     val stationStyle: TextStyle = Pst.sans.copy(fontSize = 10.sp, color = muted)
     val noDataStyle: TextStyle = Pst.sans.copy(fontSize = if (detailed) 12.sp else 10.sp, color = ink.copy(alpha = 0.7f))
     val section = live.section
-    val speedChanges = if (detailed) model.permanentSpeedChanges else emptyList()
     val marks = section.kmMarks
     // Светофоры нужного литера (по направлению и пути); сторона оси, в которую идёт поезд, - чтобы отличить «спиной».
     val signals = model.shownSignals
@@ -344,7 +398,6 @@ internal fun ProfileChart(
     val onOdd = Pst.ctaInk
     val crossingSign = androidx.compose.ui.graphics.ImageBitmap.imageResource(com.z_company.route.R.drawable.level_crossing_sign)
     val signalStyle: TextStyle = Pst.mono.copy(fontSize = if (detailed) 10.sp else 8.sp, fontWeight = FontWeight.Bold)
-    val speedBackdropStyle = Pst.sans.copy(fontSize = 52.sp, fontWeight = FontWeight.Bold, color = ink.copy(alpha = 0.14f))
     val hasCurves = remember(section) { section.elements.any { it.curveRadiusM > 0 } }
     // Лямбда меняется при каждой перерисовке: ключом жеста берём только «жесты включены», иначе жест рвётся посреди движения.
     val transform by rememberUpdatedState(onTransform)
@@ -728,54 +781,6 @@ internal fun ProfileChart(
             }
         }
 
-        // Полупрозрачная ступень смены постоянной скорости. Горизонтальные края мягко исчезают;
-        // крупная новая скорость остаётся фоном под профилем, предупреждениями и маркерами.
-        speedChanges.forEach { change ->
-            val viewKm = live.toView(change.axisKm)
-            if (viewKm !in window.fromX..window.toX) return@forEach
-            val x = px(viewKm)
-            val lineColor = if (change.after == null) muted else Color(0xFFB8D8E8)
-            val nextSpeed = change.after
-            val previousSpeed = change.before
-            val oldY = topPad + plotH * 0.25f
-            val step = minOf(max(16f * dp, plotH * 0.16f), plotH * 0.32f)
-            val decreasing = nextSpeed == null || (previousSpeed != null && nextSpeed < previousSpeed)
-            val newY = (oldY + if (decreasing) step else -step).coerceIn(topPad + 5f * dp, plotBottom - 5f * dp)
-            val fade = 0.40f
-            if (x > 1f) {
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        0f to lineColor.copy(alpha = 0f), 1f to lineColor.copy(alpha = fade),
-                        startX = 0f, endX = x,
-                    ),
-                    start = Offset(0f, oldY), end = Offset(x, oldY), strokeWidth = 2f * dp,
-                    cap = StrokeCap.Round,
-                )
-            }
-            drawLine(
-                lineColor.copy(alpha = fade), Offset(x, oldY), Offset(x, newY),
-                strokeWidth = 2f * dp, cap = StrokeCap.Round,
-            )
-            if (x < w - 1f) {
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        0f to lineColor.copy(alpha = fade), 1f to lineColor.copy(alpha = 0f),
-                        startX = x, endX = w,
-                    ),
-                    start = Offset(x, newY), end = Offset(w, newY), strokeWidth = 2f * dp,
-                    cap = StrokeCap.Round,
-                )
-            }
-            nextSpeed?.let { speed ->
-                val text = measurer.measure(
-                    speed.toString(),
-                    speedBackdropStyle,
-                )
-                val tx = (x + 12f * dp).coerceAtMost((w - text.size.width).coerceAtLeast(0f))
-                drawText(text, topLeft = Offset(tx, (newY - text.size.height / 2f).coerceIn(topPad, plotBottom - text.size.height)))
-            }
-        }
-
         // Живой маркер.
         if (pos != null) {
             val vx = live.toView(pos.kmAxis)
@@ -875,7 +880,6 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                     MeasureButton(model)
                     StripButton("Сменить направление", { model.toggleDirection() }) { PstIcon(PstIcons.Swap, 20.dp, Pst.text) }
                     if (model.hasSignals) {
-                        SignalTrackSwitch(model)
                         ParitySwitch(model)
                     }                }
                 if ((reason == ProfileEmpty.TRACK_CHOICE || reason == ProfileEmpty.TRACK_UNAVAILABLE) && live != null) {
@@ -893,25 +897,17 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AlternativeTrackChoices(model)
+                    if (model.hasSignals) SignalTrackChoices(model)
+                }
+                Box(Modifier.weight(1f))
                 Row(
                     modifier = Modifier.background(Pst.surface, RoundedCornerShape(12.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PermanentSpeedSign(model)
-                    NextPermanentSpeed(model)
-                }
-            }
-            // Скорость и качество GPS занимают строку под шапкой; качество GPS показывается только при проблемах сигнала.
-            AlternativeTrackChoices(model, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp))
-            if (speedKmh != null || gnss != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (speedKmh != null) {
                         Box(
@@ -924,7 +920,13 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                             Text("${speedKmh.toInt()} км/ч", style = Pst.sans.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold), color = Pst.text, maxLines = 1)
                         }
                     }
-                    if (gnss != null) com.z_company.route.autorecord.GnssBadChip(gnss)
+                    PermanentSpeedSign(model, 32.dp)
+                    NextPermanentSpeed(model, signSize = 44.dp)
+                }
+            }
+            if (gnss != null) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
+                    com.z_company.route.autorecord.GnssBadChip(gnss)
                 }
             }
             if (warnHint && !model.canEditWarnings) {
@@ -971,6 +973,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                     val from = manualFrom.toDouble().coerceIn(vFrom, vFrom + (length - span).coerceAtLeast(0.0))
                     ProfileWindow(from, from + span)
                 }
+                PermanentSpeedChangeStrip(model, window, live)
                 // Жест: масштаб вокруг точки между пальцами, сдвиг пальцем. Чистый зум не отключает слежение за поездом.
                 val onTransform: ProfileTransform = { zoom, panFrac, cFrac ->
                     val newSpan = (span / zoom).coerceIn(MIN_SPAN_KM.coerceAtMost(length), length)
@@ -1033,13 +1036,21 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
  * направлению; по неправильному пути машинист включает светофоры того пути, по которому едет.
  */
 @Composable
-private fun SignalTrackSwitch(model: ProfileModel) {
-    val current = model.signalTrack
-    val label = if (model.usesAlternativeTrack) {
-        if (current == SignalTrack.ODD) "Н" else "Ч"
-    } else if (current == SignalTrack.ODD) "1П" else "2П"
-    HeaderToggle(label) {
-        model.chooseSignalTrack(if (current == SignalTrack.ODD) SignalTrack.EVEN else SignalTrack.ODD)
+private fun SignalTrackChoices(model: ProfileModel) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        listOf(SignalTrack.EVEN to "Ч", SignalTrack.ODD to "Н").forEach { (track, label) ->
+            val selected = model.signalTrack == track
+            Box(
+                modifier = Modifier.height(32.dp)
+                    .background(if (selected) Pst.accent else Pst.bgSubtle, RoundedCornerShape(9.dp))
+                    .clickable(onClickLabel = "Показать светофоры пути $label") { model.chooseSignalTrack(track) }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, style = Pst.sans.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (selected) Pst.onAccent else Pst.text)
+            }
+        }
     }
 }
 
