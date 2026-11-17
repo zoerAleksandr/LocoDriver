@@ -76,7 +76,6 @@ import com.z_company.domain.track.KmMarks
 import com.z_company.domain.track.LiveProfile
 import com.z_company.domain.track.ProfileElement
 import com.z_company.domain.track.SignalTrack
-import com.z_company.domain.track.TravelParity
 import com.z_company.route.ui.OfflineSectionDownloadDialogs
 import com.z_company.route.viewmodel.OfflineSectionsViewModel
 import com.z_company.route.viewmodel.OfflineStatus
@@ -243,16 +242,14 @@ private fun NextPermanentSpeed(model: ProfileModel, compact: Boolean = false, si
 /** Отдельная дорожка-индикатор смены скорости над графиком, чтобы не смешивать её с высотным профилем. */
 @Composable
 private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow, live: LiveProfile) {
-    val changes = model.permanentSpeedChanges
-    if (changes.isEmpty()) return
+    val change = model.nextPermanentSpeedChange?.first ?: return
     val density = LocalDensity.current.density
     val measurer = rememberTextMeasurer()
     val lineColor = Color(0xFFBEDDEB)
     val unknownColor = Pst.textMuted
-    val newSpeedStyle = Pst.sans.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Pst.text.copy(alpha = 0.42f))
+    val speedLabelStyle = Pst.sans.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Pst.text.copy(alpha = 0.62f))
     Canvas(
-        Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp)
-            .background(Pst.surface, RoundedCornerShape(10.dp)),
+        Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp),
     ) {
         val w = size.width
         val h = size.height
@@ -261,36 +258,42 @@ private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow
         val oldY = h * 0.22f
         val drop = h * 0.55f
         val fadeAlpha = 0.8f
-        changes.forEach { change ->
-            val km = live.toView(change.axisKm)
-            if (km !in window.fromX..window.toX) return@forEach
-            val x = px(change.axisKm).coerceIn(0f, w)
-            val after = change.after
-            val before = change.before
-            val lower = after == null || (before != null && after < before)
-            val newY = (oldY + if (lower) drop else -drop).coerceIn(4f * density, h - 4f * density)
-            val color = if (after == null) unknownColor else lineColor
-            if (x > 1f) drawLine(
-                brush = Brush.horizontalGradient(
-                    0f to color.copy(alpha = 0f), 1f to color.copy(alpha = fadeAlpha), startX = 0f, endX = x,
-                ),
-                start = Offset(0f, oldY), end = Offset(x, oldY), strokeWidth = 1.6f * density,
-                cap = StrokeCap.Round,
-            )
-            drawLine(color.copy(alpha = fadeAlpha), Offset(x, oldY), Offset(x, newY), strokeWidth = 1.6f * density)
-            if (x < w - 1f) drawLine(
-                brush = Brush.horizontalGradient(
-                    0f to color.copy(alpha = fadeAlpha), 1f to color.copy(alpha = 0f), startX = x, endX = w,
-                ),
-                start = Offset(x, newY), end = Offset(w, newY), strokeWidth = 1.6f * density,
-                cap = StrokeCap.Round,
-            )
-            after?.let { speed ->
-                val label = measurer.measure(speed.toString(), newSpeedStyle)
-                val textX = (x + 7f * density).coerceAtMost((w - label.size.width).coerceAtLeast(0f))
-                val textY = (newY - label.size.height / 2f).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
+        val km = live.toView(change.axisKm)
+        if (km !in window.fromX..window.toX) return@Canvas
+        val x = px(change.axisKm).coerceIn(0f, w)
+        val after = change.after
+        val before = change.before
+        val lower = after == null || (before != null && after < before)
+        val newY = (oldY + if (lower) drop else -drop).coerceIn(4f * density, h - 4f * density)
+        val color = if (after == null) unknownColor else lineColor
+        if (x > 1f) drawLine(
+            brush = Brush.horizontalGradient(
+                0f to color.copy(alpha = 0f), 1f to color.copy(alpha = fadeAlpha), startX = 0f, endX = x,
+            ),
+            start = Offset(0f, oldY), end = Offset(x, oldY), strokeWidth = 1.6f * density,
+            cap = StrokeCap.Round,
+        )
+        drawLine(color.copy(alpha = fadeAlpha), Offset(x, oldY), Offset(x, newY), strokeWidth = 1.6f * density)
+        if (x < w - 1f) drawLine(
+            brush = Brush.horizontalGradient(
+                0f to color.copy(alpha = fadeAlpha), 1f to color.copy(alpha = 0f), startX = x, endX = w,
+            ),
+            start = Offset(x, newY), end = Offset(w, newY), strokeWidth = 1.6f * density,
+            cap = StrokeCap.Round,
+        )
+        before?.let { speed ->
+            val label = measurer.measure(speed.toString(), speedLabelStyle)
+            if (x > label.size.width + 8f * density) {
+                val textX = x - label.size.width - 7f * density
+                val textY = (oldY - label.size.height / 2f).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
                 drawText(label, topLeft = Offset(textX, textY))
             }
+        }
+        after?.let { speed ->
+            val label = measurer.measure(speed.toString(), speedLabelStyle)
+            val textX = (x + 7f * density).coerceAtMost((w - label.size.width).coerceAtLeast(0f))
+            val textY = (newY - label.size.height / 2f).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
+            drawText(label, topLeft = Offset(textX, textY))
         }
     }
 }
@@ -879,9 +882,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                     }
                     MeasureButton(model)
                     StripButton("Сменить направление", { model.toggleDirection() }) { PstIcon(PstIcons.Swap, 20.dp, Pst.text) }
-                    if (model.hasSignals) {
-                        ParitySwitch(model)
-                    }                }
+                }
                 if ((reason == ProfileEmpty.TRACK_CHOICE || reason == ProfileEmpty.TRACK_UNAVAILABLE) && live != null) {
                     StripButton("Сменить направление", { model.toggleDirection() }) { PstIcon(PstIcons.Swap, 20.dp, Pst.text) }
                 }
@@ -899,7 +900,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     AlternativeTrackChoices(model)
                     if (model.hasSignals) SignalTrackChoices(model)
                 }
@@ -1051,45 +1052,6 @@ private fun SignalTrackChoices(model: ProfileModel) {
                     color = if (selected) Pst.onAccent else Pst.text)
             }
         }
-    }
-}
-
-/**
- * Чётность направления одной кнопкой (вместо отдельной настройки в диалоге): «Авто» - направление по плечу
- * поезда или по движению, «Чётное»/«Нечётное» - выбор вручную. Нажатие переводит в следующее состояние.
- * При повороте карты кнопка принимает стандартное для нового направления состояние - его чётность.
- */
-@Composable
-private fun ParitySwitch(model: ProfileModel) {
-    val manual = model.directionIsManual
-    val parity = model.parity
-    val text = if (manual && parity != null) parity.title else "Авто"
-    HeaderToggle(text) {
-        when {
-            !manual -> model.chooseParity(TravelParity.EVEN)
-            parity == TravelParity.EVEN -> model.chooseParity(TravelParity.ODD)
-            else -> model.useAutoDirection()
-        }
-    }
-}
-
-/** Кнопка-переключатель в шапке профиля: размер и вид как у соседних кнопок строки. */
-@Composable
-private fun HeaderToggle(text: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .height(38.dp)
-            .background(Pst.bgSubtle, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-            color = Pst.text,
-            maxLines = 1,
-        )
     }
 }
 
