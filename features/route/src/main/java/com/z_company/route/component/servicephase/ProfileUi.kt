@@ -28,6 +28,13 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.CircularProgressIndicator
 import android.content.pm.ActivityInfo
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.snapshotFlow
@@ -42,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -208,11 +216,20 @@ private fun PermanentSpeedSign(model: ProfileModel, size: Dp = 44.dp) {
         com.z_company.domain.track.PermanentSpeedCategory.PASSENGER to "Пассажирский",
     )
     Box {
-        Box(Modifier.size(size).background(Color.White, CircleShape).border(3.dp, Color(0xFFD62828), CircleShape)
+        Box(Modifier.size(size).clip(CircleShape).background(Color.White, CircleShape).border(3.dp, Color(0xFFD62828), CircleShape)
             .clickable(enabled = choices.size > 1, onClickLabel = "Выбрать тип поезда и постоянную скорость") { expanded = true },
             contentAlignment = Alignment.Center) {
-            Text(speed?.toString() ?: "—", color = Color.Black,
-                style = Pst.sans.copy(fontSize = if (size <= 34.dp) 11.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+            AnimatedContent(
+                targetState = speed?.toString() ?: "—",
+                transitionSpec = {
+                    (fadeIn(animationSpec = tween(220)) + slideInVertically(animationSpec = tween(220)) { it / 3 }) togetherWith
+                        (fadeOut(animationSpec = tween(180)) + slideOutVertically(animationSpec = tween(180)) { -it / 3 })
+                },
+                label = "permanent-speed-value",
+            ) { displayedSpeed ->
+                Text(displayedSpeed, color = Color.Black,
+                    style = Pst.sans.copy(fontSize = if (size <= 34.dp) 11.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+            }
         }
         DropdownMenu(expanded = expanded && choices.size > 1, onDismissRequest = { expanded = false }) {
             choices.forEach { (category, value) ->
@@ -233,7 +250,7 @@ private fun NextPermanentSpeed(model: ProfileModel, compact: Boolean = false, si
         Box(Modifier.size(signSize).background(Color.White, CircleShape)
             .border(3.dp, if (change.after == null) Color.Gray else Color(0xFFD62828), CircleShape), contentAlignment = Alignment.Center) {
             Text(change.after?.toString() ?: "—", color = if (change.after == null) Color.Gray else Color.Black,
-                style = Pst.sans.copy(fontSize = if (compact) 10.sp else if (signSize <= 34.dp) 12.sp else if (signSize >= 48.dp) 17.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+                style = Pst.sans.copy(fontSize = if (compact) 10.sp else if (signSize <= 34.dp) 12.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
         }
         Text(if (change.after == null) "нет данных через $distanceText" else "через $distanceText", style = Pst.sans.copy(fontSize = if (compact) 10.sp else 11.sp), color = Pst.textMuted, maxLines = 1)
     }
@@ -247,7 +264,8 @@ private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow
     val measurer = rememberTextMeasurer()
     val lineColor = Color(0xFFBEDDEB)
     val unknownColor = Pst.textMuted
-    val speedLabelStyle = Pst.sans.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Pst.text.copy(alpha = 0.62f))
+    val previousSpeedLabelStyle = Pst.sans.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Pst.text.copy(alpha = 0.62f))
+    val nextSpeedLabelStyle = Pst.sans.copy(fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Pst.text.copy(alpha = 0.62f))
     Canvas(
         Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp),
     ) {
@@ -282,7 +300,7 @@ private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow
             cap = StrokeCap.Round,
         )
         before?.let { speed ->
-            val label = measurer.measure(speed.toString(), speedLabelStyle)
+            val label = measurer.measure(speed.toString(), previousSpeedLabelStyle)
             if (x > label.size.width + 8f * density) {
                 val textX = x - label.size.width - 7f * density
                 val textY = (oldY + 3f * density).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
@@ -290,7 +308,7 @@ private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow
             }
         }
         after?.let { speed ->
-            val label = measurer.measure(speed.toString(), speedLabelStyle)
+            val label = measurer.measure(speed.toString(), nextSpeedLabelStyle)
             val textX = (x + 7f * density).coerceAtMost((w - label.size.width).coerceAtLeast(0f))
             val textY = (newY - label.size.height - 3f * density).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
             drawText(label, topLeft = Offset(textX, textY))
@@ -920,8 +938,8 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                             Text("${speedKmh.toInt()} км/ч", style = Pst.sans.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold), color = Pst.text, maxLines = 1)
                         }
                     }
-                    PermanentSpeedSign(model, 30.dp)
-                    NextPermanentSpeed(model, signSize = 48.dp)
+                    PermanentSpeedSign(model, 32.dp)
+                    NextPermanentSpeed(model, signSize = 44.dp)
                 }
             }
             if (gnss != null) {
