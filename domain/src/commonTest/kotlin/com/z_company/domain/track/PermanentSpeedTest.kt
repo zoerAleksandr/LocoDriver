@@ -25,3 +25,18 @@ class PermanentSpeedTest {
         assertEquals(60, permanentSpeedForOccupiedRange(ranges, "3", PermanentSpeedCategory.FREIGHT, 1.0, 1.0))
     }
 }
+
+class PermanentSpeedCategoryTest {
+    @Test fun `numbers and certificate determine defaults without guessing missing values`() {
+        val empty = com.z_company.domain.brake.BrakeCertificateData(rowsMode = true,
+            rows = listOf(com.z_company.domain.brake.AxleRowData("3,5", "4")))
+        assertEquals(PermanentSpeedCategory.PASSENGER, defaultPermanentSpeedCategory("№ 6002", empty))
+        assertEquals(PermanentSpeedCategory.PASSENGER, defaultPermanentSpeedCategory("101А", null))
+        assertEquals(PermanentSpeedCategory.FREIGHT_EMPTY, defaultPermanentSpeedCategory("9301", null))
+        assertEquals(PermanentSpeedCategory.FREIGHT_EMPTY, defaultPermanentSpeedCategory("9002", null))
+        assertEquals(PermanentSpeedCategory.FREIGHT_EMPTY, defaultPermanentSpeedCategory("2602", empty))
+        assertEquals(PermanentSpeedCategory.FREIGHT, defaultPermanentSpeedCategory("2602", empty.copy(rows = listOf(com.z_company.domain.brake.AxleRowData("4,5", "4")))))
+        assertEquals(PermanentSpeedCategory.FREIGHT, defaultPermanentSpeedCategory("2602", empty.copy(rows = listOf(com.z_company.domain.brake.AxleRowData("3,5", "")))))
+        assertEquals(PermanentSpeedCategory.FREIGHT, defaultPermanentSpeedCategory(null, null))
+    }
+}

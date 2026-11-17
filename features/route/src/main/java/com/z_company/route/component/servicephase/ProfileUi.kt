@@ -1,6 +1,7 @@
 package com.z_company.route.component.servicephase
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.CircularProgressIndicator
 import android.content.pm.ActivityInfo
@@ -191,6 +195,34 @@ internal fun AlternativeTrackChoices(model: ProfileModel, modifier: Modifier = M
         }
     }
 }
+/** Permanent speed for the selected category, not an overall operating limit. */
+@Composable
+private fun PermanentSpeedSign(model: ProfileModel, size: Dp = 44.dp) {
+    if (model.live?.section?.permanentSpeeds.isNullOrEmpty()) return
+    val choices = model.permanentSpeedChoices
+    var expanded by remember { mutableStateOf(false) }
+    val speed = model.permanentSpeedKmh
+    val labels = mapOf(
+        com.z_company.domain.track.PermanentSpeedCategory.FREIGHT to "Грузовой",
+        com.z_company.domain.track.PermanentSpeedCategory.FREIGHT_EMPTY to "С порожними вагонами",
+        com.z_company.domain.track.PermanentSpeedCategory.PASSENGER to "Пассажирский",
+    )
+    Box {
+        Box(Modifier.size(size).background(Color.White, CircleShape).border(4.dp, Color(0xFFD62828), CircleShape)
+            .clickable(enabled = choices.size > 1, onClickLabel = "Выбрать тип поезда и постоянную скорость") { expanded = true },
+            contentAlignment = Alignment.Center) {
+            Text(speed?.toString() ?: "—", color = Color.Black,
+                style = Pst.sans.copy(fontSize = if (size < 40.dp) 13.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+        }
+        DropdownMenu(expanded = expanded && choices.size > 1, onDismissRequest = { expanded = false }) {
+            choices.forEach { (category, value) ->
+                DropdownMenuItem(text = { Text("${if (category == model.permanentSpeedCategory) "✓ " else ""}${labels[category]} — $value км/ч") },
+                    onClick = { model.choosePermanentSpeedCategory(category); expanded = false })
+            }
+        }
+    }
+}
+
 /**
  * Полоса «Профиль пути»: слева над графиком километр и уклон, мини-профиль впереди по ходу; справа кнопки по вертикали:
  * «Развернуть на весь экран» вверху, «Скрыть» внизу. Нет данных - пояснение вместо графика.
@@ -242,6 +274,7 @@ internal fun ProfileStrip(
                     modifier = if (reason == ProfileEmpty.TRACK_UNAVAILABLE) Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(6.dp)).padding(4.dp) else Modifier)
             }
         }
+        PermanentSpeedSign(model, 36.dp)
         StripButtons("Профиль пути на весь экран", onExpand, "Скрыть профиль пути", onHide, height)
     }
 }
@@ -743,6 +776,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
             ) {
                 MapButton(onClick = onDismiss, description = "Назад", size = 38.dp) { PstIcon(PstIcons.ChevronLeft, 22.dp, Pst.text) }
                 SectionHeader(model, Modifier.weight(1f)) { showPicker = true }
+                PermanentSpeedSign(model)
                 if (reason == null && live != null) {
                     val length = live.viewSpanKm
                     ProfileScale.values().forEach { sc ->
@@ -789,22 +823,6 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                         .clickable(onClickLabel = "ДУ-61") { if (canWarn) showWarnings = true else warnHint = !warnHint },
                     contentAlignment = Alignment.Center,
                 ) { PstIcon(PstIcons.Warning, 20.dp, if (canWarn) Pst.text else Pst.textMuted) }
-            }
-            if (model.live?.section?.permanentSpeeds?.isNotEmpty() == true) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Тип поезда:", style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
-                    listOf(com.z_company.domain.track.PermanentSpeedCategory.FREIGHT to "Грузовой",
-                        com.z_company.domain.track.PermanentSpeedCategory.FREIGHT_EMPTY to "С порожними вагонами",
-                        com.z_company.domain.track.PermanentSpeedCategory.PASSENGER to "Пассажирский").forEach { (category, label) ->
-                        val selected = model.permanentSpeedCategory == category
-                        Text(label, style = Pst.sans.copy(fontSize = 12.sp), color = if (selected) Pst.onAccent else Pst.text,
-                            modifier = Modifier.background(if (selected) Pst.accent else Pst.bgSubtle, RoundedCornerShape(8.dp))
-                                .clickable { model.choosePermanentSpeedCategory(category) }.padding(horizontal = 8.dp, vertical = 4.dp))
-                    }
-                    Text(model.permanentSpeedKmh?.let { "Постоянная: $it км/ч" } ?: "Постоянная скорость: нет данных",
-                        style = Pst.sans.copy(fontSize = 12.sp), color = Pst.text)
-                }
             }
             // Скорость и качество GPS занимают строку под шапкой; качество GPS показывается только при проблемах сигнала.
             AlternativeTrackChoices(model, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp))

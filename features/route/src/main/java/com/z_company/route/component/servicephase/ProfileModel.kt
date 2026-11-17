@@ -122,32 +122,47 @@ internal class ProfileModel(
     val train: ProfileTrain? get() = trains.firstOrNull { it.id == selectedTrainId } ?: trains.firstOrNull()
     val trainLengthKm: Double? get() = train?.let { trainLengthM(it) }?.let { it / 1000.0 }
 
-    var permanentSpeedCategory by mutableStateOf<com.z_company.domain.track.PermanentSpeedCategory?>(null)
-        private set
+    private var manualSpeedCategory by mutableStateOf<Pair<String, com.z_company.domain.track.PermanentSpeedCategory>?>(null)
+    private var speedCertificate by mutableStateOf<Pair<String, com.z_company.domain.brake.BrakeCertificateData?>?>(null)
+    val permanentSpeedCategory: com.z_company.domain.track.PermanentSpeedCategory
+        get() = manualSpeedCategory?.takeIf { it.first == train?.id }?.second
+            ?: com.z_company.domain.track.defaultPermanentSpeedCategory(train?.number, speedCertificate?.takeIf { it.first == train?.id }?.second)
 
     fun choosePermanentSpeedCategory(category: com.z_company.domain.track.PermanentSpeedCategory) {
-        permanentSpeedCategory = category
+        train?.id?.let { manualSpeedCategory = it to category }
+    }
+    fun setSpeedCertificate(trainId: String, certificate: com.z_company.domain.brake.BrakeCertificateData?) {
+        if (train?.id == trainId) speedCertificate = trainId to certificate
     }
 
-    /** Only the permanent track speed; other operating restrictions still apply. */
+    val permanentSpeedChoices: Map<com.z_company.domain.track.PermanentSpeedCategory, Int>
+        get() {
+            val profile = live ?: return emptyMap()
+            val pos = position?.takeIf { !it.offRoute } ?: return emptyMap()
+            val selection = inventoryView ?: return emptyMap()
+            if (selection.approximatePosition || inventoryUnavailable || unresolvedTrackInside) return emptyMap()
+            val base = trackBase() ?: return emptyMap()
+            if (manualReversed == null && motionReversed == null && LegMatch.reversed(base, stopNames) == null) return emptyMap()
+            val fix = lastFix ?: return emptyMap()
+            val accuracy = fix.accuracyMeters?.takeIf { it >= 0f && it <= 25f } ?: return emptyMap()
+            val length = trainLengthKm ?: return emptyMap()
+            val tail = pos.kmAxis + if (profile.reversed) length else -length
+            val from = minOf(pos.kmAxis, tail) - accuracy.toDouble() / 1000.0
+            val to = maxOf(pos.kmAxis, tail) + accuracy.toDouble() / 1000.0
+            if (from < 0 || to > profile.section.lengthKm) return emptyMap()
+            return com.z_company.domain.track.PermanentSpeedCategory.entries.mapNotNull { category ->
+                com.z_company.domain.track.permanentSpeedForOccupiedRange(profile.section.permanentSpeeds,
+                    selection.selected, category, from, to)?.let { category to it }
+            }.toMap()
+        }
+
     val permanentSpeedKmh: Int?
         get() {
-            val profile = live ?: return null
-            val pos = position?.takeIf { !it.offRoute } ?: return null
-            val selection = inventoryView ?: return null
-            if (selection.approximatePosition || inventoryUnavailable || unresolvedTrackInside) return null
-            val base = trackBase() ?: return null
-            if (manualReversed == null && motionReversed == null && LegMatch.reversed(base, stopNames) == null) return null
-            val fix = lastFix ?: return null
-            if (fix.accuracyMeters == null || fix.accuracyMeters!! > 25f) return null
-            val length = trainLengthKm ?: return null
-            val tail = pos.kmAxis + if (profile.reversed) length else -length
-            val uncertaintyKm = fix.accuracyMeters!!.toDouble() / 1000.0
-            val from = minOf(pos.kmAxis, tail) - uncertaintyKm
-            val to = maxOf(pos.kmAxis, tail) + uncertaintyKm
-            if (from < 0 || to > profile.section.lengthKm) return null
-            return com.z_company.domain.track.permanentSpeedForOccupiedRange(profile.section.permanentSpeeds,
-                selection.selected, permanentSpeedCategory, from, to)
+            val t = train ?: return null
+            val manual = manualSpeedCategory?.first == t.id
+            val numberDefault = com.z_company.domain.track.defaultPermanentSpeedCategory(t.number, null)
+            if (!manual && numberDefault == com.z_company.domain.track.PermanentSpeedCategory.FREIGHT && speedCertificate?.first != t.id) return null
+            return permanentSpeedChoices[permanentSpeedCategory]
         }
 
     private var lengthTick by mutableStateOf(0)
@@ -179,7 +194,6 @@ internal class ProfileModel(
     }
 
     private fun refreshTrackChoice() {
-        permanentSpeedCategory = null
         activeTrackChoice = null
         trackChoiceView = null
         inventoryManual = null
@@ -1801,6 +1815,7 @@ internal fun rememberProfileModel(
     val voice = remember { WarningVoice(context, voiceSettings) }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { voice.shutdown() } }
     val journal: com.z_company.domain.track.RestrictionJournalStore = koinInject()
+    val certificates: com.z_company.domain.brake.storage.BrakeCertificateUseCase = koinInject()
     val model = remember {
         ProfileModel(repo, ProfileCalibrationStore(context), scope, railLookup, TrackWarningStore(context), voice, voiceSettings, journal, lengthStore = TrainLengthStore(context), declineStore = OfferDeclineStore(context))
     }
@@ -1810,6 +1825,16 @@ internal fun rememberProfileModel(
     model.legEnds = remember(legEnds) { legEnds?.takeIf { it.first.isNotBlank() && it.second.isNotBlank() } }
     LaunchedEffect(trains, trainId) { model.initTrains(trains, trainId) }
     LaunchedEffect(Unit) { model.load() }
+    LaunchedEffect(model.train?.id) {
+        val id = model.train?.id ?: return@LaunchedEffect
+        while (true) {
+            val certificate = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { certificates.loadForTrain(id) }
+            }
+            certificate.onSuccess { model.setSpeedCertificate(id, it) }
+            kotlinx.coroutines.delay(2_000)
+        }
+    }
     // Журнал поезда меняют и другие экраны (раздел «Поезд», фоновая запись): профиль и карта читают его заново.
     LaunchedEffect(model, model.train?.id) {
         while (true) {

@@ -41,3 +41,20 @@ fun permanentSpeedForOccupiedRange(
     }
     return result.takeIf { cursor >= toKm - 1e-9 }
 }
+
+/** Default only; the driver can override it. A pressure row must describe actual axles. */
+fun defaultPermanentSpeedCategory(
+    number: String?, certificate: com.z_company.domain.brake.BrakeCertificateData?,
+): PermanentSpeedCategory {
+    val n = com.z_company.domain.brake.BrakeCategory.parseTrainNumber(number)
+    if (n != null && SpeedScale.isPassengerTrain(com.z_company.domain.entities.route.Train(number = n.toString())))
+        return PermanentSpeedCategory.PASSENGER
+    if (n != null && (n in 9301..9498 || n in 9001..9098)) return PermanentSpeedCategory.FREIGHT_EMPTY
+    val pressures = certificate?.let { cert ->
+        if (cert.rowsMode) cert.rows.filter { (it.axles.trim().toIntOrNull() ?: 0) > 0 }.map { it.pressure }
+        else listOf(cert.avgPressure)
+    }.orEmpty()
+    if (pressures.any { raw -> raw.trim().replace(',', '.').toDoubleOrNull()?.let { it.isFinite() && it > 0 && it < 4.5 } == true })
+        return PermanentSpeedCategory.FREIGHT_EMPTY
+    return PermanentSpeedCategory.FREIGHT
+}
