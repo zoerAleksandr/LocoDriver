@@ -44,6 +44,19 @@ class AlternativeRouteTest {
         assertNull(AlternativeRouteComposer.compose(base, alternative.copy(profile = section("other", 3.0, 5.0)), false))
     }
 
+    @Test fun permanent_speeds_follow_each_axis_in_both_directions() {
+        val base = section("base", 10.0, 1.0).copy(permanentSpeeds = listOf(PermanentSpeedRange("3", 0.0, 10.0, 80)))
+        val branch = section("3", 3.0, 5.0).copy(
+            axis = SectionAxis("3", "3", listOf(AxisPoint(0.0, 55.02, 30.02), AxisPoint(3.0, 55.04, 30.04))),
+            permanentSpeeds = listOf(PermanentSpeedRange("3", 0.5, 2.0, 60)))
+        val route = AlternativeRoute("divergence", 2.0, 4.0, branch)
+        val forward = assertNotNull(AlternativeRouteComposer.compose(base, route, false))
+        assertEquals(listOf(0.0 to 2.0, 2.5 to 4.0, 5.0 to 11.0), forward.permanentSpeeds.map { it.fromKm to it.toKm })
+        assertNull(permanentSpeedForOccupiedRange(forward.permanentSpeeds, "3", PermanentSpeedCategory.FREIGHT, 1.9, 2.6))
+        val reverse = assertNotNull(AlternativeRouteComposer.compose(base, route, true))
+        assertEquals(listOf(0.0 to 6.0, 7.0 to 8.5, 9.0 to 11.0), reverse.permanentSpeeds.map { it.fromKm to it.toKm })
+    }
+
     @Test fun specified_track_profile_overrides_shared_profile_without_filling_unknowns() {
         val base = section("base", 10.0, 1.0).copy(trackRanges = listOf(
             SectionTrackInventoryRange(0.0, 10.0, listOf("1", "2"), "2", sharedProfile = true)))

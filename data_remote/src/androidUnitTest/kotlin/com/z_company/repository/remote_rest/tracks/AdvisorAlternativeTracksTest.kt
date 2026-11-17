@@ -26,9 +26,10 @@ private class AlternativeApi(var invalid: Boolean = false) : AdvisorApi {
         val points = listOf(AdvisorGeoPointDto(0.0, 55.0, 48.0), AdvisorGeoPointDto(1.0, 55.01, 48.01))
         return AdvisorSectionDto(id = id, axisHash = "hash", geometry = points, lengthKm = 1.0, updatedAt = if (invalid) 2.0 else 1.0,
             trackDivergences = listOf(AdvisorTrackDivergenceDto("junction", 0.0, 1.0,
-                listOf(AdvisorAlternativeTrackDto("track3", "3", points, listOf(AdvisorElementDto(0.0, 1.0, 4.0)))),
+                listOf(AdvisorAlternativeTrackDto("track3", "3", points, listOf(AdvisorElementDto(0.0, 1.0, 4.0)), permanentSpeeds = listOf(AdvisorTrackLocalSpeedDto(0.0, 1.0, freight = 70)))),
                 AdvisorTrackDirectionDto(listOf("track3"), mapOf("odd" to "track3")), AdvisorTrackDirectionDto())),
             trackRanges = listOf(AdvisorTrackInventoryRangeDto(0.0, 1.0, listOf("3", "4"), "4", reverseDefaults = mapOf("odd" to "3"))),
+            permanentSpeeds = listOf(AdvisorPermanentSpeedDto("4", 0.0, 1.0, passenger = 100)),
             trackDivergencesInvalid = invalid)
     }
     override suspend fun graph(): AdvisorGraphDto = error("not needed")
@@ -57,6 +58,8 @@ class AdvisorAlternativeTracksTest {
         val offline = assertNotNull(offlineRepo.cached("section"))
         assertEquals("3", offline.trackDivergences.single().forward.select(TrainParity.ODD)?.label)
         assertEquals("3", offline.trackRanges.single().reverseDefaults["odd"])
+        assertEquals(100, offline.permanentSpeeds.single().passenger)
+        assertEquals(70, offline.trackDivergences.single().tracks.getValue("track3").profile.permanentSpeeds.single().freight)
     }
 
     @Test
