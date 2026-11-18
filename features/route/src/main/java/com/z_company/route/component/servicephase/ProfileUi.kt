@@ -918,11 +918,6 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    AlternativeTrackChoices(model)
-                    if (model.hasSignals) SignalTrackChoices(model)
-                }
-                Box(Modifier.weight(1f))
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -940,6 +935,11 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                     }
                     PermanentSpeedSign(model, 32.dp)
                     NextPermanentSpeed(model, signSize = 44.dp)
+                }
+                Box(Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AlternativeTrackChoices(model)
+                    if (model.hasSignals) SignalTrackChoices(model)
                 }
             }
             if (gnss != null) {
