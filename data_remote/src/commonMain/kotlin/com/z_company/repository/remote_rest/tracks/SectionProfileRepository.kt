@@ -8,6 +8,8 @@ import com.z_company.domain.track.PermanentSpeedRange
 import com.z_company.domain.track.TrackChoice
 import com.z_company.domain.track.TrackChoiceRules
 import com.z_company.domain.track.TrainParity
+import com.z_company.domain.track.BrakeTestDirection
+import com.z_company.domain.track.BrakeTestStoppingDistance
 import com.z_company.domain.track.EdgeTraversal
 import com.z_company.domain.track.GraphEdge
 import com.z_company.domain.track.GraphNode
@@ -416,7 +418,23 @@ class SectionProfileRepository(
                 )
             }.sortedBy { it.km },
             crossings = d.crossings.map { SectionCrossing(it.km, it.label, it.kind) }.sortedBy { it.km },
-            brakeTests = d.brakeTests.map { SectionBrakeTest(it.km, it.label, it.kind) }.sortedBy { it.km },
+            brakeTests = d.brakeTests.map {
+                SectionBrakeTest(
+                    km = it.km,
+                    label = it.label,
+                    kind = it.kind,
+                    direction = when (it.direction.lowercase()) {
+                        "forward" -> BrakeTestDirection.FORWARD
+                        "reverse" -> BrakeTestDirection.REVERSE
+                        else -> BrakeTestDirection.UNASSIGNED
+                    },
+                    railKm = it.railKm,
+                    picket = it.picket,
+                    stoppingDistances = it.stoppingDistances.map { distance ->
+                        BrakeTestStoppingDistance(distance.speedKmh, distance.distanceM)
+                    }.sortedBy { distance -> distance.speedKmh },
+                )
+            }.sortedBy { it.km },
             trackDivergences = d.trackDivergences.map { divergence ->
                 runCatching {
                     require(divergence.fromKm >= 0 && divergence.toKm > divergence.fromKm && divergence.toKm <= d.lengthKm)
