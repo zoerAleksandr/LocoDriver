@@ -1160,10 +1160,7 @@ private fun SectionHeader(model: ProfileModel, modifier: Modifier = Modifier, on
 private fun NowRow(model: ProfileModel, live: LiveProfile) {
     val pos = model.position
     var showCalibrate by rememberSaveable { mutableStateOf(false) }
-    var showTrains by rememberSaveable { mutableStateOf(false) }
-    var showLength by rememberSaveable { mutableStateOf(false) }
-    var showLocoLength by rememberSaveable { mutableStateOf(false) }
-    var showLengthInfo by rememberSaveable { mutableStateOf(false) }
+    var showLengthDialog by rememberSaveable { mutableStateOf(false) }
     val ahead = pos?.let { p ->
         val vx = live.toView(p.kmAxis)
         model.stationsOnProfile(live.section).map { live.toView(it.km) to it.name }.filter { it.first > vx + 0.05 }.minByOrNull { it.first }
@@ -1216,8 +1213,11 @@ private fun NowRow(model: ProfileModel, live: LiveProfile) {
             val length = model.trainLengthM(tr)
             // Локомотив маршрута не учтён в длине: в маршруте его нет или у его серии нет длины в справочнике.
             val locoUnknown = dataLength != null && (!model.locoInRoute(tr) || model.locoLengthM(tr) == null)
+            // Весь блок - одна цель нажатия: один диалог длины (из чего складывается; нет данных - ввод).
             Row(
-                modifier = Modifier.background(Pst.bgSubtle, RoundedCornerShape(12.dp)),
+                modifier = Modifier
+                    .background(Pst.bgSubtle, RoundedCornerShape(12.dp))
+                    .clickable(onClickLabel = "Длина поезда") { showLengthDialog = true },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -1225,36 +1225,27 @@ private fun NowRow(model: ProfileModel, live: LiveProfile) {
                     style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                     color = Pst.text,
                     maxLines = 1,
-                    modifier = Modifier.clickable(onClickLabel = "Выбрать поезд") { showTrains = true }.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 )
                 // Длина: из данных поезда (приоритетна, не правится здесь) плюс длина локомотива маршрута; нет в данных - вводится вручную, пока в данных не появится.
-                // Нажатие показывает, из чего складывается длина.
                 Text(
                     text = "· " + (length?.let { "$it м" } ?: "длина не указана"),
                     style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                     color = if (dataLength == null) Pst.accent else Pst.text,
                     maxLines = 1,
-                    modifier = Modifier
-                        .clickable(onClickLabel = if (dataLength == null) "Указать длину поезда" else "Длина поезда") {
-                            if (dataLength == null) showLength = true else showLengthInfo = true
-                        }
-                        .padding(start = 4.dp, top = 8.dp, bottom = 8.dp),
+                    modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 8.dp),
                 )
                 if (locoUnknown) {
                     PstIcon(
                         PstIcons.Warning, 14.dp, Pst.warning,
-                        modifier = Modifier
-                            .clickable(onClickLabel = "Длина локомотива не учтена") { showLocoLength = true }
-                            .padding(start = 2.dp, end = 10.dp),
+                        modifier = Modifier.padding(start = 2.dp, end = 10.dp),
                         description = "Длина локомотива не учтена",
                     )
                 } else {
                     Spacer(Modifier.width(10.dp))
                 }
             }
-            if (showLength && dataLength == null) TrainLengthDialog(model, tr, onDismiss = { showLength = false })
-            if (showLengthInfo && dataLength != null) TrainLengthInfoDialog(model, tr, onDismiss = { showLengthInfo = false })
-            if (showLocoLength && locoUnknown) LocoLengthDialog(model, tr, onDismiss = { showLocoLength = false })
+            if (showLengthDialog) TrainLengthDialog(model, tr, onDismiss = { showLengthDialog = false })
         }
         if (live.section.kmMarks.isNotEmpty()) {
             PstButton(
@@ -1265,7 +1256,6 @@ private fun NowRow(model: ProfileModel, live: LiveProfile) {
         }
     }
     if (showCalibrate) CalibrateDialog(model, live, onDismiss = { showCalibrate = false })
-    if (showTrains) TrainPickerDialog(model, onDismiss = { showTrains = false })
 }
 
 /** Кнопка-линейка в шапке: показывает/прячет панель замера внизу (замер сама не запускает; при скрытии замер сбрасывается). */
@@ -1323,59 +1313,15 @@ private fun MeasureChip(model: ProfileModel) {
     }
 }
 
-/** Длина поезда вручную (в данных поезда её нет): число метров; данные поезда приоритетнее - как только длина появится там, эта перестаёт использоваться. */
-@Composable
-private fun TrainLengthDialog(model: ProfileModel, t: ProfileTrain, onDismiss: () -> Unit) {
-    var text by remember { mutableStateOf(TextFieldValue(model.trainLengthM(t)?.toString().orEmpty())) }
-    var error by remember { mutableStateOf<String?>(null) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
-            modifier = Modifier.fillMaxWidth(0.6f).background(Pst.bg, RoundedCornerShape(20.dp)).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Длина поезда", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
-            Text(
-                "В данных поезда длина не указана. Введите её, чтобы на профиле рисовался весь состав. Если длина появится в данных поезда, будет использоваться она.",
-                style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
-            )
-            PstTextField(
-                text, { text = it; error = null }, "Длина, м", Modifier.fillMaxWidth(),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), mono = true,
-            )
-            error?.let { Text(it, style = Pst.sans.copy(fontSize = 13.sp), color = Pst.danger) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
-                if (model.trainLengthM(t) != null) {
-                    PstButton("Сбросить", { model.setManualLength(t.id, null); onDismiss() }, kind = PstButtonKind.TEXT, height = 40.dp, fontSize = 14)
-                }
-                PstButton("Отмена", onDismiss, kind = PstButtonKind.TEXT, height = 40.dp, fontSize = 14)
-                PstButton(
-                    "Сохранить",
-                    {
-                        val m = text.text.trim().toIntOrNull()
-                        if (m == null || m !in 10..3000) error = "Длина — число метров от 10 до 3000."
-                        else { model.setManualLength(t.id, m); onDismiss() }
-                    },
-                    kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14,
-                )
-            }
-        }
-    }
-}
-
-/** «№2552 · 340 м»; без длины - «№2552 · длина не указана». */
-private fun trainLabel(model: ProfileModel, t: ProfileTrain): String {
-    val num = t.number?.takeIf { it.isNotBlank() }?.let { "№$it" } ?: "Поезд без номера"
-    return num + " · " + (model.trainLengthM(t)?.let { "$it м" } ?: "длина не указана")
-}
-
 /**
- * Из чего складывается длина поезда на профиле (нажатие на длину в строке «Сейчас»): состав по условной
- * длине плюс локомотив маршрута; когда локомотив не учтён - почему.
+ * Длина поезда на профиле (нажатие на блок поезда в строке «Сейчас») - один диалог для всех состояний:
+ * есть данные поезда - из чего складывается длина (состав по условной длине плюс локомотив маршрута);
+ * локомотив в маршруте без длины серии - поле ввода длины локомотива с сохранением в справочник;
+ * длины в данных поезда нет - поле ввода длины поезда вручную (данные поезда приоритетнее).
  */
 @Composable
-private fun TrainLengthInfoDialog(model: ProfileModel, t: ProfileTrain, onDismiss: () -> Unit) {
-    val data = t.lengthM?.takeIf { it > 0 } ?: return
-    val total = model.trainLengthM(t) ?: data
+private fun TrainLengthDialog(model: ProfileModel, t: ProfileTrain, onDismiss: () -> Unit) {
+    val data = t.lengthM?.takeIf { it > 0 }
     val loco = model.locoLengthM(t)
     val series = model.locoSeriesName(t)
     val inRoute = model.locoInRoute(t)
@@ -1386,7 +1332,16 @@ private fun TrainLengthInfoDialog(model: ProfileModel, t: ProfileTrain, onDismis
         ) {
             Text("Длина поезда", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
             when {
+                // Длины в данных поезда нет: ручной ввод, действует пока длина не появится в данных.
+                data == null -> {
+                    Text(
+                        "В данных поезда длина не указана. Введите её, чтобы на профиле рисовался весь состав. Если длина появится в данных поезда, будет использоваться она.",
+                        style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+                    )
+                    ManualLengthForm(model, t, onDismiss)
+                }
                 loco != null -> {
+                    val total = model.trainLengthM(t) ?: data
                     Text(
                         "$total м с учётом локомотива.",
                         style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text,
@@ -1395,127 +1350,83 @@ private fun TrainLengthInfoDialog(model: ProfileModel, t: ProfileTrain, onDismis
                         "Состав — $data м, локомотив${series?.let { " $it" } ?: ""} — $loco м.",
                         style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
                     )
+                    PstButton("Понятно", onDismiss, kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14, modifier = Modifier.align(Alignment.End))
                 }
-                !inRoute -> Text(
-                    "$data м — только состав. Локомотива в маршруте нет, его длина не учтена.",
-                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
-                )
-                else -> Text(
-                    "$data м — только состав. Длины локомотива${series?.let { " $it" } ?: ""} нет в справочнике, " +
-                        "она не учтена — ввести её можно по жёлтому треугольнику рядом с длиной.",
-                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
-                PstButton("Понятно", onDismiss, kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14)
-            }
-        }
-    }
-}
-
-/**
- * Жёлтый треугольник у длины поезда: локомотив маршрута не учтён. В маршруте нет локомотива или у его
- * серии не указана серия - сообщение; серия есть, длины нет - ввод длины с сохранением в справочник.
- */
-@Composable
-private fun LocoLengthDialog(model: ProfileModel, t: ProfileTrain, onDismiss: () -> Unit) {
-    val series = model.locoSeriesName(t)
-    when {
-        !model.locoInRoute(t) -> Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Column(
-                modifier = Modifier.fillMaxWidth(0.6f).background(Pst.bg, RoundedCornerShape(20.dp)).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("Локомотив не учтён", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
-                Text(
-                    "В маршруте нет локомотива, поэтому в длину поезда входит только состав. Добавьте локомотив в маршрут — его длина будет учтена автоматически.",
-                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
-                    PstButton("Понятно", onDismiss, kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14)
-                }
-            }
-        }
-        series == null -> Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Column(
-                modifier = Modifier.fillMaxWidth(0.6f).background(Pst.bg, RoundedCornerShape(20.dp)).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("Локомотив не учтён", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
-                Text(
-                    "У локомотива в маршруте не указана серия — нельзя определить его длину. Укажите серию в маршруте, и длина подставится из справочника или спросится здесь.",
-                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
-                    PstButton("Понятно", onDismiss, kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14)
-                }
-            }
-        }
-        else -> {
-            var text by remember { mutableStateOf(TextFieldValue(model.locoLengthM(t)?.toString().orEmpty())) }
-            var error by remember { mutableStateOf<String?>(null) }
-            Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(0.6f).background(Pst.bg, RoundedCornerShape(20.dp)).padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text("Длина локомотива", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+                !inRoute -> {
                     Text(
-                        "В справочнике нет длины локомотива серии $series, поэтому в длину поезда входит только состав. " +
-                            "Введите длину локомотива (все секции, по осям автосцепок) — она сохранится в справочнике серии.",
+                        "$data м — только состав. Локомотива в маршруте нет, его длина не учтена. Добавьте локомотив в маршрут — она учтётся автоматически.",
                         style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
                     )
-                    PstTextField(
-                        text, { text = it; error = null }, "Длина, м", Modifier.fillMaxWidth(),
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), mono = true,
+                    PstButton("Понятно", onDismiss, kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14, modifier = Modifier.align(Alignment.End))
+                }
+                series == null -> {
+                    Text(
+                        "$data м — только состав. У локомотива в маршруте не указана серия — нельзя определить его длину. Укажите серию в маршруте, и длина подставится из справочника или спросится здесь.",
+                        style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
                     )
-                    error?.let { Text(it, style = Pst.sans.copy(fontSize = 13.sp), color = Pst.danger) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
-                        PstButton("Отмена", onDismiss, kind = PstButtonKind.TEXT, height = 40.dp, fontSize = 14)
-                        PstButton(
-                            "Сохранить",
-                            {
-                                val m = text.text.trim().toIntOrNull()
-                                if (m == null || m !in 5..100) error = "Длина локомотива — число метров от 5 до 100."
-                                else { model.saveLocoSeriesLength(series, m); onDismiss() }
-                            },
-                            kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14,
-                        )
-                    }
+                    PstButton("Понятно", onDismiss, kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14, modifier = Modifier.align(Alignment.End))
+                }
+                // Локомотив есть, длины серии нет: поле ввода с сохранением в справочник серии.
+                else -> {
+                    Text(
+                        "$data м — только состав. В справочнике нет длины локомотива серии $series. Введите её (все секции, по осям автосцепок) — она сохранится в справочнике серии.",
+                        style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+                    )
+                    LocoLengthForm(model, series, onDismiss)
                 }
             }
         }
     }
 }
 
-/** Выбор поезда маршрута: по его длине (условная длина поезда) рисуется линия поезда на профиле. */
+/** Длина поезда вручную: число метров; данные поезда приоритетнее - как только длина появится там, эта перестаёт использоваться. */
 @Composable
-private fun TrainPickerDialog(model: ProfileModel, onDismiss: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
-            modifier = Modifier.fillMaxWidth(0.6f).background(Pst.bg, RoundedCornerShape(20.dp)).padding(vertical = 16.dp),
-        ) {
-            Text("Поезд на профиле", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-            Text(
-                "Длина линии поезда — по условной длине из данных поезда.",
-                style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-            )
-            LazyColumn(Modifier.heightIn(max = 240.dp)) {
-                items(model.trains, key = { it.id }) { t ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clickable { model.chooseTrain(t.id); onDismiss() }.padding(horizontal = 20.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(trainLabel(model, t), style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text, modifier = Modifier.weight(1f))
-                        if (t.id == model.train?.id) PstIcon(PstIcons.Check, 20.dp, Pst.accent)
-                    }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Pst.border))
-                }
-            }
-            PstButton("Закрыть", onDismiss, kind = PstButtonKind.TEXT, height = 40.dp, fontSize = 14, modifier = Modifier.align(Alignment.End).padding(horizontal = 12.dp))
+private fun ManualLengthForm(model: ProfileModel, t: ProfileTrain, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf(TextFieldValue(model.trainLengthM(t)?.toString().orEmpty())) }
+    var error by remember { mutableStateOf<String?>(null) }
+    PstTextField(
+        text, { text = it; error = null }, "Длина, м", Modifier.fillMaxWidth(),
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), mono = true,
+    )
+    error?.let { Text(it, style = Pst.sans.copy(fontSize = 13.sp), color = Pst.danger) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
+        if (model.trainLengthM(t) != null) {
+            PstButton("Сбросить", { model.setManualLength(t.id, null); onDismiss() }, kind = PstButtonKind.TEXT, height = 40.dp, fontSize = 14)
         }
+        PstButton("Отмена", onDismiss, kind = PstButtonKind.TEXT, height = 40.dp, fontSize = 14)
+        PstButton(
+            "Сохранить",
+            {
+                val m = text.text.trim().toIntOrNull()
+                if (m == null || m !in 10..3000) error = "Длина — число метров от 10 до 3000."
+                else { model.setManualLength(t.id, m); onDismiss() }
+            },
+            kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14,
+        )
+    }
+}
+
+/** Длина локомотива серии: число метров, сохраняется в справочник серии (дальше синхронизируется с сервером). */
+@Composable
+private fun LocoLengthForm(model: ProfileModel, series: String, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf(TextFieldValue("")) }
+    var error by remember { mutableStateOf<String?>(null) }
+    PstTextField(
+        text, { text = it; error = null }, "Длина, м", Modifier.fillMaxWidth(),
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), mono = true,
+    )
+    error?.let { Text(it, style = Pst.sans.copy(fontSize = 13.sp), color = Pst.danger) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
+        PstButton("Отмена", onDismiss, kind = PstButtonKind.TEXT, height = 40.dp, fontSize = 14)
+        PstButton(
+            "Сохранить",
+            {
+                val m = text.text.trim().toIntOrNull()
+                if (m == null || m !in 5..100) error = "Длина локомотива — число метров от 5 до 100."
+                else { model.saveLocoSeriesLength(series, m); onDismiss() }
+            },
+            kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14,
+        )
     }
 }
 
