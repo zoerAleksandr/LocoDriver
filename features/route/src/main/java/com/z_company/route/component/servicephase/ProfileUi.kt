@@ -1163,6 +1163,7 @@ private fun NowRow(model: ProfileModel, live: LiveProfile) {
     var showTrains by rememberSaveable { mutableStateOf(false) }
     var showLength by rememberSaveable { mutableStateOf(false) }
     var showLocoLength by rememberSaveable { mutableStateOf(false) }
+    var showLengthInfo by rememberSaveable { mutableStateOf(false) }
     val ahead = pos?.let { p ->
         val vx = live.toView(p.kmAxis)
         model.stationsOnProfile(live.section).map { live.toView(it.km) to it.name }.filter { it.first > vx + 0.05 }.minByOrNull { it.first }
@@ -1227,13 +1228,16 @@ private fun NowRow(model: ProfileModel, live: LiveProfile) {
                     modifier = Modifier.clickable(onClickLabel = "Выбрать поезд") { showTrains = true }.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 )
                 // Длина: из данных поезда (приоритетна, не правится здесь) плюс длина локомотива маршрута; нет в данных - вводится вручную, пока в данных не появится.
+                // Нажатие показывает, из чего складывается длина.
                 Text(
                     text = "· " + (length?.let { "$it м" } ?: "длина не указана"),
                     style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                     color = if (dataLength == null) Pst.accent else Pst.text,
                     maxLines = 1,
                     modifier = Modifier
-                        .then(if (dataLength == null) Modifier.clickable(onClickLabel = "Указать длину поезда") { showLength = true } else Modifier)
+                        .clickable(onClickLabel = if (dataLength == null) "Указать длину поезда" else "Длина поезда") {
+                            if (dataLength == null) showLength = true else showLengthInfo = true
+                        }
                         .padding(start = 4.dp, top = 8.dp, bottom = 8.dp),
                 )
                 if (locoUnknown) {
@@ -1249,6 +1253,7 @@ private fun NowRow(model: ProfileModel, live: LiveProfile) {
                 }
             }
             if (showLength && dataLength == null) TrainLengthDialog(model, tr, onDismiss = { showLength = false })
+            if (showLengthInfo && dataLength != null) TrainLengthInfoDialog(model, tr, onDismiss = { showLengthInfo = false })
             if (showLocoLength && locoUnknown) LocoLengthDialog(model, tr, onDismiss = { showLocoLength = false })
         }
         if (live.section.kmMarks.isNotEmpty()) {
@@ -1361,6 +1366,51 @@ private fun TrainLengthDialog(model: ProfileModel, t: ProfileTrain, onDismiss: (
 private fun trainLabel(model: ProfileModel, t: ProfileTrain): String {
     val num = t.number?.takeIf { it.isNotBlank() }?.let { "№$it" } ?: "Поезд без номера"
     return num + " · " + (model.trainLengthM(t)?.let { "$it м" } ?: "длина не указана")
+}
+
+/**
+ * Из чего складывается длина поезда на профиле (нажатие на длину в строке «Сейчас»): состав по условной
+ * длине плюс локомотив маршрута; когда локомотив не учтён - почему.
+ */
+@Composable
+private fun TrainLengthInfoDialog(model: ProfileModel, t: ProfileTrain, onDismiss: () -> Unit) {
+    val data = t.lengthM?.takeIf { it > 0 } ?: return
+    val total = model.trainLengthM(t) ?: data
+    val loco = model.locoLengthM(t)
+    val series = model.locoSeriesName(t)
+    val inRoute = model.locoInRoute(t)
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            modifier = Modifier.fillMaxWidth(0.6f).background(Pst.bg, RoundedCornerShape(20.dp)).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Длина поезда", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+            when {
+                loco != null -> {
+                    Text(
+                        "$total м с учётом локомотива.",
+                        style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text,
+                    )
+                    Text(
+                        "Состав — $data м, локомотив${series?.let { " $it" } ?: ""} — $loco м.",
+                        style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+                    )
+                }
+                !inRoute -> Text(
+                    "$data м — только состав. Локомотива в маршруте нет, его длина не учтена.",
+                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+                )
+                else -> Text(
+                    "$data м — только состав. Длины локомотива${series?.let { " $it" } ?: ""} нет в справочнике, " +
+                        "она не учтена — ввести её можно по жёлтому треугольнику рядом с длиной.",
+                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
+                PstButton("Понятно", onDismiss, kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14)
+            }
+        }
+    }
 }
 
 /**
