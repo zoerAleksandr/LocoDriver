@@ -23,6 +23,7 @@ import org.koin.core.component.inject
 
 class SqlDelightLocomotiveSeriesRepository : LocomotiveSeriesRepository, KoinComponent {
     private val db: SettingsDatabase by inject()
+    private val sharedPrefs: com.z_company.domain.repositories.SharedPreferencesRepositories by inject()
 
     override fun getAllFlow(): Flow<List<LocomotiveSeries>> =
         db.locomotiveSeriesQueries.getAll()
@@ -76,18 +77,19 @@ class SqlDelightLocomotiveSeriesRepository : LocomotiveSeriesRepository, KoinCom
     override fun prefillBrakeDefaults(): Boolean {
         val now = Clock.System.now().toEpochMilliseconds()
         var changed = false
+        // Длина - разовый на устройство prefill (миграция локальная 28): после него пустая длина -
+        // сознательная очистка пользователем и предзаполнением не восстанавливается.
+        val prefillLength = !sharedPrefs.isLocoLengthPrefilled()
         db.locomotiveSeriesQueries.transaction {
             val all = getAll()
             val needsPassport = all.any { LocoSeriesDefaults.needsDefaults(it) }
-            // Длина (миграция локальная 28) добавлена позже паспортных полей: у серий, уже заполненных
-            // по паспорту, длину всё равно предзаполняем, пока она не задана.
-            val needsLength = all.any { LocoSeriesDefaults.needsLength(it) }
+            val needsLength = prefillLength && all.any { LocoSeriesDefaults.needsLength(it) }
             if (!needsPassport && !needsLength) return@transaction
             val filled = all.map { s ->
                 var next = if (LocoSeriesDefaults.needsDefaults(s)) {
                     with(LocoSeriesDefaults) { s.withDefaults() }.copy(updatedAt = now)
                 } else s
-                if (LocoSeriesDefaults.needsLength(next)) {
+                if (needsLength && LocoSeriesDefaults.needsLength(next)) {
                     next = next.copy(lengthM = LocoSeriesDefaults.forSeries(next.name).lengthM, updatedAt = now)
                 }
                 next
@@ -96,6 +98,7 @@ class SqlDelightLocomotiveSeriesRepository : LocomotiveSeriesRepository, KoinCom
             writeSeries(filled)
             changed = true
         }
+        if (prefillLength) sharedPrefs.setLocoLengthPrefilled(true)
         return changed
     }
 

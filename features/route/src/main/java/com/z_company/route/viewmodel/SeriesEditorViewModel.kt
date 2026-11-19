@@ -145,12 +145,10 @@ class SeriesEditorViewModel(
         save()
     }
 
-    /** Длина локомотива, м: пустая строка - «не задано» (каталог при смене названия снова подставит своё, пока данные не менялись). */
+    /** Длина локомотива, м: пустая строка - очистка (сохраняется как «не задано», каталог не подставляется). */
     fun setLengthM(text: String) {
         val meters = text.trim().toIntOrNull()?.takeIf { it in 1..1000 }
-        _state.update {
-            it.copy(brakeEdited = true, lengthM = meters ?: LocoSeriesDefaults.forSeries(it.name).lengthM)
-        }
+        _state.update { it.copy(brakeEdited = true, lengthM = meters) }
         save()
     }
     fun setType(value: LocoType) = _state.update { it.copy(type = value) }

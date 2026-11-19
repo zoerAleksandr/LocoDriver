@@ -1237,7 +1237,7 @@ private fun NowRow(model: ProfileModel, live: LiveProfile) {
                 )
                 if (locoUnknown) {
                     PstIcon(
-                        PstIcons.Warning, 14.dp, Pst.warning,
+                        PstIcons.Warning, 14.dp, Pst.warningIcon,
                         modifier = Modifier.padding(start = 2.dp, end = 10.dp),
                         description = "Длина локомотива не учтена",
                     )

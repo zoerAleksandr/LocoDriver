@@ -66,6 +66,13 @@ interface SharedPreferencesRepositories {
     /** Разовая чистка обрывков ввода в списке станций уже выполнена. */
     fun isStationFragmentsCleaned(): Boolean
     fun setStationFragmentsCleaned(value: Boolean)
+    /**
+     * Разовое предзаполнение длины серии локомотива каталогом на этом устройстве выполнено.
+     * Флаг локальный: после него пустая длина - сознательная очистка пользователем и
+     * предзаполнением (при старте и после слияния с сервером) не восстанавливается.
+     */
+    fun isLocoLengthPrefilled(): Boolean
+    fun setLocoLengthPrefilled(value: Boolean)
     fun toggleStationsSortOrder(value: Boolean)
     fun isReversedSortStationList(): Boolean
     /** Показывать карточки перегонов в списке станций (кнопка над блоком «Маршрут»). */

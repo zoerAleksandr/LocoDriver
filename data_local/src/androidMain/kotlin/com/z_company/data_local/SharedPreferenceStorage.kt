@@ -27,6 +27,7 @@ private const val TOKEN_IS_SHOW_UPDATE_PRESENTATION_VER_1_2_16 =
     "TOKEN_IS_SHOW_UPDATE_PRESENTATION_VER_1_2_16"
 private const val STATION_SORT_REVERSED = "STATION_SORT_REVERSED"
 private const val STATION_FRAGMENTS_CLEANED = "STATION_FRAGMENTS_CLEANED"
+private const val LOCO_LENGTH_PREFILLED = "LOCO_LENGTH_PREFILLED"
 private const val SHOW_SEGMENTS = "SHOW_SEGMENTS"
 private const val LAST_OTHER_WORK_TYPE_TAG = "LAST_OTHER_WORK_TYPE_TAG"
 private const val TOKEN_INPUT_DIESEL_IN_KILO = "TOKEN_INPUT_DIESEL_IN_KILO"
@@ -187,6 +188,13 @@ class SharedPreferenceStorage(application: Application) : SharedPreferencesRepos
 
     override fun setStationFragmentsCleaned(value: Boolean) {
         editor.putBoolean(STATION_FRAGMENTS_CLEANED, value).apply()
+    }
+
+    override fun isLocoLengthPrefilled(): Boolean =
+        sharedpref.getBoolean(LOCO_LENGTH_PREFILLED, false)
+
+    override fun setLocoLengthPrefilled(value: Boolean) {
+        editor.putBoolean(LOCO_LENGTH_PREFILLED, value).apply()
     }
 
     override fun toggleStationsSortOrder(value: Boolean) {

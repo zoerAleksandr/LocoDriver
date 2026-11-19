@@ -65,6 +65,8 @@ internal data class PstMapColors(
     val border: Color, val borderStrong: Color, val bgSubtle: Color, val accent: Color, val accentSoft: Color,
     val onAccent: Color, val cta: Color, val ctaInk: Color, val warning: Color, val success: Color,
     val danger: Color, val chipActive: Color,
+    /** Предупреждение-иконка/текст поверх фона: насыщенный оранжевый, контраст ≥ 3:1 в обеих темах. */
+    val warningIcon: Color,
 ) {
     companion object {
         fun forMap(dark: Boolean) = if (dark) PstMapColors(
@@ -74,6 +76,7 @@ internal data class PstMapColors(
             accentSoft = Color(0xFF253A45), onAccent = Color(0xFF10212A), cta = Color(0xFF68B9DF),
             ctaInk = Color(0xFF10212A), warning = Color(0xFF393126), success = Color(0xFF76B994),
             danger = Color(0xFFE77C77), chipActive = Color(0xFF343A3E),
+            warningIcon = Color(0xFFFB923C),
         ) else PstMapColors(
             bg = Color(0xFFF4F6F7), surface = Color(0xFFFFFFFF), text = Color(0xFF20262A),
             textMuted = Color(0xFF68747B), textFaint = Color(0xFF89939A), border = Color(0xFFDDE2E5),
@@ -81,6 +84,7 @@ internal data class PstMapColors(
             accentSoft = Color(0xFFDCEEF5), onAccent = Color(0xFFFFFFFF), cta = Color(0xFF176D91),
             ctaInk = Color(0xFFFFFFFF), warning = Color(0xFFFFF2D8), success = Color(0xFF34865A),
             danger = Color(0xFFB83D3D), chipActive = Color(0xFFDDE5E9),
+            warningIcon = Color(0xFFC2410C),
         )
     }
 }
@@ -103,6 +107,7 @@ internal object Pst {
     val cta: Color @Composable get() = mapColors?.cta ?: MaterialTheme.colorScheme.primary
     val ctaInk: Color @Composable get() = mapColors?.ctaInk ?: MaterialTheme.colorScheme.onPrimary
     val warning: Color @Composable get() = mapColors?.warning ?: MaterialTheme.colorScheme.surfaceContainerHigh
+    val warningIcon: Color @Composable get() = mapColors?.warningIcon ?: MaterialTheme.colorScheme.error
     val success: Color @Composable get() = mapColors?.success ?: MaterialTheme.colorScheme.surfaceTint
     val danger: Color @Composable get() = mapColors?.danger ?: MaterialTheme.colorScheme.error
     val chipActive: Color @Composable get() = mapColors?.chipActive ?: MaterialTheme.colorScheme.surfaceDim
