@@ -4,6 +4,7 @@ import com.z_company.domain.brake.BrakeLocoCatalog
 import com.z_company.domain.brake.LocoSeriesDefaults
 import com.z_company.domain.entities.norma_time.LocomotiveSeries
 import com.z_company.domain.entities.route.Locomotive
+import com.z_company.domain.entities.route.LocoType
 import kotlin.math.roundToInt
 
 /**
@@ -14,8 +15,16 @@ import kotlin.math.roundToInt
  */
 object LocoSeriesLength {
 
-    /** Секции локомотива маршрута: сумма секций обоих видов тяги. */
-    fun sectionCount(loco: Locomotive): Int = loco.electricSectionList.size + loco.dieselSectionList.size
+    /**
+     * Секции локомотива маршрута: секции основного вида тяги ([Locomotive.type]). Секция другого вида
+     * не считается: форма локомотива сохраняет электровозу хвостовую дизельную секцию с коэффициентом
+     * по умолчанию (и наоборот), и она не должна менять число секций.
+     */
+    fun sectionCount(loco: Locomotive): Int {
+        val primary = if (loco.type == LocoType.DIESEL) loco.dieselSectionList.size else loco.electricSectionList.size
+        if (primary > 0) return primary
+        return loco.electricSectionList.size + loco.dieselSectionList.size
+    }
 
     /**
      * Длина локомотива маршрута, м; null - у серии нет длины ни в справочнике, ни в каталоге.

@@ -69,9 +69,20 @@ class TrainFormViewModel(
     private val autoRecord: com.z_company.route.autorecord.AutoRecordManager by inject()
     private val trackRepository: com.z_company.domain.track.TrackRepository by inject()
     private val locoSeriesRepository: com.z_company.domain.repositories.LocomotiveSeriesRepository by inject()
-    /** Кеш справочника серий для длины локомотива на профиле; snapshot-состояние: карта пересчитает
-     *  длину, когда догрузит его из БД (trainMapTrains вызывается в композиции). */
+    /** Кеш справочника серий для длины локомотива на профиле; snapshot-состояние: когда кеш догрузится
+     *  из БД, композиция карты пересчитает длину. VM у карты поезда своё (HomeTrainMap), поэтому кеш
+     *  грузится лениво при первом расчёте, а не в init. */
     private var locoSeriesCache by mutableStateOf(emptyList<com.z_company.domain.entities.norma_time.LocomotiveSeries>())
+    private var locoSeriesLoadStarted = false
+
+    /** Грузит справочник серий один раз за жизнь VM; до загрузки длина локомотива берётся из каталога. */
+    private fun loadLocoSeriesOnce() {
+        if (locoSeriesLoadStarted) return
+        locoSeriesLoadStarted = true
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locoSeriesCache = runCatching { locoSeriesRepository.getAll() }.getOrDefault(emptyList())
+        }
+    }
     private var autoEditorTrainId: String? = null
     private var route: Route = Route()
     private val _uiState = MutableStateFlow(TrainFormUiState())
@@ -220,9 +231,6 @@ class TrainFormViewModel(
     init {
         loadUsageStats()
         refreshFix()
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            locoSeriesCache = runCatching { locoSeriesRepository.getAll() }.getOrDefault(emptyList())
-        }
         viewModelScope.launch {
             var initStage = "load_stations_sort_order"
             try {
@@ -250,7 +258,9 @@ class TrainFormViewModel(
 
                 // Load route once
                 initStage = "load_route"
-                val routeState = routeUseCase.routeDetails(basicId).first()
+                // Без фильтра Loading .first() забрал бы Loading: маршрут (и локомотивы для длины
+                // поезда на профиле и предзаполнения ВУ-45) остался бы пустым до пересоздания VM.
+                val routeState = routeUseCase.routeDetails(basicId).first { it !is ResultState.Loading }
                 if (routeState is ResultState.Success) {
                     routeState.data?.let { route = it }
                 }
@@ -627,6 +637,7 @@ class TrainFormViewModel(
      */
     private fun trainMapLoco(): com.z_company.route.component.servicephase.ProfileTrainLoco {
         val locos = route.locomotives
+        if (locoSeriesLoadStarted.not() && locos.isNotEmpty()) loadLocoSeriesOnce()
         val total = com.z_company.domain.loco.LocoSeriesLength.totalLengthM(locos, locoSeriesCache)
         val series = locos.firstOrNull()?.series?.trim()?.takeIf { it.isNotEmpty() }
         return com.z_company.route.component.servicephase.ProfileTrainLoco(

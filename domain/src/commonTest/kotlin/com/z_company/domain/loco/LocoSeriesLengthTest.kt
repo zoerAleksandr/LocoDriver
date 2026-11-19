@@ -40,6 +40,20 @@ class LocoSeriesLengthTest {
     }
 
     @Test
+    fun trailingSectionOfOtherTypeIsIgnored() {
+        // Форма локомотива сохраняет электровозу хвостовую дизельную секцию (коэффициент по умолчанию):
+        // она не должна менять число секций - считаем секции основного вида тяги.
+        val loco = Locomotive(
+            basicId = "b",
+            series = "2ЭС6",
+            type = LocoType.ELECTRIC,
+            electricSectionList = MutableList(2) { SectionElectric() },
+            dieselSectionList = MutableList(1) { SectionDiesel() },
+        )
+        assertEquals(34, LocoSeriesLength.lengthM(loco, series("2ЭС6", 34, 2)))
+    }
+
+    @Test
     fun lengthFromCatalogWithoutRecord() {
         // Записи справочника нет - длина берётся из каталога заводских спецификаций.
         assertEquals(33, LocoSeriesLength.lengthM(loco("ВЛ80К"), null))

@@ -249,6 +249,8 @@ actual class DatabaseDriverFactory(private val context: Context) {
             "LocomotiveSeries" to "axleLoadTf",
             "LocomotiveSeries" to "weightT",
             "LocomotiveSeries" to "sectionCount",
+            // Миграция 28: длина локомотива серии
+            "LocomotiveSeries" to "lengthM",
             primaryTable = "UserSettings")
         return createDriver(SettingsDatabase.Schema, "Settings.db", SchemaSpecs.settings)
     }
@@ -555,6 +557,7 @@ actual class DatabaseDriverFactory(private val context: Context) {
             "LocomotiveSeries.sectionNumberingType" to ColumnSpec(
                 "TEXT", false, "'NUMERIC'"
             ),
+            "LocomotiveSeries.lengthM" to ColumnSpec("INTEGER", true, "NULL"),
             // Settings — MonthOfYear
             "MonthOfYear.tariffRate" to ColumnSpec("REAL", false, "0.0"),
             "MonthOfYear.dateSetTariffRate" to ColumnSpec("TEXT", true, "NULL"),

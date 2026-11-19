@@ -78,7 +78,9 @@ class SeriesEditorViewModel(
     init {
         if (seriesId != null) {
             viewModelScope.launch {
-                val found = repository.getAll().find { it.seriesId == seriesId }
+                val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { repository.getAll() }.getOrDefault(emptyList())
+                }.find { it.seriesId == seriesId }
                 found?.let { s0 ->
                     // Запись без секций (пришла от старого клиента, ещё не дополнена) показываем со значениями по умолчанию.
                     val s = if (LocoSeriesDefaults.needsDefaults(s0)) with(LocoSeriesDefaults) { s0.withDefaults() } else s0
@@ -216,38 +218,43 @@ class SeriesEditorViewModel(
         val hasNorm = s.acceptanceDurationMin != null || s.deliveryDurationMin != null ||
             s.acceptanceHandToHandMin != null || s.deliveryHandToHandMin != null ||
             s.sectionNumberingType != SectionNumberingType.NUMERIC || s.brakeEdited
-        val all = repository.getAll().toMutableList()
-        val idx = all.indexOfFirst { it.seriesId == persistentId }
-        // Не создаём новую запись без норм: иначе «старая» серия (только имя в
-        // locomotiveSeriesList), открытая и закрытая без ввода, сохранилась бы
-        // как серия и «переехала» бы из раздела «без норм» наверх.
-        if (idx < 0 && !hasNorm) return
-        val updated = LocomotiveSeries(
-            seriesId = persistentId,
-            name = s.name.trim(),
-            type = s.type,
-            acceptanceDurationMin = s.acceptanceDurationMin,
-            deliveryDurationMin = s.deliveryDurationMin,
-            acceptanceHandToHandMin = s.acceptanceHandToHandMin,
-            deliveryHandToHandMin = s.deliveryHandToHandMin,
-            sectionNumberingType = s.sectionNumberingType,
-            brakeVolumeL = s.brakeVolumeL,
-            axleCount = s.axleCount,
-            axleLoadTf = s.axleLoadTf,
-            weightT = s.weightT,
-            sectionCount = s.sectionCount,
-            lengthM = s.lengthM,
-        )
-        if (idx >= 0) all[idx] = updated else all.add(updated)
-        repository.replaceAll(all).collect {}
+        // Чтение и запись справочника - вне главного потока.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val all = repository.getAll().toMutableList()
+            val idx = all.indexOfFirst { it.seriesId == persistentId }
+            // Не создаём новую запись без норм: иначе «старая» серия (только имя в
+            // locomotiveSeriesList), открытая и закрытая без ввода, сохранилась бы
+            // как серия и «переехала» бы из раздела «без норм» наверх.
+            if (idx < 0 && !hasNorm) return@withContext
+            val updated = LocomotiveSeries(
+                seriesId = persistentId,
+                name = s.name.trim(),
+                type = s.type,
+                acceptanceDurationMin = s.acceptanceDurationMin,
+                deliveryDurationMin = s.deliveryDurationMin,
+                acceptanceHandToHandMin = s.acceptanceHandToHandMin,
+                deliveryHandToHandMin = s.deliveryHandToHandMin,
+                sectionNumberingType = s.sectionNumberingType,
+                brakeVolumeL = s.brakeVolumeL,
+                axleCount = s.axleCount,
+                axleLoadTf = s.axleLoadTf,
+                weightT = s.weightT,
+                sectionCount = s.sectionCount,
+                lengthM = s.lengthM,
+            )
+            if (idx >= 0) all[idx] = updated else all.add(updated)
+            repository.replaceAll(all).collect {}
+        }
     }
 
     fun delete() {
         val sid = _state.value.seriesId ?: return
         val name = _state.value.name.trim()
         viewModelScope.launch {
-            val updated = repository.getAll().filter { it.seriesId != sid }
-            repository.replaceAll(updated).collect {}
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val updated = repository.getAll().filter { it.seriesId != sid }
+                repository.replaceAll(updated).collect {}
+            }
             // Ставим deleted ДО removeLocomotiveSeries: тот в конце вызывает
             // this.cancel(), и отмена прервала бы корутину раньше, чем выставится
             // флаг (из-за чего экран не перенаправлялся к списку).
