@@ -223,6 +223,8 @@ data class AdvisorSectionDto(
     val trackRanges: List<AdvisorTrackInventoryRangeDto> = emptyList(),
     val trackDivergencesInvalid: Boolean = false,
     val permanentSpeeds: List<AdvisorPermanentSpeedDto> = emptyList(),
+    /** Участок подготовлен в кабинете (светофоры по путям, постоянные скорости заданы): можно показывать выбор пути и скорости. */
+    val multitrackReady: Boolean = false,
 )
 
 /**

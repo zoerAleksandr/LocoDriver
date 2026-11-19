@@ -41,7 +41,8 @@ private class SpeedApi : AdvisorApi {
             trackRanges = listOf(AdvisorTrackInventoryRangeDto(0.0, 1.0, listOf("3", "4"), "4")),
             trackDivergences = listOf(AdvisorTrackDivergenceDto("fork", 0.0, 1.0, listOf(track),
                 AdvisorTrackDirectionDto(listOf("path3")), AdvisorTrackDirectionDto(listOf("path3")))),
-            permanentSpeeds = listOf(AdvisorPermanentSpeedDto("4", 0.0, 1.0, freight = speed)))
+            permanentSpeeds = listOf(AdvisorPermanentSpeedDto("4", 0.0, 1.0, freight = speed)),
+            multitrackReady = true)
     }
     override suspend fun graph(): AdvisorGraphDto = error("not needed")
     override suspend fun graphPath(fromStation: String, toStation: String): AdvisorGraphPathDto = error("not needed")

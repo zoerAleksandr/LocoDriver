@@ -392,6 +392,9 @@ class SectionProfileRepository(
         if (d.trackDivergencesInvalid) return null
         val hash = d.axisHash ?: return null
         if (d.geometry.size < 2) return null
+        // Участок без отметки «данные готовы» (кабинет) работает как однопутный: пути и постоянные скорости
+        // не применяются, даже если сервер или офлайн-кэш их отдали.
+        val multitrack = d.multitrackReady
         return SectionProfile(
             id = d.id,
             name = d.name,
@@ -435,7 +438,7 @@ class SectionProfileRepository(
                     }.sortedBy { distance -> distance.speedKmh },
                 )
             }.sortedBy { it.km },
-            trackDivergences = d.trackDivergences.map { divergence ->
+            trackDivergences = if (!multitrack) emptyList() else d.trackDivergences.map { divergence ->
                 runCatching {
                     require(divergence.fromKm >= 0 && divergence.toKm > divergence.fromKm && divergence.toKm <= d.lengthKm)
                     val tracks = divergence.tracks.associate { track ->
@@ -464,12 +467,12 @@ class SectionProfileRepository(
                         rules(divergence.forward), rules(divergence.reverse))
                 }.getOrElse { return null }
             },
-            permanentSpeeds = d.permanentSpeeds.filter { speed ->
+            permanentSpeeds = if (!multitrack) emptyList() else d.permanentSpeeds.filter { speed ->
                 speed.track.isNotBlank() && speed.fromKm.isFinite() && speed.toKm.isFinite() &&
                     speed.fromKm >= 0 && speed.toKm > speed.fromKm && speed.toKm <= d.lengthKm &&
                     listOf(speed.freight, speed.freightEmpty, speed.passenger).all { it == null || it in 1..250 }
             }.map { PermanentSpeedRange(it.track, it.fromKm, it.toKm, it.freight, it.freightEmpty, it.passenger) },
-            trackRanges = d.trackRanges.map { range ->
+            trackRanges = if (!multitrack) emptyList() else d.trackRanges.map { range ->
                 if (range.fromKm < 0 || range.toKm <= range.fromKm || range.toKm > d.lengthKm ||
                     range.labels.isEmpty() || range.labels.any { it.isBlank() } || range.labels.distinct().size != range.labels.size ||
                     (range.baseTrack != null && range.baseTrack !in range.labels) ||
