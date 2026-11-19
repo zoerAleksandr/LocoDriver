@@ -1461,13 +1461,21 @@ class SyncManager(
             server.series,
             server.tombstones,
         )
-        // Серии от старых клиентов, которых у нас ещё не было, тоже получают значения по умолчанию.
+        // Серии от старых клиентов, которых у нас ещё не было, тоже получают значения по умолчанию;
+        // у заполненных (миграция локальная 28) досыпается длина серии, если её нет - разово на
+        // устройство: после него пустая длина - очистка пользователем и не восстанавливается.
         val nowMs = Clock.System.now().toEpochMilliseconds()
+        val prefillLength = !sharedPrefs.isLocoLengthPrefilled()
         val merged = mergedRaw.copy(
             series = mergedRaw.series.map {
-                if (LocoSeriesDefaults.needsDefaults(it)) with(LocoSeriesDefaults) { it.withDefaults() }.copy(updatedAt = nowMs) else it
+                when {
+                    LocoSeriesDefaults.needsDefaults(it) -> with(LocoSeriesDefaults) { it.withDefaults() }.copy(updatedAt = nowMs)
+                    prefillLength && LocoSeriesDefaults.needsLength(it) -> it.copy(lengthM = LocoSeriesDefaults.forSeries(it.name).lengthM, updatedAt = nowMs)
+                    else -> it
+                }
             }
         )
+        if (prefillLength) sharedPrefs.setLocoLengthPrefilled(true)
 
         if (merged.series.toSet() != localSeries.toSet() || merged.tombstones.toSet() != allLocalTombstones.toSet()) {
             locomotiveSeriesRepository.applySync(merged.series, merged.tombstones).collect {}

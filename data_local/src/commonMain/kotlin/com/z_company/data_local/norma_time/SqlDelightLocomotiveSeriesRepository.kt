@@ -23,6 +23,7 @@ import org.koin.core.component.inject
 
 class SqlDelightLocomotiveSeriesRepository : LocomotiveSeriesRepository, KoinComponent {
     private val db: SettingsDatabase by inject()
+    private val sharedPrefs: com.z_company.domain.repositories.SharedPreferencesRepositories by inject()
 
     override fun getAllFlow(): Flow<List<LocomotiveSeries>> =
         db.locomotiveSeriesQueries.getAll()
@@ -76,17 +77,28 @@ class SqlDelightLocomotiveSeriesRepository : LocomotiveSeriesRepository, KoinCom
     override fun prefillBrakeDefaults(): Boolean {
         val now = Clock.System.now().toEpochMilliseconds()
         var changed = false
+        // Длина - разовый на устройство prefill (миграция локальная 28): после него пустая длина -
+        // сознательная очистка пользователем и предзаполнением не восстанавливается.
+        val prefillLength = !sharedPrefs.isLocoLengthPrefilled()
         db.locomotiveSeriesQueries.transaction {
             val all = getAll()
-            if (all.none { LocoSeriesDefaults.needsDefaults(it) }) return@transaction
+            val needsPassport = all.any { LocoSeriesDefaults.needsDefaults(it) }
+            val needsLength = prefillLength && all.any { LocoSeriesDefaults.needsLength(it) }
+            if (!needsPassport && !needsLength) return@transaction
             val filled = all.map { s ->
-                if (!LocoSeriesDefaults.needsDefaults(s)) s
-                else with(LocoSeriesDefaults) { s.withDefaults() }.copy(updatedAt = now)
+                var next = if (LocoSeriesDefaults.needsDefaults(s)) {
+                    with(LocoSeriesDefaults) { s.withDefaults() }.copy(updatedAt = now)
+                } else s
+                if (needsLength && LocoSeriesDefaults.needsLength(next)) {
+                    next = next.copy(lengthM = LocoSeriesDefaults.forSeries(next.name).lengthM, updatedAt = now)
+                }
+                next
             }
             // Только запись, без надгробий: набор серий не меняется. updatedAt вырос - значения уйдут на сервер.
             writeSeries(filled)
             changed = true
         }
+        if (prefillLength) sharedPrefs.setLocoLengthPrefilled(true)
         return changed
     }
 
@@ -108,6 +120,7 @@ class SqlDelightLocomotiveSeriesRepository : LocomotiveSeriesRepository, KoinCom
                 axleLoadTf = s.axleLoadTf,
                 weightT = s.weightT,
                 sectionCount = s.sectionCount?.toLong(),
+                lengthM = s.lengthM?.toLong(),
             )
         }
     }
@@ -129,6 +142,7 @@ class SqlDelightLocomotiveSeriesRepository : LocomotiveSeriesRepository, KoinCom
             axleLoadTf = axleLoadTf,
             weightT = weightT,
             sectionCount = sectionCount?.toInt(),
+            lengthM = lengthM?.toInt(),
             updatedAt = updatedAt
         )
 }

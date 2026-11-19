@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS LocomotiveSeries (
     axleCount INTEGER,
     axleLoadTf REAL,
     weightT REAL,
-    sectionCount INTEGER
+    sectionCount INTEGER,
+    lengthM INTEGER
 );
 
 -- Надгробия удалённых серий (миграция 25): чтобы удаление дошло до других устройств.
@@ -24,8 +25,8 @@ CREATE TABLE IF NOT EXISTS LocomotiveSeriesTombstone (
 );
 
 insertOrReplace:
-INSERT OR REPLACE INTO LocomotiveSeries (seriesId, name, type, acceptanceDurationMin, deliveryDurationMin, acceptanceHandToHandMin, deliveryHandToHandMin, sectionNumberingType, updatedAt, brakeVolumeL, axleCount, axleLoadTf, weightT, sectionCount)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO LocomotiveSeries (seriesId, name, type, acceptanceDurationMin, deliveryDurationMin, acceptanceHandToHandMin, deliveryHandToHandMin, sectionNumberingType, updatedAt, brakeVolumeL, axleCount, axleLoadTf, weightT, sectionCount, lengthM)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 getAll:
 SELECT * FROM LocomotiveSeries ORDER BY name;

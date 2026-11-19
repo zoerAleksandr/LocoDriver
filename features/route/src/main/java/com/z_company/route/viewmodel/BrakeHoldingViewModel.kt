@@ -5,8 +5,8 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.z_company.domain.brake.BrakeHolding
-import com.z_company.domain.brake.BrakeLocoCatalog
 import com.z_company.domain.brake.BrakePrefill
+import com.z_company.domain.brake.LocoSeriesDefaults
 import com.z_company.domain.brake.storage.BrakeCertificateUseCase
 import com.z_company.domain.brake.HoldingInput
 import com.z_company.domain.brake.HoldingRadioData
@@ -72,6 +72,7 @@ class BrakeHoldingViewModel(application: Application) : AndroidViewModel(applica
     private val routeUseCase: com.z_company.domain.use_cases.RouteUseCase by inject()
     private val settingsUseCase: com.z_company.domain.use_cases.SettingsUseCase by inject()
     private val certificateUseCase: BrakeCertificateUseCase by inject()
+    private val locoSeriesRepository: com.z_company.domain.repositories.LocomotiveSeriesRepository by inject()
     private val prefs = application.getSharedPreferences("brake_holding_prefs", Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(
         BrakeHoldingUiState(
@@ -94,18 +95,45 @@ class BrakeHoldingViewModel(application: Application) : AndroidViewModel(applica
     private var prefilled = false
     private var pendingRoute: com.z_company.domain.entities.route.Route? = null
 
-    /** Подстановка данных поезда (один раз за открытие экрана): вес, оси, локомотив (вес - из справочника серий, если серия есть). */
+    /** Кеш справочника серий: вес локомотива пользователя приоритетнее каталога; грузится вне главного потока. */
+    @Volatile
+    private var seriesCache: List<com.z_company.domain.entities.norma_time.LocomotiveSeries> = emptyList()
+    private var seriesLoadJob: kotlinx.coroutines.Job? = null
+
+    /** Вес локомотива серии, т: запись справочника пользователя, иначе каталог (как в справке ВУ-45). */
+    private fun locoWeightText(series: String?): String? {
+        val name = series?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val user = seriesCache.firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
+        val weight = LocoSeriesDefaults.passportFor(name, user).weightT ?: return null
+        return fmt(weight)
+    }
+
+    /** Грузит справочник серий один раз; после загрузки дозаполняет вес локомотива, если поле ещё пустое. */
+    private fun startSeriesLoad(): kotlinx.coroutines.Job {
+        seriesLoadJob?.let { return it }
+        val job = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            seriesCache = runCatching { locoSeriesRepository.getAll() }.getOrDefault(emptyList())
+            _state.update { st ->
+                if (st.locoWeightText.isNotBlank()) st
+                else st.copy(locoWeightText = locoWeightText(st.locoSeries) ?: st.locoWeightText)
+            }
+        }
+        seriesLoadJob = job
+        return job
+    }
+
+    /** Подстановка данных поезда (один раз за открытие экрана): вес, оси, локомотив (вес - справочник пользователя, иначе каталог). */
     fun prefill(p: BrakePrefill?) {
         if (prefilled) return
         prefilled = true
         val s = p?.sanitized() ?: return
-        val loco = BrakeLocoCatalog.find(s.locoSeries)
+        startSeriesLoad()
         _state.update {
             it.copy(
                 weightText = s.weight ?: it.weightText,
                 axlesText = s.axles ?: it.axlesText,
                 locoSeries = s.locoSeries.orEmpty(),
-                locoWeightText = loco?.weight?.let(::fmt) ?: it.locoWeightText,
+                locoWeightText = locoWeightText(s.locoSeries) ?: it.locoWeightText,
                 fromTrain = s.weight != null || s.axles != null,
                 routeId = s.routeId,
                 trainId = s.trainId,
@@ -162,11 +190,14 @@ class BrakeHoldingViewModel(application: Application) : AndroidViewModel(applica
     fun dismissFillDialog() = _state.update { it.copy(fillDialog = null) }
 
     private fun fillFrom(route: com.z_company.domain.entities.route.Route, train: com.z_company.domain.entities.route.Train) {
-        viewModelScope.launch {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
             val loco = route.locomotives.lastOrNull()
             val cert = certificateUseCase.loadForTrain(train.trainId)
             val slope = cert?.slope?.let { it.slopeText.filter { c -> c.isDigit() }.toIntOrNull()?.toString() }
-            val locoWeight = BrakeLocoCatalog.find(loco?.series)?.weight?.let(::fmt)
+            // Вес локомотива: справочник пользователя, иначе каталог; ждём загрузку справочника -
+            // иначе подставится каталоговое значение и справочное не заменит его.
+            startSeriesLoad().join()
+            val locoWeight = locoWeightText(loco?.series)
             _state.update {
                 it.copy(
                     weightText = train.weight?.takeIf { v -> v.toDoubleOrNull()?.let { n -> n > 0 } == true } ?: it.weightText,

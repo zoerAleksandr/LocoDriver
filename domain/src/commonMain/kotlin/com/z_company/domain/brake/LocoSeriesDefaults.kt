@@ -3,13 +3,15 @@ package com.z_company.domain.brake
 import com.z_company.domain.entities.norma_time.LocomotiveSeries
 import com.z_company.domain.entities.route.LocoType
 
-/** Предзаполнение полей серии справочника: объём ГР, оси, нажатие, вес, число секций. */
+/** Предзаполнение полей серии справочника: объём ГР, оси, нажатие, вес, число секций, длина. */
 data class SeriesBrakeDefaults(
     val sectionCount: Int,
     val brakeVolumeL: Int? = null,
     val axleCount: Int? = null,
     val axleLoadTf: Double? = null,
     val weightT: Double? = null,
+    /** Длина локомотива целиком (все секции, по осям автосцепок), м. */
+    val lengthM: Int? = null,
 )
 
 /** Поля данных локомотива серии (редактор справочника и справка ВУ-45). */
@@ -50,6 +52,9 @@ object LocoSeriesDefaults {
             axleCount = loco?.axles, // оси ЭС-серий (8 у двухсекционных, 12 у трёхсекционных) - открытая информация, подтверждены владельцем
             axleLoadTf = loco?.pressurePerAxle,
             weightT = loco?.takeIf { it.weightAxlesConfirmed }?.weight,
+            // Длина - заводская спецификация (по осям автосцепок): открытые данные, предзаполняются
+            // если найдены в каталоге; null - достоверного значения нет, вводится вручную.
+            lengthM = loco?.lengthM,
         )
     }
 
@@ -65,11 +70,15 @@ object LocoSeriesDefaults {
             axleLoadTf = axleLoadTf ?: d.axleLoadTf,
             weightT = weightT ?: d.weightT,
             sectionCount = sectionCount ?: d.sectionCount,
+            lengthM = lengthM ?: d.lengthM,
         )
     }
 
     /** Нужна ли серии разовая запись значений по умолчанию (число секций не задано - ещё не заполнялась). */
     fun needsDefaults(series: LocomotiveSeries): Boolean = series.sectionCount == null
+
+    /** Длина серии ещё не задана, а в каталоге она есть - предзаполняется отдельным проходом. */
+    fun needsLength(series: LocomotiveSeries): Boolean = series.lengthM == null && forSeries(series.name).lengthM != null
 
     /**
      * Данные локомотива для справки ВУ-45. Приоритет по каждому полю: запись справочника пользователя ->

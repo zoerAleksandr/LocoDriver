@@ -41,6 +41,8 @@ data class SeriesEditorState(
     val axleCount: Int? = null,
     val axleLoadTf: Double? = null,
     val brakeVolumeL: Int? = null,
+    /** Длина локомотива целиком (все секции, по осям автосцепок), м - для длины поезда на профиле. */
+    val lengthM: Int? = null,
     /** Пользователь менял данные локомотива сам: пока false, при смене названия подставляются значения по умолчанию. */
     val brakeEdited: Boolean = false,
     /** Серия ещё не сохранена в справочнике (новая или «старая» — только имя в locomotiveSeriesList). */
@@ -76,7 +78,9 @@ class SeriesEditorViewModel(
     init {
         if (seriesId != null) {
             viewModelScope.launch {
-                val found = repository.getAll().find { it.seriesId == seriesId }
+                val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { repository.getAll() }.getOrDefault(emptyList())
+                }.find { it.seriesId == seriesId }
                 found?.let { s0 ->
                     // Запись без секций (пришла от старого клиента, ещё не дополнена) показываем со значениями по умолчанию.
                     val s = if (LocoSeriesDefaults.needsDefaults(s0)) with(LocoSeriesDefaults) { s0.withDefaults() } else s0
@@ -87,6 +91,7 @@ class SeriesEditorViewModel(
                             axleCount = s.axleCount,
                             axleLoadTf = s.axleLoadTf,
                             brakeVolumeL = s.brakeVolumeL,
+                            lengthM = s.lengthM,
                             brakeEdited = !LocoSeriesDefaults.needsDefaults(s0),
                             isNewRecord = false,
                             seriesId = s.seriesId,
@@ -119,6 +124,7 @@ class SeriesEditorViewModel(
             axleCount = d.axleCount,
             axleLoadTf = d.axleLoadTf,
             brakeVolumeL = d.brakeVolumeL,
+            lengthM = d.lengthM,
         )
     }
 
@@ -136,6 +142,13 @@ class SeriesEditorViewModel(
                 SeriesPassportField.VOLUME -> edited.copy(brakeVolumeL = number?.toInt()?.coerceAtMost(9999))
             }
         }
+        save()
+    }
+
+    /** Длина локомотива, м: пустая строка - очистка (сохраняется как «не задано», каталог не подставляется). */
+    fun setLengthM(text: String) {
+        val meters = text.trim().toIntOrNull()?.takeIf { it in 1..1000 }
+        _state.update { it.copy(brakeEdited = true, lengthM = meters) }
         save()
     }
     fun setType(value: LocoType) = _state.update { it.copy(type = value) }
@@ -203,37 +216,43 @@ class SeriesEditorViewModel(
         val hasNorm = s.acceptanceDurationMin != null || s.deliveryDurationMin != null ||
             s.acceptanceHandToHandMin != null || s.deliveryHandToHandMin != null ||
             s.sectionNumberingType != SectionNumberingType.NUMERIC || s.brakeEdited
-        val all = repository.getAll().toMutableList()
-        val idx = all.indexOfFirst { it.seriesId == persistentId }
-        // Не создаём новую запись без норм: иначе «старая» серия (только имя в
-        // locomotiveSeriesList), открытая и закрытая без ввода, сохранилась бы
-        // как серия и «переехала» бы из раздела «без норм» наверх.
-        if (idx < 0 && !hasNorm) return
-        val updated = LocomotiveSeries(
-            seriesId = persistentId,
-            name = s.name.trim(),
-            type = s.type,
-            acceptanceDurationMin = s.acceptanceDurationMin,
-            deliveryDurationMin = s.deliveryDurationMin,
-            acceptanceHandToHandMin = s.acceptanceHandToHandMin,
-            deliveryHandToHandMin = s.deliveryHandToHandMin,
-            sectionNumberingType = s.sectionNumberingType,
-            brakeVolumeL = s.brakeVolumeL,
-            axleCount = s.axleCount,
-            axleLoadTf = s.axleLoadTf,
-            weightT = s.weightT,
-            sectionCount = s.sectionCount,
-        )
-        if (idx >= 0) all[idx] = updated else all.add(updated)
-        repository.replaceAll(all).collect {}
+        // Чтение и запись справочника - вне главного потока.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val all = repository.getAll().toMutableList()
+            val idx = all.indexOfFirst { it.seriesId == persistentId }
+            // Не создаём новую запись без норм: иначе «старая» серия (только имя в
+            // locomotiveSeriesList), открытая и закрытая без ввода, сохранилась бы
+            // как серия и «переехала» бы из раздела «без норм» наверх.
+            if (idx < 0 && !hasNorm) return@withContext
+            val updated = LocomotiveSeries(
+                seriesId = persistentId,
+                name = s.name.trim(),
+                type = s.type,
+                acceptanceDurationMin = s.acceptanceDurationMin,
+                deliveryDurationMin = s.deliveryDurationMin,
+                acceptanceHandToHandMin = s.acceptanceHandToHandMin,
+                deliveryHandToHandMin = s.deliveryHandToHandMin,
+                sectionNumberingType = s.sectionNumberingType,
+                brakeVolumeL = s.brakeVolumeL,
+                axleCount = s.axleCount,
+                axleLoadTf = s.axleLoadTf,
+                weightT = s.weightT,
+                sectionCount = s.sectionCount,
+                lengthM = s.lengthM,
+            )
+            if (idx >= 0) all[idx] = updated else all.add(updated)
+            repository.replaceAll(all).collect {}
+        }
     }
 
     fun delete() {
         val sid = _state.value.seriesId ?: return
         val name = _state.value.name.trim()
         viewModelScope.launch {
-            val updated = repository.getAll().filter { it.seriesId != sid }
-            repository.replaceAll(updated).collect {}
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val updated = repository.getAll().filter { it.seriesId != sid }
+                repository.replaceAll(updated).collect {}
+            }
             // Ставим deleted ДО removeLocomotiveSeries: тот в конце вызывает
             // this.cancel(), и отмена прервала бы корутину раньше, чем выставится
             // флаг (из-за чего экран не перенаправлялся к списку).
