@@ -245,18 +245,21 @@ internal class ProfileModel(
         scope.launch {
             runCatching {
                 val now = nowMs()
-                val all = repo.getAll()
-                val existing = all.firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
-                val base = existing ?: with(com.z_company.domain.brake.LocoSeriesDefaults) {
-                    com.z_company.domain.entities.norma_time.LocomotiveSeries(
-                        name = name,
-                        type = com.z_company.domain.brake.LocoSeriesDefaults.guessType(name),
-                        updatedAt = now,
-                    ).withDefaults()
+                // Чтение и запись справочника - вне главного потока.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    val all = repo.getAll()
+                    val existing = all.firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
+                    val base = existing ?: with(com.z_company.domain.brake.LocoSeriesDefaults) {
+                        com.z_company.domain.entities.norma_time.LocomotiveSeries(
+                            name = name,
+                            type = com.z_company.domain.brake.LocoSeriesDefaults.guessType(name),
+                            updatedAt = now,
+                        ).withDefaults()
+                    }
+                    val updated = base.copy(lengthM = meters, updatedAt = now)
+                    val next = if (existing == null) all + updated else all.map { if (it.seriesId == existing.seriesId) updated else it }
+                    repo.replaceAll(next).collect { }
                 }
-                val updated = base.copy(lengthM = meters, updatedAt = now)
-                val next = if (existing == null) all + updated else all.map { if (it.seriesId == existing.seriesId) updated else it }
-                repo.replaceAll(next).collect { }
             }
         }
     }

@@ -1461,11 +1461,16 @@ class SyncManager(
             server.series,
             server.tombstones,
         )
-        // Серии от старых клиентов, которых у нас ещё не было, тоже получают значения по умолчанию.
+        // Серии от старых клиентов, которых у нас ещё не было, тоже получают значения по умолчанию;
+        // у заполненных (миграция локальная 28) досыпается длина серии, если её нет.
         val nowMs = Clock.System.now().toEpochMilliseconds()
         val merged = mergedRaw.copy(
             series = mergedRaw.series.map {
-                if (LocoSeriesDefaults.needsDefaults(it)) with(LocoSeriesDefaults) { it.withDefaults() }.copy(updatedAt = nowMs) else it
+                when {
+                    LocoSeriesDefaults.needsDefaults(it) -> with(LocoSeriesDefaults) { it.withDefaults() }.copy(updatedAt = nowMs)
+                    LocoSeriesDefaults.needsLength(it) -> it.copy(lengthM = LocoSeriesDefaults.forSeries(it.name).lengthM, updatedAt = nowMs)
+                    else -> it
+                }
             }
         )
 

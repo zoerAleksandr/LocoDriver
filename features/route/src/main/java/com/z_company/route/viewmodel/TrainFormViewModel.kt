@@ -69,9 +69,9 @@ class TrainFormViewModel(
     private val autoRecord: com.z_company.route.autorecord.AutoRecordManager by inject()
     private val trackRepository: com.z_company.domain.track.TrackRepository by inject()
     private val locoSeriesRepository: com.z_company.domain.repositories.LocomotiveSeriesRepository by inject()
-    /** Кеш справочника серий для длины локомотива на профиле; перечитывается при входе на карту. */
-    @Volatile
-    private var locoSeriesCache: List<com.z_company.domain.entities.norma_time.LocomotiveSeries> = emptyList()
+    /** Кеш справочника серий для длины локомотива на профиле; snapshot-состояние: карта пересчитает
+     *  длину, когда догрузит его из БД (trainMapTrains вызывается в композиции). */
+    private var locoSeriesCache by mutableStateOf(emptyList<com.z_company.domain.entities.norma_time.LocomotiveSeries>())
     private var autoEditorTrainId: String? = null
     private var route: Route = Route()
     private val _uiState = MutableStateFlow(TrainFormUiState())
