@@ -41,6 +41,8 @@ data class SeriesEditorState(
     val axleCount: Int? = null,
     val axleLoadTf: Double? = null,
     val brakeVolumeL: Int? = null,
+    /** Длина локомотива целиком (все секции, по осям автосцепок), м - для длины поезда на профиле. */
+    val lengthM: Int? = null,
     /** Пользователь менял данные локомотива сам: пока false, при смене названия подставляются значения по умолчанию. */
     val brakeEdited: Boolean = false,
     /** Серия ещё не сохранена в справочнике (новая или «старая» — только имя в locomotiveSeriesList). */
@@ -87,6 +89,7 @@ class SeriesEditorViewModel(
                             axleCount = s.axleCount,
                             axleLoadTf = s.axleLoadTf,
                             brakeVolumeL = s.brakeVolumeL,
+                            lengthM = s.lengthM,
                             brakeEdited = !LocoSeriesDefaults.needsDefaults(s0),
                             isNewRecord = false,
                             seriesId = s.seriesId,
@@ -119,6 +122,7 @@ class SeriesEditorViewModel(
             axleCount = d.axleCount,
             axleLoadTf = d.axleLoadTf,
             brakeVolumeL = d.brakeVolumeL,
+            lengthM = d.lengthM,
         )
     }
 
@@ -135,6 +139,15 @@ class SeriesEditorViewModel(
                 SeriesPassportField.AXLE_LOAD -> edited.copy(axleLoadTf = number)
                 SeriesPassportField.VOLUME -> edited.copy(brakeVolumeL = number?.toInt()?.coerceAtMost(9999))
             }
+        }
+        save()
+    }
+
+    /** Длина локомотива, м: пустая строка - «не задано» (каталог при смене названия снова подставит своё, пока данные не менялись). */
+    fun setLengthM(text: String) {
+        val meters = text.trim().toIntOrNull()?.takeIf { it in 1..1000 }
+        _state.update {
+            it.copy(brakeEdited = true, lengthM = meters ?: LocoSeriesDefaults.forSeries(it.name).lengthM)
         }
         save()
     }
@@ -223,6 +236,7 @@ class SeriesEditorViewModel(
             axleLoadTf = s.axleLoadTf,
             weightT = s.weightT,
             sectionCount = s.sectionCount,
+            lengthM = s.lengthM,
         )
         if (idx >= 0) all[idx] = updated else all.add(updated)
         repository.replaceAll(all).collect {}

@@ -68,6 +68,10 @@ class TrainFormViewModel(
     private val routeUseCase: RouteUseCase by inject()
     private val autoRecord: com.z_company.route.autorecord.AutoRecordManager by inject()
     private val trackRepository: com.z_company.domain.track.TrackRepository by inject()
+    private val locoSeriesRepository: com.z_company.domain.repositories.LocomotiveSeriesRepository by inject()
+    /** Кеш справочника серий для длины локомотива на профиле; перечитывается при входе на карту. */
+    @Volatile
+    private var locoSeriesCache: List<com.z_company.domain.entities.norma_time.LocomotiveSeries> = emptyList()
     private var autoEditorTrainId: String? = null
     private var route: Route = Route()
     private val _uiState = MutableStateFlow(TrainFormUiState())
@@ -216,6 +220,9 @@ class TrainFormViewModel(
     init {
         loadUsageStats()
         refreshFix()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            locoSeriesCache = runCatching { locoSeriesRepository.getAll() }.getOrDefault(emptyList())
+        }
         viewModelScope.launch {
             var initStage = "load_stations_sort_order"
             try {
@@ -615,21 +622,38 @@ class TrainFormViewModel(
 
     /** Станции выбранного плеча с координатами по порядку для будущего маршрута на карте поезда (§6.9, состояние 2). */
     /**
+     * Локомотив маршрута для длины поезда на профиле: учтённая длина всех локомотивов (по справочнику
+     * серий, иначе каталогу), серия основного локомотива и признак «локомотив в маршруте есть».
+     */
+    private fun trainMapLoco(): com.z_company.route.component.servicephase.ProfileTrainLoco {
+        val locos = route.locomotives
+        val total = com.z_company.domain.loco.LocoSeriesLength.totalLengthM(locos, locoSeriesCache)
+        val series = locos.firstOrNull()?.series?.trim()?.takeIf { it.isNotEmpty() }
+        return com.z_company.route.component.servicephase.ProfileTrainLoco(
+            seriesName = series,
+            lengthM = total,
+            inRoute = locos.isNotEmpty(),
+        )
+    }
+
+    /**
      * Поезда маршрута для линии поезда на профиле карты: id, номер и длина в метрах по условной длине (у пассажирского номера -
-     * число вагонов × длина вагона из настроек, у остальных × 14 м). Редактируемый сейчас поезд берётся со своими несохранёнными
-     * значениями; поездов в маршруте нет - только он.
+     * число вагонов × длина вагона из настроек, у остальных × 14 м) плюс длина локомотива маршрута. Редактируемый сейчас
+     * поезд берётся со своими несохранёнными значениями; поездов в маршруте нет - только он.
      */
     internal fun trainMapTrains(): List<com.z_company.route.component.servicephase.ProfileTrain> {
         val wagon = uiState.value.passengerWagonLengthMeters
         val current = currentTrain
         val all = route.trains.map { if (current != null && it.trainId == current.trainId) current else it }
             .let { list -> if (current != null && list.none { it.trainId == current.trainId }) list + current else list }
+        val loco = trainMapLoco()
         return all.map { t ->
             com.z_company.route.component.servicephase.ProfileTrain(
                 id = t.trainId,
                 number = t.number,
                 lengthM = com.z_company.route.ui.conditionalLengthToMeters(t.conditionalLength, t.number, wagon),
                 routeId = t.basicId,
+                loco = loco,
             )
         }
     }

@@ -25,24 +25,28 @@ class NormaTimeLocomotiveResponseTest {
     @Test
     fun `new server response carries passport fields`() {
         val r = json.decodeFromString<NormaTimeLocomotiveResponse>(
-            """{"seriesId":"a","name":"2ЭС6","type":"ELECTRIC","brakeVolumeL":2000,"axleCount":8,"axleLoadTf":14.0,"weightT":192.5,"sectionCount":2,"updatedAt":1.0}""",
+            """{"seriesId":"a","name":"2ЭС6","type":"ELECTRIC","brakeVolumeL":2000,"axleCount":8,"axleLoadTf":14.0,"weightT":192.5,"sectionCount":2,"lengthM":34,"updatedAt":1.0}""",
         ).toDomain()
         assertEquals(2000, r.brakeVolumeL)
         assertEquals(8, r.axleCount)
         assertEquals(14.0, r.axleLoadTf)
         assertEquals(192.5, r.weightT)
         assertEquals(2, r.sectionCount)
+        assertEquals(34, r.lengthM)
     }
 
     @Test
     fun `client always marks passport fields so the server can clear nulls`() {
         val body = json.encodeToString(
             NormaTimeLocomotiveResponse.fromDomain(
-                LocomotiveSeries(seriesId = "a", name = "ВЛ80С", type = LocoType.ELECTRIC, weightT = 192.0, sectionCount = 1, updatedAt = 5),
+                LocomotiveSeries(seriesId = "a", name = "ВЛ80С", type = LocoType.ELECTRIC, weightT = 192.0, sectionCount = 1, lengthM = 33, updatedAt = 5),
             ),
         )
         assertTrue("\"hasBrakeFields\":true" in body, body)
         assertTrue("\"weightT\":192.0" in body, body)
+        // у длины свой маркер: старые клиенты hasBrakeFields шлют, длину не знают - по нему её стирать нельзя
+        assertTrue("\"hasLengthField\":true" in body, body)
+        assertTrue("\"lengthM\":33" in body, body)
         // null не отправляется (explicitNulls = false) - поэтому и нужен маркер
         assertTrue("brakeVolumeL" !in body, body)
         // надгробие маркера не шлёт
@@ -52,5 +56,6 @@ class NormaTimeLocomotiveResponseTest {
             ),
         )
         assertTrue("hasBrakeFields" !in tomb, tomb)
+        assertTrue("hasLengthField" !in tomb, tomb)
     }
 }

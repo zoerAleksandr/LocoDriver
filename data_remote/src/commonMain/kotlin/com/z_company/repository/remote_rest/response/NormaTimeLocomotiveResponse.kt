@@ -28,6 +28,10 @@ data class NormaTimeLocomotiveResponse(
     val axleLoadTf: Double? = null,
     val weightT: Double? = null,
     val sectionCount: Int? = null,
+    /** Длина локомотива серии (все секции), м. Свой маркер [hasLengthField]: старые Android-клиенты
+     * шлют hasBrakeFields, но длину не знают - по нему длину стирать нельзя. */
+    val hasLengthField: Boolean? = null,
+    val lengthM: Int? = null,
     val updatedAt: Double,
     /** Надгробие; новый клиент шлёт поле всегда (true/false) — см. [NormaTimeStationResponse]. */
     val isDeleted: Boolean? = null,
@@ -46,6 +50,7 @@ data class NormaTimeLocomotiveResponse(
         axleLoadTf = axleLoadTf,
         weightT = weightT,
         sectionCount = sectionCount,
+        lengthM = lengthM,
         updatedAt = updatedAt.toLong()
     )
 
@@ -82,6 +87,8 @@ data class NormaTimeLocomotiveResponse(
                 axleLoadTf = series.axleLoadTf,
                 weightT = series.weightT,
                 sectionCount = series.sectionCount,
+                hasLengthField = true,
+                lengthM = series.lengthM,
                 updatedAt = series.updatedAt.toDouble(),
                 isDeleted = false,
             )

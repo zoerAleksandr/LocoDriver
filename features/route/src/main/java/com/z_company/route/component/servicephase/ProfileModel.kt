@@ -70,8 +70,18 @@ internal class OfferDeclineStore(context: android.content.Context) {
 /** Строка списка выбора участка. */
 internal class SectionRow(val summary: SectionSummary, val distanceM: Double?, val fitsLeg: Boolean?)
 
+/** Локомотив маршрута для длины поезда: [seriesName] - серия основного локомотива (для правки длины в диалоге),
+ *  [lengthM] - учтённая длина всех локомотивов маршрута, м (null - данных о длине нет), [inRoute] - локомотив в маршруте есть. */
+internal data class ProfileTrainLoco(val seriesName: String?, val lengthM: Int?, val inRoute: Boolean)
+
 /** Поезд маршрута для линии на профиле; [lengthM] null - длина не указана (линия не рисуется, остаётся точка). */
-internal data class ProfileTrain(val id: String, val number: String?, val lengthM: Int?, val routeId: String = "")
+internal data class ProfileTrain(
+    val id: String,
+    val number: String?,
+    val lengthM: Int?,
+    val routeId: String = "",
+    val loco: ProfileTrainLoco? = null,
+)
 
 /** Что показывать вместо графика, когда рисовать нечего. */
 internal enum class ProfileEmpty { LOADING, NO_LOCATION, NO_SECTIONS, OFF_RAILS, NO_NEARBY, NO_DATA, NEED_LOGIN, TRACK_CHOICE, TRACK_UNAVAILABLE }
@@ -94,6 +104,8 @@ internal class ProfileModel(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val lengthStore: TrainLengthStore? = null,
     private val declineStore: OfferDeclineStore? = null,
+    /** Справочник серий: для сохранения длины локомотива из диалога профиля; null - сохранение недоступно. */
+    private val locoSeries: com.z_company.domain.repositories.LocomotiveSeriesRepository? = null,
 ) {
     /** Не вошёл в аккаунт: участки отдаются только вошедшему (25.10.2026), кэш прежнего аккаунта не показываем. */
     var needLogin by mutableStateOf(false)
@@ -186,17 +198,67 @@ internal class ProfileModel(
 
     private var lengthTick by mutableStateOf(0)
 
-    /** Длина поезда, м: из данных поезда (приоритетна), иначе введённая вручную на профиле; null - не указана. */
+    /** Правки длины серии из диалога профиля (серия -> метры): перекрывают данные поезда до пересборки списка. */
+    private val savedLocoLengths = mutableMapOf<String, Int>()
+    private var locoTick by mutableStateOf(0)
+
+    /** Длина локомотива маршрута, учтённая сейчас, м; null - локомотива нет или длины нет. */
+    fun locoLengthM(t: ProfileTrain): Int? {
+        locoTick
+        val loco = t.loco ?: return null
+        val saved = loco.seriesName?.trim()?.let { savedLocoLengths[it] }
+        return saved ?: loco.lengthM
+    }
+
+    /** Серия основного локомотива маршрута (для правки длины в диалоге); null - серии нет. */
+    fun locoSeriesName(t: ProfileTrain): String? =
+        t.loco?.seriesName?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** Локомотив в маршруте есть (даже если длина его серии неизвестна). */
+    fun locoInRoute(t: ProfileTrain): Boolean = t.loco?.inRoute == true
+
+    /** Длина поезда, м: из данных поезда (приоритетна; с локомотивом - состав плюс длина локомотива маршрута), иначе введённая вручную на профиле; null - не указана. */
     fun trainLengthM(t: ProfileTrain): Int? {
-        t.lengthM?.takeIf { it > 0 }?.let { return it }
-        lengthTick
-        return lengthStore?.get(t.id)
+        val data = t.lengthM?.takeIf { it > 0 } ?: run {
+            lengthTick
+            return lengthStore?.get(t.id)
+        }
+        return data + (locoLengthM(t) ?: 0)
     }
 
     /** Ввести длину поезда вручную (null - сбросить). Действует, пока длины нет в данных поезда. */
     fun setManualLength(trainId: String, meters: Int?) {
         lengthStore?.set(trainId, meters)
         lengthTick++
+    }
+
+    /**
+     * Сохранить длину локомотива серии в справочник (в фоне, с слиянием как при правке справочника);
+     * локально длина применяется сразу ([savedLocoLengths]), до пересборки списка поездов.
+     */
+    fun saveLocoSeriesLength(seriesName: String, meters: Int) {
+        val name = seriesName.trim()
+        if (name.isEmpty()) return
+        savedLocoLengths[name] = meters
+        locoTick++
+        val repo = locoSeries ?: return
+        scope.launch {
+            runCatching {
+                val now = nowMs()
+                val all = repo.getAll()
+                val existing = all.firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
+                val base = existing ?: with(com.z_company.domain.brake.LocoSeriesDefaults) {
+                    com.z_company.domain.entities.norma_time.LocomotiveSeries(
+                        name = name,
+                        type = com.z_company.domain.brake.LocoSeriesDefaults.guessType(name),
+                        updatedAt = now,
+                    ).withDefaults()
+                }
+                val updated = base.copy(lengthM = meters, updatedAt = now)
+                val next = if (existing == null) all + updated else all.map { if (it.seriesId == existing.seriesId) updated else it }
+                repo.replaceAll(next).collect { }
+            }
+        }
     }
     fun chooseTrain(id: String) {
         val before = train?.let { it.id to it.number }
@@ -1835,8 +1897,9 @@ internal fun rememberProfileModel(
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { voice.shutdown() } }
     val journal: com.z_company.domain.track.RestrictionJournalStore = koinInject()
     val certificates: com.z_company.domain.brake.storage.BrakeCertificateUseCase = koinInject()
+    val locoSeries: com.z_company.domain.repositories.LocomotiveSeriesRepository = koinInject()
     val model = remember {
-        ProfileModel(repo, ProfileCalibrationStore(context), scope, railLookup, TrackWarningStore(context), voice, voiceSettings, journal, lengthStore = TrainLengthStore(context), declineStore = OfferDeclineStore(context))
+        ProfileModel(repo, ProfileCalibrationStore(context), scope, railLookup, TrackWarningStore(context), voice, voiceSettings, journal, lengthStore = TrainLengthStore(context), declineStore = OfferDeclineStore(context), locoSeries = locoSeries)
     }
     model.stopNames = remember(stops) { stops.map { it.name }.filter { it.isNotBlank() } }
     model.stopPoints = stops

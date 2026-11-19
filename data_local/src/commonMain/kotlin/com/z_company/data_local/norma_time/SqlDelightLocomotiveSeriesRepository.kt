@@ -78,10 +78,19 @@ class SqlDelightLocomotiveSeriesRepository : LocomotiveSeriesRepository, KoinCom
         var changed = false
         db.locomotiveSeriesQueries.transaction {
             val all = getAll()
-            if (all.none { LocoSeriesDefaults.needsDefaults(it) }) return@transaction
+            val needsPassport = all.any { LocoSeriesDefaults.needsDefaults(it) }
+            // Длина (миграция локальная 28) добавлена позже паспортных полей: у серий, уже заполненных
+            // по паспорту, длину всё равно предзаполняем, пока она не задана.
+            val needsLength = all.any { LocoSeriesDefaults.needsLength(it) }
+            if (!needsPassport && !needsLength) return@transaction
             val filled = all.map { s ->
-                if (!LocoSeriesDefaults.needsDefaults(s)) s
-                else with(LocoSeriesDefaults) { s.withDefaults() }.copy(updatedAt = now)
+                var next = if (LocoSeriesDefaults.needsDefaults(s)) {
+                    with(LocoSeriesDefaults) { s.withDefaults() }.copy(updatedAt = now)
+                } else s
+                if (LocoSeriesDefaults.needsLength(next)) {
+                    next = next.copy(lengthM = LocoSeriesDefaults.forSeries(next.name).lengthM, updatedAt = now)
+                }
+                next
             }
             // Только запись, без надгробий: набор серий не меняется. updatedAt вырос - значения уйдут на сервер.
             writeSeries(filled)
@@ -108,6 +117,7 @@ class SqlDelightLocomotiveSeriesRepository : LocomotiveSeriesRepository, KoinCom
                 axleLoadTf = s.axleLoadTf,
                 weightT = s.weightT,
                 sectionCount = s.sectionCount?.toLong(),
+                lengthM = s.lengthM?.toLong(),
             )
         }
     }
@@ -129,6 +139,7 @@ class SqlDelightLocomotiveSeriesRepository : LocomotiveSeriesRepository, KoinCom
             axleLoadTf = axleLoadTf,
             weightT = weightT,
             sectionCount = sectionCount?.toInt(),
+            lengthM = lengthM?.toInt(),
             updatedAt = updatedAt
         )
 }

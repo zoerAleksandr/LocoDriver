@@ -36,5 +36,7 @@ data class LocomotiveSeries(
     val weightT: Double? = null,
     /** Количество секций: при выборе серии в форме локомотива столько секций создаётся сразу. */
     val sectionCount: Int? = null,
+    /** Длина локомотива целиком (все секции, по осям автосцепок), м; null - не задано. */
+    val lengthM: Int? = null,
     val updatedAt: Long = Clock.System.now().toEpochMilliseconds()
 )

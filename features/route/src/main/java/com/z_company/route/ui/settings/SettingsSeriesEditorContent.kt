@@ -115,6 +115,7 @@ fun SettingsSeriesEditorContent(
         state.axleCount,
         state.axleLoadTf,
         state.brakeVolumeL,
+        state.lengthM,
     ) {
         if (state.name.isNotBlank()) {
             delay(500)
@@ -182,6 +183,27 @@ fun SettingsSeriesEditorContent(
             },
             // Пусто — «не задано».
             isValid = { it.isEmpty() || (it.toDoubleOrNull() != null) },
+            cursorAtEnd = true,
+        )
+    }
+
+    // Ввод длины локомотива (м): отдельно от паспортных полей SeriesPassportField - она не для ВУ-45.
+    var showLengthDialog by remember { mutableStateOf(false) }
+    if (showLengthDialog) {
+        AppInputBottomSheet(
+            onDismissRequest = { showLengthDialog = false },
+            title = "Длина локомотива",
+            initialValue = state.lengthM?.toString().orEmpty(),
+            onConfirm = { v ->
+                viewModel.setLengthM(v)
+                showLengthDialog = false
+            },
+            label = "Длина",
+            suffix = "м",
+            keyboardType = KeyboardType.Number,
+            transform = { it.filter { c -> c.isDigit() }.take(4) },
+            // Пусто — «не задано» (вернётся значение каталога, если оно есть).
+            isValid = { it.isEmpty() || it.toIntOrNull() != null },
             cursorAtEnd = true,
         )
     }
@@ -414,10 +436,17 @@ fun SettingsSeriesEditorContent(
                     onClick = { brakeDialog = field },
                 )
             }
+            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+            BrakeValueRow(
+                label = "Длина локомотива",
+                value = state.lengthM?.toString(),
+                unit = "м",
+                onClick = { showLengthDialog = true },
+            )
         }
         Text(
-            text = "Подставляются в форму локомотива (число секций) и в справку ВУ-45. " +
-                "Подсказки заполнены по документам; пусто — данных нет, введите свои.",
+            text = "Подставляются в форму локомотива (число секций) и в справку ВУ-45; длина — в длину " +
+                "поезда на профиле пути. Подсказки заполнены по документам; пусто — данных нет, введите свои.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
             modifier = Modifier.padding(start = 4.dp, top = 6.dp)
