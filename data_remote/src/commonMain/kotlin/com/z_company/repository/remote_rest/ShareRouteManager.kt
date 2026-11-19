@@ -28,6 +28,10 @@ class ShareRouteManager(
 
     /**
      * Создаёт публичную ссылку на [route]. Требует авторизации.
+     *
+     * Напарники ([Route.partners]) в публичную запись не попадают: они личные
+     * данные отправителя, а получателю они не нужны — у него свои напарники
+     * (постоянный напарник проставляется при создании нового маршрута).
      */
     fun createShareLink(
         route: Route,
@@ -35,7 +39,10 @@ class ShareRouteManager(
     ): Flow<ResultState<String>> = flow {
         emit(ResultState.Loading())
         try {
-            val response = remoteRestApi.createSharedRoute(token = bearerToken, data = route)
+            val response = remoteRestApi.createSharedRoute(
+                token = bearerToken,
+                data = route.copy(partners = mutableListOf())
+            )
             emit(ResultState.Success(buildShareUrl(response.id)))
         } catch (e: ClientRequestException) {
             val errorBody = try {
