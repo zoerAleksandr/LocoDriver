@@ -29,8 +29,30 @@ data class KmMark(val km: Double, val kmAbs: Double, val dir: Int = 1, val note:
 /** Станция на оси участка. */
 data class SectionStation(val km: Double, val name: String, val lat: Double? = null, val lon: Double? = null)
 
+/** Путь, к которому привязан переезд: по умолчанию все; Ч/Н - исключение, когда пути разнесены и знак стоит у одного. */
+enum class CrossingTrack(val letter: String) {
+    ALL("все"), EVEN("Ч"), ODD("Н");
+
+    /** Литер светофоров этого пути; null - переезд показывается на любом выбранном пути. */
+    val signalTrack: SignalTrack? get() = when (this) {
+        EVEN -> SignalTrack.EVEN
+        ODD -> SignalTrack.ODD
+        ALL -> null
+    }
+}
+
 /** Железнодорожный переезд на оси участка: [label] - подпись («134 км 2 пк»), [kind] - вид (пока crossing). */
-data class SectionCrossing(val km: Double, val label: String = "", val kind: String = "crossing")
+data class SectionCrossing(
+    val km: Double,
+    val label: String = "",
+    val kind: String = "crossing",
+    /** Привязка к пути: ALL (по умолчанию) - знак общий для всех путей участка. */
+    val track: CrossingTrack = CrossingTrack.ALL,
+) {
+    /** Виден ли переезд при показе светофоров литера [signalTrack]; без светофоров на участке привязка не применяется. */
+    fun visibleFor(signalTrack: SignalTrack?, sectionHasSignals: Boolean): Boolean =
+        !sectionHasSignals || track.signalTrack == null || track.signalTrack == signalTrack
+}
 
 /** Направление, для которого проводится опробование тормозов, относительно оси участка. */
 enum class BrakeTestDirection {

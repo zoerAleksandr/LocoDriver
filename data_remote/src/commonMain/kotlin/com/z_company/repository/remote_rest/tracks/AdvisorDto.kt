@@ -113,11 +113,13 @@ data class AdvisorSignalDto(
     val facing: Int = 0,
 )
 
+/** Переезд на оси участка; `track` - привязка к пути: "all" (по умолчанию, все пути) | "E" (только чётный, Ч) | "O" (нечётный, Н). */
 @Serializable
 data class AdvisorCrossingDto(
     val km: Double,
     val label: String = "",
     val kind: String = "crossing",
+    val track: String = "all",
 )
 
 @Serializable

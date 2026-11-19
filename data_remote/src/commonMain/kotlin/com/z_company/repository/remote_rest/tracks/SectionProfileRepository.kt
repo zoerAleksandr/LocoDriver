@@ -10,6 +10,7 @@ import com.z_company.domain.track.TrackChoiceRules
 import com.z_company.domain.track.TrainParity
 import com.z_company.domain.track.BrakeTestDirection
 import com.z_company.domain.track.BrakeTestStoppingDistance
+import com.z_company.domain.track.CrossingTrack
 import com.z_company.domain.track.EdgeTraversal
 import com.z_company.domain.track.GraphEdge
 import com.z_company.domain.track.GraphNode
@@ -420,7 +421,18 @@ class SectionProfileRepository(
                     facing = it.facing.coerceIn(-1, 1),
                 )
             }.sortedBy { it.km },
-            crossings = d.crossings.map { SectionCrossing(it.km, it.label, it.kind) }.sortedBy { it.km },
+            crossings = d.crossings.map {
+                SectionCrossing(
+                    km = it.km,
+                    label = it.label,
+                    kind = it.kind,
+                    track = when (it.track.uppercase()) {
+                        "E" -> CrossingTrack.EVEN
+                        "O" -> CrossingTrack.ODD
+                        else -> CrossingTrack.ALL
+                    },
+                )
+            }.sortedBy { it.km },
             brakeTests = d.brakeTests.map {
                 SectionBrakeTest(
                     km = it.km,

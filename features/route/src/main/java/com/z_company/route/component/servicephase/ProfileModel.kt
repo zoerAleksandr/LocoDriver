@@ -842,7 +842,9 @@ internal class ProfileModel(
         if (!settings.enabled || p == null || p.offRoute || !p.locked || s.crossings.isEmpty()) return
         val dir = if (reversed) -1 else 1
         val limitM = settings.distanceM.coerceAtMost(1000).toDouble()
-        s.crossings.forEach { c ->
+        val track = signalTrack
+        val hasSignals = s.signals.isNotEmpty()
+        s.crossings.filter { it.visibleFor(track, hasSignals) }.forEach { c ->
             val id = "${s.id}|${c.km}"
             val dM = (c.km - p.kmAxis) * dir * 1000.0
             if (dM < -50.0 || dM > limitM * 1.15) { crossingSpoken.remove(id); return@forEach }

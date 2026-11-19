@@ -417,6 +417,11 @@ internal fun ProfileChart(
     // Светофоры нужного литера (по направлению и пути); сторона оси, в которую идёт поезд, - чтобы отличить «спиной».
     val signals = model.shownSignals
     val travelDir = model.travelAxisDir
+    // Переезды с привязкой к пути показываются на своём литере (как светофоры), «все пути» - всегда;
+    // направление движения не важно. Без светофоров на участке привязка не применяется.
+    val visibleCrossings = remember(section.crossings, section.signals, model.signalTrack) {
+        section.crossings.filter { it.visibleFor(model.signalTrack, section.signals.isNotEmpty()) }
+    }
     val visibleBrakeTests = remember(section.brakeTests, travelDir) {
         section.brakeTests.filter { b ->
             (travelDir > 0 && b.direction == BrakeTestDirection.FORWARD) ||
@@ -755,7 +760,7 @@ internal fun ProfileChart(
                     drawText(tl, topLeft = Offset(xx - cw / 2 + 3f * dp, plateTop + (chipH - tl.size.height) / 2f))
                 })
             }
-        section.crossings.forEach { c ->
+        visibleCrossings.forEach { c ->
             val vx = live.toView(c.km)
             if (vx < window.fromX || vx > window.toX) return@forEach
             val xx = px(vx)
