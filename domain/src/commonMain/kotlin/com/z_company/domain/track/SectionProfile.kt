@@ -124,7 +124,7 @@ object KmMarks {
     /** Небольшая поправка соседней отметки — уточнение шкалы, а не смена нумерации. Как на сервере. */
     private const val REFINE_TOLERANCE_KM = 0.5
 
-    private fun slope(current: KmMark, next: KmMark?): Double {
+    internal fun slope(current: KmMark, next: KmMark?): Double {
         val direction = if (current.dir == 0) 1 else current.dir
         if (current.strict) return direction.toDouble()
         if (next == null || next.km <= current.km || (if (next.dir == 0) 1 else next.dir) != direction) return direction.toDouble()
@@ -389,8 +389,9 @@ object KmGrid {
     private const val EPS = 1e-9
 
     /**
-     * Границы пикетов (каждые 100 м) в окне оси [fromAxis; toAxis] по отметкам километража. Внутри отрезка отметки километр идёт
-     * по пути (1 км оси = 1 км); на смене нумерации ряд начинается заново. Без отметок - пусто.
+     * Границы пикетов (каждые 100 м) в окне оси [fromAxis; toAxis] по отметкам километража. Внутри отрезка отметки
+     * тики идут по той же шкале, что toAbs (интерполяция-уточнение между отметками); на смене нумерации ряд
+     * начинается заново. Без отметок — пусто.
      */
     fun ticks(marks: List<KmMark>, fromAxis: Double, toAxis: Double): List<KmTick> {
         if (marks.isEmpty() || toAxis <= fromAxis) return emptyList()
@@ -402,15 +403,18 @@ object KmGrid {
             val a = maxOf(fromAxis, segFrom)
             val b = minOf(toAxis, segTo)
             if (b < a) continue
-            val dir = if (m.dir == 0) 1 else m.dir
-            val absA = m.kmAbs + dir * (a - m.km)
-            val absB = m.kmAbs + dir * (b - m.km)
+            // Масштаб сегмента — тот же, что в toAbs (slope): на калиброванных отметках (уточнение ±0.5 км)
+            // тики обязаны стоять по интерполированной шкале, иначе линейка расходится с подписями
+            // и на стыках отметок появляются сдвинутые дубли тиков («вставки» между километрами).
+            val rate = KmMarks.slope(m, sorted.getOrNull(i + 1))
+            val absA = m.kmAbs + rate * (a - m.km)
+            val absB = m.kmAbs + rate * (b - m.km)
             val lo = minOf(absA, absB)
             val hi = maxOf(absA, absB)
             var n = floor(lo * 10 - EPS).toLong() + 1
             while (n / 10.0 <= hi + EPS) {
                 val abs = n / 10.0
-                val x = m.km + (abs - m.kmAbs) / dir
+                val x = m.km + (abs - m.kmAbs) / rate
                 val inSeg = x >= a - EPS && x <= b + EPS && (i + 1 >= sorted.size || x < segTo - EPS)
                 if (inSeg && x >= fromAxis - EPS && x <= toAxis + EPS) out += KmTick(x, abs, n % 10 == 0L)
                 n++
