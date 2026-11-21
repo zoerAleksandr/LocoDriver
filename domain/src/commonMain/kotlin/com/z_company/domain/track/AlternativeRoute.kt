@@ -47,20 +47,16 @@ object AlternativeRouteComposer {
                 "${alternative.id}:$suffix:a", "${alternative.id}:$suffix:b", kotlin.math.abs(to - from))
             return EdgeTraversal(edge, from, to, absKmShift)
         }
-        // Стык документного километража на слиянии: док линии пути на выходе из зоны не равен доку
-        // базовой оси в этой точке (своя нумерация пути + калибровка базы). Километраж базы после зоны
-        // сдвигается на эту разницу — номера продолжаются по пути (756.09 → 756.1, 756.2...), а не
-        // прыгают назад на «разницу длин» осей.
-        val branchExitAbs = KmMarks.toAbs(branch.kmMarks, branch.lengthKm)
-        val baseExitAbs = KmMarks.toAbs(base.kmMarks, end)
-        val exitShift = if (branchExitAbs == null || baseExitAbs == null) 0.0 else branchExitAbs - baseExitAbs
+        // Стык километража (решение пользователя): хвост за зоной НЕ сдвигаем — номера основного
+        // пути одинаковы во всех видах. Расхождение длин путей замыкается одним прыжком в точке
+        // стыка (перезапуск цепочки, как на входе зоны).
         val parts = buildList {
             if (!reversed) {
                 if (start > 0) add(traversal(base, 0.0, start, "before"))
                 add(traversal(branch, 0.0, branch.lengthKm, "track"))
-                if (end < base.lengthKm) add(traversal(base, end, base.lengthKm, "after", exitShift))
+                if (end < base.lengthKm) add(traversal(base, end, base.lengthKm, "after"))
             } else {
-                if (end < base.lengthKm) add(traversal(base, base.lengthKm, end, "after", exitShift))
+                if (end < base.lengthKm) add(traversal(base, base.lengthKm, end, "after"))
                 add(traversal(branch, branch.lengthKm, 0.0, "track"))
                 if (start > 0) add(traversal(base, start, 0.0, "before"))
             }
