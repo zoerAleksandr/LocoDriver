@@ -302,6 +302,6 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
 
     companion object {
         /** Пауза между фрагментами собранной фразы, мс. */
-        private const val GAP_MS = 60L
+        private const val GAP_MS = 0L
     }
 }
