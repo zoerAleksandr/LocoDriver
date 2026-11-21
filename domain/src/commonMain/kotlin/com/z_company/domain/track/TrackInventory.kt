@@ -18,7 +18,10 @@ fun resolveTrackInventory(
     val selectedLabel = when {
         selected != null -> selected.takeIf { it in range.labels }
         range.labels.size == 1 -> range.labels.single()
+        // Направление/чётность не определены (нет плеча, позиция неизвестна) - показываем базовый путь
+        // основной оси: у него полные данные, экран не остаётся пустым. Ручной выбор перекрывает это.
         else -> key?.let(defaults::get)?.takeIf { it in range.labels }
+            ?: range.baseTrack?.takeIf { it in range.labels }
     }
     return TrackInventoryChoice(range.labels, selectedLabel, selectedLabel != null && (range.sharedProfile || selectedLabel == range.baseTrack))
 }

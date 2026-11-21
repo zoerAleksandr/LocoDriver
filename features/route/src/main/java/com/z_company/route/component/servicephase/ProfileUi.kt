@@ -30,11 +30,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.CircularProgressIndicator
 import android.content.pm.ActivityInfo
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -53,11 +58,15 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -184,9 +193,15 @@ internal fun AlternativeTrackChoices(model: ProfileModel, modifier: Modifier = M
             Text("Путь:", style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
             inventory.labels.forEach { label ->
                 val selected = label == inventory.selected
-                Text(label, style = Pst.sans.copy(fontSize = 12.sp), color = if (selected) Pst.onAccent else Pst.text,
-                    modifier = Modifier.background(if (selected) Pst.accent else Pst.bgSubtle, RoundedCornerShape(8.dp))
-                        .clickable { model.chooseInventoryTrack(label) }.padding(horizontal = 10.dp, vertical = 4.dp))
+                Box(
+                    modifier = Modifier.width(32.dp).height(32.dp)
+                        .background(if (selected) Pst.accent else Pst.bgSubtle, RoundedCornerShape(9.dp))
+                        .clickable { model.chooseInventoryTrack(label) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, style = Pst.sans.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        color = if (selected) Pst.onAccent else Pst.text)
+                }
             }
             if (inventory.approximatePosition) Text("Общий профиль · положение приблизительно", style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
         }
@@ -200,10 +215,15 @@ internal fun AlternativeTrackChoices(model: ProfileModel, modifier: Modifier = M
             style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
         view.choices.forEach { choice ->
             val selected = choice.id == view.selectedId
-            Text(choice.label, style = Pst.sans.copy(fontSize = 12.sp),
-                color = if (selected) Pst.onAccent else Pst.text,
-                modifier = Modifier.background(if (selected) Pst.accent else Pst.bgSubtle, RoundedCornerShape(8.dp))
-                    .clickable { model.chooseAlternativeTrack(choice.id) }.padding(horizontal = 10.dp, vertical = 4.dp))
+            Box(
+                modifier = Modifier.width(32.dp).height(32.dp)
+                    .background(if (selected) Pst.accent else Pst.bgSubtle, RoundedCornerShape(9.dp))
+                    .clickable { model.chooseAlternativeTrack(choice.id) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(choice.label, style = Pst.sans.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (selected) Pst.onAccent else Pst.text)
+            }
         }
     }
 }
@@ -221,7 +241,7 @@ private fun PermanentSpeedSign(model: ProfileModel, size: Dp = 44.dp) {
     )
     Box {
         Box(Modifier.size(size).clip(CircleShape).background(Color.White, CircleShape).border(3.dp, Color(0xFFD62828), CircleShape)
-            .clickable(enabled = choices.size > 1, onClickLabel = "Выбрать тип поезда и постоянную скорость") { expanded = true },
+            .clickable(onClickLabel = "Выбрать тип поезда и постоянную скорость") { expanded = true },
             contentAlignment = Alignment.Center) {
             AnimatedContent(
                 targetState = speed?.toString() ?: "—",
@@ -235,23 +255,54 @@ private fun PermanentSpeedSign(model: ProfileModel, size: Dp = 44.dp) {
                     style = Pst.sans.copy(fontSize = if (size <= 34.dp) 11.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
             }
         }
-        DropdownMenu(expanded = expanded && choices.size > 1, onDismissRequest = { expanded = false }) {
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             choices.forEach { (category, value) ->
-                DropdownMenuItem(text = { Text("${if (category == model.permanentSpeedCategory) "✓ " else ""}${labels[category]} — $value км/ч") },
+                DropdownMenuItem(text = { Text("${if (category == model.permanentSpeedCategory) "✓ " else ""}${labels[category]} — ${value?.toString() ?: "—"}") },
                     onClick = { model.choosePermanentSpeedCategory(category); expanded = false })
             }
         }
     }
 }
 
+/** Пара знаков постоянной скорости: пока ступеньки нет в окне линии - один знак нормального размера;
+ *  когда ступенька появилась - текущий плавно уменьшается и рядом плавно появляется знак будущей скорости. */
 @Composable
-private fun NextPermanentSpeed(model: ProfileModel, compact: Boolean = false, signSize: Dp = 44.dp) {
-    val (change, distance) = model.nextPermanentSpeedChange ?: return
+private fun SpeedSignsRow(model: ProfileModel, normalSize: Dp, shrunkSize: Dp, futureSignSize: Dp, compact: Boolean,
+                          window: ProfileWindow?) {
+    if (model.live?.section?.permanentSpeeds.isNullOrEmpty()) return
+    val upcoming = window?.let { model.nextSpeedChangeIn(it) }
+    val mainSize by animateDpAsState(
+        targetValue = if (upcoming != null) shrunkSize else normalSize,
+        animationSpec = tween(220), label = "speed-sign-size",
+    )
+    PermanentSpeedSign(model, mainSize)
+    androidx.compose.animation.AnimatedVisibility(
+        visible = upcoming != null,
+        enter = fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.5f, animationSpec = tween(220)),
+        exit = fadeOut(animationSpec = tween(180)) + scaleOut(targetScale = 0.5f, animationSpec = tween(180)),
+    ) {
+        if (upcoming != null) NextPermanentSpeed(upcoming.first, upcoming.second, compact = compact, signSize = futureSignSize)
+    }
+}
+
+@Composable
+private fun NextPermanentSpeed(change: com.z_company.domain.track.PermanentSpeedChange, distance: Double,
+                               compact: Boolean = false, signSize: Dp = 44.dp) {
     val metres = (distance * 1000).roundToInt()
     val distanceText = if (metres < 1000) "$metres м" else "${fmt1(distance)} км"
+    // Знак будущей скорости слегка мигает (два пульса), чтобы привлечь внимание к предстоящей смене.
+    val pulse = remember { Animatable(1f) }
+    LaunchedEffect(change.axisKm, change.after) {
+        repeat(2) {
+            pulse.snapTo(1f)
+            pulse.animateTo(1.35f, tween(240))
+            pulse.animateTo(1f, tween(240))
+        }
+    }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("→", style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted)
-        Box(Modifier.size(signSize).background(Color.White, CircleShape)
+        Box(Modifier.size(signSize).graphicsLayer { scaleX = pulse.value; scaleY = pulse.value }
+            .background(Color.White, CircleShape)
             .border(3.dp, if (change.after == null) Color.Gray else Color(0xFFD62828), CircleShape), contentAlignment = Alignment.Center) {
             Text(change.after?.toString() ?: "—", color = if (change.after == null) Color.Gray else Color.Black,
                 style = Pst.sans.copy(fontSize = if (compact) 10.sp else if (signSize <= 34.dp) 12.sp else 16.sp, fontWeight = FontWeight.Bold), maxLines = 1)
@@ -260,16 +311,16 @@ private fun NextPermanentSpeed(model: ProfileModel, compact: Boolean = false, si
     }
 }
 
-/** Отдельная дорожка-индикатор смены скорости над графиком, чтобы не смешивать её с высотным профилем. */
+/** Отдельная дорожка-индикатор смены скорости над графиком: линия всегда на среднем уровне,
+ *  ступень вверх/вниз - фиксированный сдвиг (без пересчёта масштаба), у краёв экрана плавно растворяется. */
 @Composable
 private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow, live: LiveProfile) {
-    val change = model.nextPermanentSpeedChange?.first ?: return
+    val ranges = model.trackSpeedRanges
+    if (ranges.isEmpty()) return
     val density = LocalDensity.current.density
     val measurer = rememberTextMeasurer()
     val lineColor = Color(0xFFBEDDEB)
-    val unknownColor = Pst.textMuted
-    val previousSpeedLabelStyle = Pst.sans.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Pst.text.copy(alpha = 0.62f))
-    val nextSpeedLabelStyle = Pst.sans.copy(fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Pst.text.copy(alpha = 0.62f))
+    val labelStyle = Pst.sans.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Pst.text.copy(alpha = 0.62f))
     Canvas(
         Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp),
     ) {
@@ -277,46 +328,53 @@ private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow
         val h = size.height
         val span = (window.toX - window.fromX).coerceAtLeast(1e-6)
         fun px(km: Double) = ((live.toView(km) - window.fromX) / span * w).toFloat()
-        val oldY = h * 0.22f
-        val drop = h * 0.55f
-        val fadeAlpha = 0.8f
-        val km = live.toView(change.axisKm)
-        if (km !in window.fromX..window.toX) return@Canvas
-        val x = px(change.axisKm).coerceIn(0f, w)
-        val after = change.after
-        val before = change.before
-        val lower = after == null || (before != null && after < before)
-        val newY = (oldY + if (lower) drop else -drop).coerceIn(4f * density, h - 4f * density)
-        val color = if (after == null) unknownColor else lineColor
-        if (x > 1f) drawLine(
-            brush = Brush.horizontalGradient(
-                0f to color.copy(alpha = 0f), 1f to color.copy(alpha = fadeAlpha), startX = 0f, endX = x,
-            ),
-            start = Offset(0f, oldY), end = Offset(x, oldY), strokeWidth = 1.6f * density,
-            cap = StrokeCap.Round,
-        )
-        drawLine(color.copy(alpha = fadeAlpha), Offset(x, oldY), Offset(x, newY), strokeWidth = 1.6f * density)
-        if (x < w - 1f) drawLine(
-            brush = Brush.horizontalGradient(
-                0f to color.copy(alpha = fadeAlpha), 1f to color.copy(alpha = 0f), startX = x, endX = w,
-            ),
-            start = Offset(x, newY), end = Offset(w, newY), strokeWidth = 1.6f * density,
-            cap = StrokeCap.Round,
-        )
-        before?.let { speed ->
-            val label = measurer.measure(speed.toString(), previousSpeedLabelStyle)
-            if (x > label.size.width + 8f * density) {
-                val textX = x - label.size.width - 7f * density
-                val textY = (oldY + 3f * density).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
-                drawText(label, topLeft = Offset(textX, textY))
+        val middle = h / 2f
+        val drop = h * 0.3f
+        val category = model.permanentSpeedCategory
+        val current = model.permanentSpeedKmh
+        fun level(v: Int?): Float = when {
+            v == null || current == null || v == current -> middle
+            v > current -> middle - drop
+            else -> middle + drop
+        }
+        // Слои с плавным появлением/скрытием у краёв экрана: содержимое рисуется в слой, поверх - DstIn-градиент.
+        drawContext.canvas.saveLayer(Rect(0f, 0f, w, h), Paint())
+        ranges.forEach { range ->
+            val value = range.speed(category)
+            val xa = px(range.fromKm)
+            val xb = px(range.toKm)
+            if (xb <= 0f || xa >= w || xb - xa < 1f) return@forEach
+            val left = xa.coerceIn(0f, w)
+            val right = xb.coerceIn(0f, w)
+            val y = level(value)
+            drawLine(lineColor, Offset(left, y), Offset(right, y), strokeWidth = 2f * density, cap = StrokeCap.Round)
+            val label = measurer.measure(value?.toString() ?: "—", labelStyle, maxLines = 1)
+            val textX = (left + 6f * density).coerceAtMost((right - label.size.width - 2f * density).coerceAtLeast(left + 6f * density))
+            // Подпись не касается линии: у сегмента ниже среднего - над линией (в зазоре уровней),
+            // у сегмента выше среднего - под линией (иначе упрётся в верх дорожки).
+            val textY = if (y < middle - 1f) (y + 5f * density) else (y - label.size.height - 5f * density)
+            if (textX + label.size.width > 0f && textX < w) {
+                drawText(label, topLeft = Offset(textX, textY.coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))))
             }
         }
-        after?.let { speed ->
-            val label = measurer.measure(speed.toString(), nextSpeedLabelStyle)
-            val textX = (x + 7f * density).coerceAtMost((w - label.size.width).coerceAtLeast(0f))
-            val textY = (newY - label.size.height - 3f * density).coerceIn(0f, (h - label.size.height).coerceAtLeast(0f))
-            drawText(label, topLeft = Offset(textX, textY))
+        // Вертикальные ступеньки на стыках соседних отрезков с разными значениями.
+        ranges.zipWithNext { a, b ->
+            val va = a.speed(category) ?: return@zipWithNext
+            val vb = b.speed(category) ?: return@zipWithNext
+            if (level(va) == level(vb)) return@zipWithNext
+            val x = px(b.fromKm)
+            if (x < 0f || x > w) return@zipWithNext
+            drawLine(lineColor, Offset(x, level(va)), Offset(x, level(vb)), strokeWidth = 2f * density, cap = StrokeCap.Round)
         }
+        val fade = (48f * density).coerceAtMost(w / 3f)
+        drawRect(
+            brush = Brush.horizontalGradient(
+                0f to Color.Transparent, fade / w to Color.Black, (w - fade) / w to Color.Black, 1f to Color.Transparent,
+                startX = 0f, endX = w,
+            ),
+            topLeft = Offset.Zero, size = this.size, blendMode = BlendMode.DstIn,
+        )
+        drawContext.canvas.restore()
     }
 }
 
@@ -343,6 +401,7 @@ internal fun ProfileStrip(
     ) {
         val live = model.live
         val reason = model.emptyReason
+        val stripWindow = live?.let { model.stripWindow(it, STRIP_BEHIND_KM + STRIP_AHEAD_KM) }
         Column(
             Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp)
                 .clickable(enabled = reason == null && live != null, onClickLabel = "Профиль пути на весь экран", onClick = onExpand),
@@ -364,15 +423,14 @@ internal fun ProfileStrip(
                         Text(it, style = Pst.mono.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = Pst.text, maxLines = 1)
                     }
                 }
-                ProfileChart(model, model.stripWindow(live, STRIP_BEHIND_KM + STRIP_AHEAD_KM), detailed = false, modifier = Modifier.weight(1f).fillMaxWidth())
+                ProfileChart(model, stripWindow ?: model.stripWindow(live, STRIP_BEHIND_KM + STRIP_AHEAD_KM), detailed = false, modifier = Modifier.weight(1f).fillMaxWidth())
             } else {
                 Text("ПРОФИЛЬ ПУТИ", style = Pst.mono.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = Pst.textMuted)
                 Text(emptyText(model), style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 15.sp), color = Pst.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     modifier = if (reason == ProfileEmpty.TRACK_UNAVAILABLE) Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(6.dp)).padding(4.dp) else Modifier)
             }
         }
-        PermanentSpeedSign(model, 28.dp)
-        NextPermanentSpeed(model, compact = true, signSize = 36.dp)
+        SpeedSignsRow(model, normalSize = 28.dp, shrunkSize = 22.dp, futureSignSize = 36.dp, compact = true, window = stripWindow)
         StripButtons("Профиль пути на весь экран", onExpand, "Скрыть профиль пути", onHide, height)
     }
 }
@@ -440,6 +498,8 @@ internal fun ProfileChart(
     val signalStyle: TextStyle = Pst.mono.copy(fontSize = if (detailed) 10.sp else 8.sp, fontWeight = FontWeight.Bold)
     val brakeRed = Color(0xFFFF0000)
     val brakeSignTextStyle = Pst.sans.copy(fontSize = if (detailed) 10.sp else 7.sp, fontWeight = FontWeight.Bold, color = brakeRed)
+    // Приписка под знаком места пробы («ПДМ и СДВ» — для путевых машин/СПС, по документу Горьк/75).
+    val brakeCaptionStyle = Pst.sans.copy(fontSize = if (detailed) 8.sp else 7.sp, fontWeight = FontWeight.Medium, color = brakeRed)
     val hasCurves = remember(section) { section.elements.any { it.curveRadiusM > 0 } }
     // Лямбда меняется при каждой перерисовке: ключом жеста берём только «жесты включены», иначе жест рвётся посреди движения.
     val transform by rememberUpdatedState(onTransform)
@@ -781,13 +841,21 @@ internal fun ProfileChart(
             val xx = px(vx)
             marks += Triple(xx, brakeSignSize, { top ->
                 val lineY = py(line.heightAt(b.km))
-                if (lineY > top + brakeSignSize) drawLine(brakeRed.copy(alpha = 0.8f), Offset(xx, top + brakeSignSize), Offset(xx, lineY), strokeWidth = 1f * dp)
+                val caption = b.label.trim()
+                val captionTl = if (caption.isEmpty()) null else measurer.measure(
+                    caption, brakeCaptionStyle,
+                    overflow = TextOverflow.Ellipsis, maxLines = 1,
+                    constraints = androidx.compose.ui.unit.Constraints(maxWidth = (brakeSignSize * 2.6f).roundToInt()),
+                )
+                val lineFrom = top + brakeSignSize + (captionTl?.size?.height?.toFloat() ?: 0f)
+                if (lineY > lineFrom) drawLine(brakeRed.copy(alpha = 0.8f), Offset(xx, lineFrom), Offset(xx, lineY), strokeWidth = 1f * dp)
                 val badge = androidx.compose.ui.geometry.Size(brakeSignSize, brakeSignSize)
                 val badgeTopLeft = Offset(xx - brakeSignSize / 2f, top)
                 drawRect(Color.White, badgeTopLeft, badge)
                 drawRect(brakeRed, badgeTopLeft, badge, style = Stroke(width = (if (detailed) 1.6f else 1.2f) * dp))
                 val tl = measurer.measure("НТ", brakeSignTextStyle, maxLines = 1)
                 drawText(tl, topLeft = Offset(xx - tl.size.width / 2f, top + (brakeSignSize - tl.size.height) / 2f))
+                captionTl?.let { drawText(it, topLeft = Offset(xx - it.size.width / 2f, top + brakeSignSize)) }
             })
         }
         val lastEnd = floatArrayOf(-1e9f, -1e9f)
@@ -862,6 +930,7 @@ internal fun ProfileChart(
         val kmPosition = if (brakeTest.railKm != null && brakeTest.picket != null) {
             "${brakeTest.railKm} км ${brakeTest.picket} пк\n\n"
         } else ""
+        val labelText = if (brakeTest.label.isBlank()) "" else "${brakeTest.label}\n\n"
         val distanceText = if (distances.isEmpty()) {
             "Для этого места тормозной путь не задан."
         } else {
@@ -870,7 +939,7 @@ internal fun ProfileChart(
         AppAlertDialog(
             onDismissRequest = { selectedBrakeTest = null },
             title = "Проба тормозов",
-            text = kmPosition + distanceText,
+            text = labelText + kmPosition + distanceText,
             confirmText = "Понятно",
             onConfirm = { selectedBrakeTest = null },
         )
@@ -915,6 +984,39 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
         }
         val live = model.live
         val reason = model.emptyReason
+        // Окно слежения за поездом (независимо от ручного сдвига): по нему показываются знаки скоростей -
+        // «по фактическому местоположению», скролл профиля их не меняет.
+        val followWindow = live?.let { live ->
+            val length = live.viewSpanKm
+            val vFrom = live.viewFrom
+            val span = spanKm.toDouble().coerceIn(MIN_SPAN_KM.coerceAtMost(length), length)
+            if (span >= length) {
+                ProfileWindow(vFrom, vFrom + length)
+            } else {
+                val room = ((model.trainLengthKm ?: 0.0) + TRAIN_MARGIN_KM).coerceAtMost(span * 0.8)
+                if (model.trainFlipped) live.window(span - max(span / 6, room), max(span / 6, room))
+                else live.window(max(span / 6, room), span - max(span / 6, room))
+            }
+        }
+        val chartWindow = live?.let { live ->
+            val length = live.viewSpanKm
+            val vFrom = live.viewFrom
+            val span = spanKm.toDouble().coerceIn(MIN_SPAN_KM.coerceAtMost(length), length)
+            val followKm = model.position?.kmAxis // подписка на положение: окно сдвигается за поездом при каждом новом фиксе
+            if (follow) {
+                if (span >= length) {
+                    ProfileWindow(vFrom, vFrom + length)
+                } else {
+                    // Позади головы - не меньше длины поезда с запасом: поезд виден целиком при любом масштабе.
+                    val room = ((model.trainLengthKm ?: 0.0) + TRAIN_MARGIN_KM).coerceAtMost(span * 0.8)
+                    if (model.trainFlipped) live.window(span - max(span / 6, room), max(span / 6, room))
+                    else live.window(max(span / 6, room), span - max(span / 6, room))
+                }
+            } else {
+                val from = manualFrom.toDouble().coerceIn(vFrom, vFrom + (length - span).coerceAtLeast(0.0))
+                ProfileWindow(from, from + span)
+            }
+        }
         Column(modifier = Modifier.fillMaxSize().background(Pst.bg).statusBarsPadding().navigationBarsPadding()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
@@ -986,8 +1088,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                             Text("${speedKmh.toInt()} км/ч", style = Pst.sans.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold), color = Pst.text, maxLines = 1)
                         }
                     }
-                    PermanentSpeedSign(model, 32.dp)
-                    NextPermanentSpeed(model, signSize = 44.dp)
+                    SpeedSignsRow(model, normalSize = 32.dp, shrunkSize = 26.dp, futureSignSize = 44.dp, compact = false, window = followWindow)
                 }
                 Box(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1026,24 +1127,11 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                         .background(Pst.warning, RoundedCornerShape(12.dp)).padding(8.dp),
                 )
             }
-            if (reason == null && live != null) {
+            if (reason == null && live != null && chartWindow != null) {
                 val length = live.viewSpanKm
                 val vFrom = live.viewFrom
                 val span = spanKm.toDouble().coerceIn(MIN_SPAN_KM.coerceAtMost(length), length)
-                val followKm = model.position?.kmAxis // подписка на положение: окно сдвигается за поездом при каждом новом фиксе
-                val window = if (follow) {
-                    if (span >= length) {
-                        ProfileWindow(vFrom, vFrom + length)
-                    } else {
-                        // Позади головы - не меньше длины поезда с запасом: поезд виден целиком при любом масштабе.
-                        val room = ((model.trainLengthKm ?: 0.0) + TRAIN_MARGIN_KM).coerceAtMost(span * 0.8)
-                        if (model.trainFlipped) live.window(span - max(span / 6, room), max(span / 6, room))
-                        else live.window(max(span / 6, room), span - max(span / 6, room))
-                    }
-                } else {
-                    val from = manualFrom.toDouble().coerceIn(vFrom, vFrom + (length - span).coerceAtLeast(0.0))
-                    ProfileWindow(from, from + span)
-                }
+                val window = chartWindow
                 PermanentSpeedChangeStrip(model, window, live)
                 // Жест: масштаб вокруг точки между пальцами, сдвиг пальцем. Чистый зум не отключает слежение за поездом.
                 val onTransform: ProfileTransform = { zoom, panFrac, cFrac ->

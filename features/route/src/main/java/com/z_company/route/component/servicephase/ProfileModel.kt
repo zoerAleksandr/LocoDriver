@@ -136,46 +136,60 @@ internal class ProfileModel(
 
     private var manualSpeedCategory by mutableStateOf<Pair<String, com.z_company.domain.track.PermanentSpeedCategory>?>(null)
     private var speedCertificate by mutableStateOf<Pair<String, com.z_company.domain.brake.BrakeCertificateData?>?>(null)
+    // Без поезда категория хранится под пустым ключом (просмотр профиля); дефолт - грузовой.
+    private val categoryKey: String get() = train?.id ?: ""
+
     val permanentSpeedCategory: com.z_company.domain.track.PermanentSpeedCategory
-        get() = manualSpeedCategory?.takeIf { it.first == train?.id }?.second
+        get() = manualSpeedCategory?.takeIf { it.first == categoryKey }?.second
             ?: com.z_company.domain.track.defaultPermanentSpeedCategory(train?.number, speedCertificate?.takeIf { it.first == train?.id }?.second)
 
     fun choosePermanentSpeedCategory(category: com.z_company.domain.track.PermanentSpeedCategory) {
-        train?.id?.let { manualSpeedCategory = it to category }
+        manualSpeedCategory = categoryKey to category
     }
     fun setSpeedCertificate(trainId: String, certificate: com.z_company.domain.brake.BrakeCertificateData?) {
         if (train?.id == trainId) speedCertificate = trainId to certificate
     }
 
-    val permanentSpeedChoices: Map<com.z_company.domain.track.PermanentSpeedCategory, Int>
+    /** Доступные варианты для участка: все категории всегда (пользователь видит, что ему доступно);
+     *  значение - постоянная скорость в текущей точке для выбранного пути, null - данных нет. */
+    val permanentSpeedChoices: Map<com.z_company.domain.track.PermanentSpeedCategory, Int?>
         get() {
             val profile = live ?: return emptyMap()
-            val pos = position?.takeIf { !it.offRoute } ?: return emptyMap()
-            val selection = inventoryView ?: return emptyMap()
-            if (selection.approximatePosition || inventoryUnavailable || unresolvedTrackInside) return emptyMap()
-            val base = trackBase() ?: return emptyMap()
-            if (manualReversed == null && motionReversed == null && LegMatch.reversed(base, stopNames) == null) return emptyMap()
-            val fix = lastFix ?: return emptyMap()
-            val accuracy = fix.accuracyMeters?.takeIf { it >= 0f && it <= 25f } ?: return emptyMap()
-            val length = trainLengthKm ?: return emptyMap()
-            val tail = pos.kmAxis + if (profile.reversed) length else -length
-            val from = minOf(pos.kmAxis, tail) - accuracy.toDouble() / 1000.0
-            val to = maxOf(pos.kmAxis, tail) + accuracy.toDouble() / 1000.0
-            if (from < 0 || to > profile.section.lengthKm) return emptyMap()
-            return com.z_company.domain.track.PermanentSpeedCategory.entries.mapNotNull { category ->
-                com.z_company.domain.track.permanentSpeedForOccupiedRange(profile.section.permanentSpeeds,
-                    selection.selected, category, from, to)?.let { category to it }
-            }.toMap()
+            if (profile.section.permanentSpeeds.isEmpty()) return emptyMap()
+            val track = inventoryView?.selected
+            val km = position?.takeIf { !it.offRoute }?.kmAxis
+            return com.z_company.domain.track.PermanentSpeedCategory.entries.associateWith { category ->
+                if (track == null || km == null) null
+                else com.z_company.domain.track.permanentSpeedForOccupiedRange(
+                    profile.section.permanentSpeeds, track, category, km, km)
+            }
         }
 
-    val permanentSpeedKmh: Int?
+    /** Постоянные скорости выбранного пути для дорожки-индикатора (кусочно-постоянная линия). */
+    val trackSpeedRanges: List<com.z_company.domain.track.PermanentSpeedRange>
         get() {
-            val t = train ?: return null
-            val manual = manualSpeedCategory?.first == t.id
-            val numberDefault = com.z_company.domain.track.defaultPermanentSpeedCategory(t.number, null)
-            if (!manual && numberDefault == com.z_company.domain.track.PermanentSpeedCategory.FREIGHT && speedCertificate?.first != t.id) return null
-            return permanentSpeedChoices[permanentSpeedCategory]
+            val profile = live ?: return emptyList()
+            val track = inventoryView?.selected ?: return emptyList()
+            return profile.section.permanentSpeeds
+                .filter { it.track == track && it.fromKm.isFinite() && it.toKm.isFinite() && it.fromKm < it.toKm }
+                .sortedBy { it.fromKm }
         }
+
+    /** Ближайшая смена постоянной скорости впереди по ходу, видимая в окне [window] (для пары знаков). */
+    fun nextSpeedChangeIn(window: com.z_company.domain.track.ProfileWindow): Pair<com.z_company.domain.track.PermanentSpeedChange, Double>? {
+        val profile = live ?: return null
+        val position = position?.takeIf { !it.offRoute } ?: return null
+        if (permanentSpeedKmh == null) return null
+        val here = profile.toView(position.kmAxis)
+        return permanentSpeedChanges
+            .map { it to (profile.toView(it.axisKm) - here) }
+            .firstOrNull { (change, distance) ->
+                distance > 1e-6 && profile.toView(change.axisKm) >= window.fromX && profile.toView(change.axisKm) <= window.toX
+            }
+    }
+
+    val permanentSpeedKmh: Int?
+        get() = permanentSpeedChoices[permanentSpeedCategory]
 
     /** Changes are available only while the chosen track and current speed are reliable. */
     val permanentSpeedChanges: List<com.z_company.domain.track.PermanentSpeedChange>
@@ -376,7 +390,7 @@ internal class ProfileModel(
         val range = base.trackRanges.firstOrNull { r ->
             if (positionKm != null) positionKm >= r.fromKm && (positionKm < r.toKm || positionKm == base.lengthKm && positionKm == r.toKm)
             else alternativeInside != null && r.fromKm <= alternativeInside.fromKm && r.toKm >= alternativeInside.toKm
-        }
+        } ?: base.trackRanges.firstOrNull() // Позиция не определена - показываем первый отрезок (базовый путь), экран не пустой
         inventoryUnavailable = base.trackRanges.isNotEmpty() && positionKm == null && alternativeInside == null
         inventoryView = range?.let { r ->
             val selection = resolveTrackInventory(r, reversed, if (directionKnown) parity else null,
