@@ -4,6 +4,7 @@ plugins {
     id(Plugins.android_lib)
     id(Plugins.kotlin_android)
     id(Plugins.compose_compiler)
+    id(Plugins.vkIdManifest)
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
@@ -25,6 +26,11 @@ android {
     namespace = "com.z_company.route"
     compileSdk = Apps.compile_sdk_version
 
+    // ogg-фрагменты озвучки хранятся несжатыми: SoundPool требует openFd (прямое смещение в файле)
+    androidResources {
+        noCompress += "ogg"
+    }
+
     defaultConfig {
         minSdk = Apps.min_sdk_version
 
@@ -42,6 +48,7 @@ android {
         }
     }
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = Apps.java_compatibility_version
         targetCompatibility = Apps.java_compatibility_version
     }
@@ -59,6 +66,8 @@ kotlin {
 }
 
 dependencies {
+    coreLibraryDesugaring(Libs.desugaring)
+
     implementation(Libs.oneTapVkId)
     implementation(Libs.vkId)
     implementation(platform(Libs.rustore_bom))
@@ -107,4 +116,7 @@ dependencies {
 
     testImplementation(TestLibs.kotlin_test)
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:${Versions.coroutines_version}")
+
+    androidTestImplementation(TestLibs.ext_junit)
+    androidTestImplementation(TestLibs.test_runner)
 }

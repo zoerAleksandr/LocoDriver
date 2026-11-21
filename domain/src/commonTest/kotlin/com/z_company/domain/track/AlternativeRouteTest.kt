@@ -36,12 +36,46 @@ class AlternativeRouteTest {
         val forward = assertNotNull(AlternativeRouteComposer.compose(base, alternative, false))
         assertEquals(11.0, forward.lengthKm, 1e-9)
         assertEquals(100.0, KmMarks.toAbs(forward.kmMarks, 2.0)!!, 1e-9)
-        assertEquals(104.0, KmMarks.toAbs(forward.kmMarks, 5.0)!!, 1e-9)
+        // после слияния подписи продолжаются по доку пути (выход 103), а не базы (104)
+        assertEquals(103.0, KmMarks.toAbs(forward.kmMarks, 5.0)!!, 1e-9)
         val reverse = assertNotNull(AlternativeRouteComposer.compose(base, alternative, true))
         assertEquals(11.0, reverse.lengthKm, 1e-9)
         assertEquals(103.0, KmMarks.toAbs(reverse.kmMarks, 6.0)!!, 1e-9)
         assertEquals(-5.0, reverse.elements.first { it.startKm == 6.0 }.gradePermille, 1e-9)
         assertNull(AlternativeRouteComposer.compose(base, alternative.copy(profile = section("other", 3.0, 5.0)), false))
+    }
+
+    @Test
+    fun track_exit_doc_continues_after_merge_instead_of_jumping_back() {
+        // Юдино—Сергач, зона Тюрлема—Свияжск: база калибрована (1 км дока = 1.0275 км оси), линия пути —
+        // ровно 1000 м, и док пути на слиянии опережает док базы. После зоны весь километраж базы
+        // сдвигается на эту разницу — номера идут дальше (…705.0 → 705.1), а не прыгают назад
+        // (регресс: сдвиг «на разницу длин» давал 705.0 → 704.87).
+        val baseMarks = (0..12).map { KmMark(it * 1.0275, 700.0 + it) }
+        val base = section("base", 12.0, 1.0).copy(kmMarks = baseMarks)
+        // концы ветки — точно на базовой оси (гейт стыка 75 м)
+        val branch = section("track-2", 3.2, 5.0).copy(
+            axis = SectionAxis("track-2", "track-2", listOf(
+                AxisPoint(0.0, 55.0 + 0.2 / 12.0, 30.0 + 0.2 / 12.0),
+                AxisPoint(3.2, 55.0 + 0.5 / 12.0, 30.0 + 0.5 / 12.0))),
+            kmMarks = listOf(KmMark(0.5, 702.0), KmMark(1.5, 703.0), KmMark(2.5, 704.0), KmMark(3.2, 705.0)))
+        val route = AlternativeRoute("d", 2.0, 5.0, branch)
+        val baseExitDoc = 704.0 + (5.0 - 4 * 1.0275) / 1.0275
+        val shift = 705.0 - baseExitDoc
+
+        val forward = assertNotNull(AlternativeRouteComposer.compose(base, route, false))
+        assertEquals(12.2, forward.lengthKm, 1e-9)
+        // слияние (ось маршрута 5.2): док линии пути 705.0, дальше база продолжает с этим же сдвигом
+        assertEquals(705.0, KmMarks.toAbs(forward.kmMarks, 5.2)!!, 1e-6)
+        assertEquals(706.0 + shift, KmMarks.toAbs(forward.kmMarks, 6.365)!!, 1e-6)
+        val docs = (400..650 step 2).map { KmMarks.toAbs(forward.kmMarks, it / 100.0)!! }
+        assertTrue(docs.zipWithNext().all { (a, b) -> b >= a - 1e-9 }, "километраж после слияния монотонен: $docs")
+
+        val reverse = assertNotNull(AlternativeRouteComposer.compose(base, route, true))
+        assertEquals(705.0, KmMarks.toAbs(reverse.kmMarks, 7.0)!!, 1e-6)
+        assertEquals(706.0 + shift, KmMarks.toAbs(reverse.kmMarks, 5.835)!!, 1e-6)
+        val docsRev = (85 downTo 55 step 2).map { KmMarks.toAbs(reverse.kmMarks, it / 10.0)!! }
+        assertTrue(docsRev.zipWithNext().all { (a, b) -> b >= a - 1e-9 }, "обратный вид: километраж монотонен: $docsRev")
     }
 
     @Test fun permanent_speeds_follow_each_axis_in_both_directions() {

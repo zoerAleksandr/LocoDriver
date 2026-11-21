@@ -108,7 +108,7 @@ object VirtualSection {
 
             for (m in owner.kmMarks) {
                 if (m.km < lo - 1e-9 || m.km > hi + 1e-9) continue
-                kmMarks += m.copy(km = mapKm(m.km), dir = if (t.reverse) -m.dir else m.dir)
+                kmMarks += m.copy(km = mapKm(m.km), kmAbs = m.kmAbs + t.absKmShift, dir = if (t.reverse) -m.dir else m.dir)
             }
             // На границе обрезанного ребра действующая отметка может находиться раньше
             // диапазона. Переносим её в начало фрагмента, иначе километраж теряется.
@@ -117,7 +117,7 @@ object VirtualSection {
                     ?: owner.kmMarks.minByOrNull { it.km }
                 val absKm = KmMarks.toAbs(owner.kmMarks, t.startKm)
                 if (active != null && absKm != null) {
-                    kmMarks += KmMark(offset, absKm, if (t.reverse) -active.dir else active.dir, active.note, active.strict)
+                    kmMarks += KmMark(offset, absKm + t.absKmShift, if (t.reverse) -active.dir else active.dir, active.note, active.strict)
                 }
             }
             for (st in owner.stations) {

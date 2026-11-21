@@ -1,0 +1,196 @@
+package com.z_company.domain.track
+
+/**
+ * Голосовое сообщение. [keys] непуст - играются предзаписанные фрагменты (ogg в assets, [WarnPhrases.ASSET_DIR]); [tail] непуст -
+ * после фрагментов дополнительно говорится системным TTS (произвольный note). Ключи пусты - весь [text] фолбэчится в TTS.
+ * [text] всегда заполнен: полный текст фразы и ключ дедупликации очереди.
+ */
+data class WarnPhrase(val keys: List<String>, val text: String, val tail: String? = null)
+
+/**
+ * Сборка голосовых фраз предупреждений/проб тормозов/постоянной скорости из предзаписанных фрагментов. Эталон логики — python
+ * tts/compose.py в рабочем каталоге; тесты сверяют Kotlin с эталоном. Числа раскладываются на части: количественные («две тысячи
+ * пять»), составные порядковые в именительном («сорок пятый километр») и предложном («на сорок пятом километре») падежах.
+ */
+object WarnPhrases {
+    /** Каталог ogg-фрагментов в assets модуля features/route. */
+    const val ASSET_DIR = "warnings"
+
+    // --- количественные части числа ---
+    private fun cardParts(n: Int): List<String> {
+        require(n in 1..9999) { "число вне диапазона: $n" }
+        val keys = ArrayList<String>()
+        var rest = n
+        val t = rest / 1000
+        rest %= 1000
+        if (t > 0) keys += "card_${t}k"
+        val h = rest / 100
+        rest %= 100
+        if (h > 0) keys += "card_${h}00"
+        if (rest >= 10) {
+            keys += if (rest < 20) "card_$rest" else "card_${rest / 10 * 10}"
+            rest %= 10
+        }
+        if (rest > 0) keys += "card_$rest"
+        return keys
+    }
+
+    // --- порядковая последняя часть: им.п. (ord_) / предл.п. (ordp_) ---
+    private fun ordinalParts(n: Int, prep: Boolean): List<String> {
+        require(n in 1..9999) { "число вне диапазона: $n" }
+        val p = if (prep) "ordp" else "ord"
+        val keys = ArrayList<String>()
+        var rest = n
+        val t = rest / 1000
+        rest %= 1000
+        if (t > 0) keys += "card_${t}k"
+        val h = rest / 100
+        rest %= 100
+        if (h > 0) {
+            if (rest == 0) keys += "${p}_${h}00" else keys += "card_${h}00"
+        }
+        if (rest >= 10) {
+            if (rest < 20) {
+                keys += "${p}_$rest"
+                rest = 0
+            } else {
+                val d = rest / 10
+                rest %= 10
+                if (rest == 0) keys += "${p}_${d * 10}" else keys += "card_${d * 10}"
+            }
+        }
+        if (rest > 0) keys += "${p}_$rest"
+        return keys
+    }
+
+    private fun ordinalNom(n: Int) = ordinalParts(n, prep = false)
+    private fun ordinalPrep(n: Int) = ordinalParts(n, prep = true)
+
+    /** «метр/метра/метров» → ключ фрагмента. */
+    private fun meterWordKey(n: Int): String {
+        val a = n % 100
+        val b = n % 10
+        val w = if (a in 11..14) "метров"
+        else when (b) {
+            1 -> "метр"
+            2, 3, 4 -> "метра"
+            else -> "метров"
+        }
+        return when (w) {
+            "метр" -> "m_1"
+            "метра" -> "m_2"
+            else -> "m_5"
+        }
+    }
+
+    private fun kilometerWordKey(n: Int): String {
+        val a = n % 100
+        val b = n % 10
+        val w = if (a in 11..14) "километров"
+        else when (b) {
+            1 -> "километр"
+            2, 3, 4 -> "километра"
+            else -> "километров"
+        }
+        return when (w) {
+            "километр" -> "km_1"
+            "километра" -> "km_2"
+            else -> "km_5"
+        }
+    }
+
+    private fun phrase(keys: List<String>): WarnPhrase {
+        val missing = keys.firstOrNull { it !in WarnFragmentTexts.TEXTS }
+        if (missing != null) throw IllegalStateException("нет фрагмента $missing")
+        return WarnPhrase(keys, keys.joinToString(" ") { WarnFragmentTexts.TEXTS[it]!! })
+    }
+
+    /** Текстовая фраза без предзаписи (произвольный note, название перегона) — фолбэк в TTS. */
+    fun text(value: String): WarnPhrase = WarnPhrase(emptyList(), value)
+
+    // --- ДУ61: предупреждения (миррор TrackWarning.spoken/spokenEnter/spokenExit) ---
+
+    /** Вид предупреждения для [duAhead]/[duEnter]. */
+    enum class Kind { SPEED, PANTOGRAPH, POWER_OFF, OTHER }
+
+    /** «Через пятьсот метров опустите токоприёмники» / «…ограничение скорости на сорок километров в час». */
+    fun duAhead(kind: Kind, meters: Int, speed: Int? = null): WarnPhrase {
+        val keys = ArrayList<String>()
+        keys += "through"
+        keys += cardParts(meters)
+        keys += meterWordKey(meters)
+        when (kind) {
+            Kind.PANTOGRAPH -> keys += "du_pantograph"
+            Kind.POWER_OFF -> keys += "du_power_off"
+            Kind.SPEED -> { keys += "du_speed_on"; keys += cardParts(speed ?: 0); keys += "kmh" }
+            Kind.OTHER -> throw IllegalArgumentException("OTHER не озвучивается фрагментами")
+        }
+        return phrase(keys)
+    }
+
+    /** Вход в зону: «Опустите токоприёмники» / «Выключите ток» / «Ограничение скорости на сорок километров в час». */
+    fun duEnter(kind: Kind, speed: Int? = null): WarnPhrase = when (kind) {
+        Kind.PANTOGRAPH -> phrase(listOf("du_pantograph_cap"))
+        Kind.POWER_OFF -> phrase(listOf("du_power_off_cap"))
+        Kind.SPEED -> phrase(listOf("du_speed_cap") + cardParts(speed ?: 0) + "kmh")
+        Kind.OTHER -> throw IllegalArgumentException("OTHER не озвучивается фрагментами")
+    }
+
+    /**
+     * Выход: «Конец ограничения скорости на шестьдесят километров в час», при заданной постоянной скорости — ещё
+     * «Постоянная скорость восемьдесят километров в час».
+     */
+    fun duExit(speed: Int, constSpeed: Int? = null): WarnPhrase {
+        val keys = ArrayList<String>(listOf("du_speed_end") + cardParts(speed) + "kmh")
+        if (constSpeed != null) keys += listOf("const_after_end") + cardParts(constSpeed) + "kmh"
+        return phrase(keys)
+    }
+
+    /** «Больше предупреждений нет». */
+    fun duNoMore(): WarnPhrase = phrase(listOf("du_no_more"))
+
+    /** «Впереди переезд» или «Через N метров переезд». */
+    fun crossing(meters: Int): WarnPhrase =
+        if (meters <= 0) phrase(listOf("crossing_ahead"))
+        else phrase(listOf("through") + cardParts(meters) + meterWordKey(meters) + "crossing_tail")
+
+    // --- пробы тормозов и постоянная скорость ---
+
+    /** «Внимание. На этом перегоне нужна проба тормозов, после сокращенного опробования, на N километре, M пикете». */
+    fun brakeShort(km: Int, pk: Int): WarnPhrase = brakePhrase("brake_short_head", km, pk)
+
+    /** «Внимание. На этом перегоне нужна проба тормозов, после отправления с начальной станции на N километре, M пикете». */
+    fun brakeDeparture(km: Int, pk: Int): WarnPhrase = brakePhrase("brake_depart_head", km, pk)
+
+    private fun brakePhrase(head: String, km: Int, pk: Int): WarnPhrase =
+        phrase(listOf("warn", head) + "na" + ordinalPrep(km) + "km_prep" + ordinalPrep(pk) + "picket_prep")
+
+    /** «Через N метров — место опробования тормозов» (N — настройка пользователя). */
+    fun brakeApproach(meters: Int): WarnPhrase =
+        phrase(listOf("brake_approach_head") + cardParts(meters) + meterWordKey(meters) + "brake_approach_tail")
+
+    /** «На этом перегоне постоянная скорость N километров в час». */
+    fun constSpeed(speed: Int): WarnPhrase = phrase(listOf("const_speed_head") + cardParts(speed) + "kmh")
+
+    /** «Через N километра изменение постоянной скорости. Было S1, станет S2 километров в час». */
+    fun constChange(distKm: Int, old: Int, new: Int): WarnPhrase =
+        phrase(listOf("const_change_head") + cardParts(distKm) + kilometerWordKey(distKm) + "const_change_mid" +
+            cardParts(old) + "const_change_tail" + cardParts(new) + "kmh")
+
+    /** «Впереди ограничение скорости. S километров в час. K километр P пикет» (пикет опционален). */
+    fun speedLimit(km: Int, pk: Int? = null, speed: Int? = null): WarnPhrase {
+        val keys = ArrayList<String>(listOf("limit_head"))
+        if (speed != null) keys += cardParts(speed) + "kmh"
+        keys += ordinalNom(km) + "km_nom"
+        if (pk != null) keys += ordinalNom(pk) + "picket_nom"
+        return phrase(keys)
+    }
+
+    /** «На перегоне ограничения скорости: на K1 километре, на K2 километре…» — все километры перегона. */
+    fun speedLimitList(kms: List<Int>): WarnPhrase {
+        require(kms.isNotEmpty()) { "пустой список километров" }
+        val keys = ArrayList<String>(listOf("limit_list_head"))
+        kms.forEach { keys += listOf("na") + ordinalPrep(it) + listOf("km_prep") }
+        return phrase(keys)
+    }
+}

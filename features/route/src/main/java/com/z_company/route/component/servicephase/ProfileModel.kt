@@ -581,7 +581,7 @@ internal class ProfileModel(
     fun applyVoice() { voice?.apply() }
     fun testVoice() {
         voice?.apply()
-        voice?.speak("Через 500 метров ограничение скорости на 40")
+        voice?.speak(com.z_company.domain.track.WarnPhrases.speedLimit(45, 5, 40))
     }
 
     /** Синхронизация с хранилищами: история участка и журнал поезда; зовётся при смене участка и опросом (журнал меняют и другие экраны). */
@@ -824,8 +824,8 @@ internal class ProfileModel(
             passes.update(r, p.kmAxis, dir, trainLengthKm).forEach { e ->
                 progressed = true
                 when (e) {
-                    com.z_company.domain.track.WarningEvent.ENTER -> v.speak(r.warning.spokenEnter(), com.z_company.domain.track.WarningSpeechPriority.ENTER)
-                    com.z_company.domain.track.WarningEvent.EXIT -> r.warning.spokenExit()?.let { v.speak(it, com.z_company.domain.track.WarningSpeechPriority.EXIT) }
+                    com.z_company.domain.track.WarningEvent.ENTER -> v.speak(r.warning.spokenEnterPhrase(), com.z_company.domain.track.WarningSpeechPriority.ENTER)
+                    com.z_company.domain.track.WarningEvent.EXIT -> r.warning.spokenExitPhrase()?.let { v.speak(it, com.z_company.domain.track.WarningSpeechPriority.EXIT) }
                 }
             }
             val d = TrackWarnings.distanceAheadM(r, p.kmAxis, dir)
@@ -836,12 +836,12 @@ internal class ProfileModel(
             val due = last == null || (settings.repeatSec > 0 && nowMs - last >= settings.repeatSec * 1000L)
             if (due) {
                 spokenAt[id] = nowMs
-                v.speak(r.warning.spoken(TrackWarnings.roundedMeters(d)), com.z_company.domain.track.WarningSpeechPriority.AHEAD)
+                v.speak(r.warning.spokenPhrase(TrackWarnings.roundedMeters(d)), com.z_company.domain.track.WarningSpeechPriority.AHEAD)
             }
         }
         // Последнее предупреждение проследовано (в этом такте что-то закончилось и больше впереди ничего нет): один раз сообщаем.
         if (progressed && activeWarnings.isNotEmpty() && activeWarnings.all { passes.isDone(it.warning.id) }) {
-            v.speak(com.z_company.domain.track.WARNING_SPEECH_NO_MORE, com.z_company.domain.track.WarningSpeechPriority.NO_MORE)
+            v.speak(com.z_company.domain.track.WarnPhrases.duNoMore(), com.z_company.domain.track.WarningSpeechPriority.NO_MORE)
         }
     }
 
@@ -863,8 +863,9 @@ internal class ProfileModel(
             val dM = (c.km - p.kmAxis) * dir * 1000.0
             if (dM < -50.0 || dM > limitM * 1.15) { crossingSpoken.remove(id); return@forEach }
             if (dM in 0.0..limitM && crossingSpoken.add(id)) {
-                val text = if (dM < 150.0) "Впереди переезд" else "Через ${TrackWarnings.roundedMeters(dM)} метров переезд"
-                v.speak(text, com.z_company.domain.track.WarningSpeechPriority.AHEAD)
+                val phrase = if (dM < 150.0) com.z_company.domain.track.WarnPhrases.crossing(0)
+                else com.z_company.domain.track.WarnPhrases.crossing(TrackWarnings.roundedMeters(dM))
+                v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD)
             }
         }
     }

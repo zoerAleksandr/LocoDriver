@@ -61,6 +61,14 @@ data class TrackWarning(
     /** Текст для озвучки; [meters] - расстояние до начала. */
     fun spoken(meters: Int): String = "Через $meters ${meterWord(meters)} $instruction$noteSuffix"
 
+    /** Фраза из предзаписанных фрагментов: «Через пятьсот метров ограничение скорости на сорок километров в час». */
+    fun spokenPhrase(meters: Int): WarnPhrase = when (type) {
+        WarningType.SPEED -> WarnPhrases.duAhead(WarnPhrases.Kind.SPEED, meters, speedKmh)
+        WarningType.PANTOGRAPH -> withNoteSuffix(WarnPhrases.duAhead(WarnPhrases.Kind.PANTOGRAPH, meters))
+        WarningType.POWER_OFF -> withNoteSuffix(WarnPhrases.duAhead(WarnPhrases.Kind.POWER_OFF, meters))
+        WarningType.OTHER -> WarnPhrases.text(spoken(meters))
+    }
+
     /**
      * Озвучка при заходе головы поезда в зону: у ограничения скорости - «Ограничение скорости на 40» (выход озвучивается
      * отдельно, [spokenExit]); у остальных видов - сама инструкция («Опустите токоприёмники»).
@@ -68,9 +76,28 @@ data class TrackWarning(
     fun spokenEnter(): String =
         if (type == WarningType.SPEED) "Ограничение скорости на ${speedKmh ?: 0}$noteSuffix" else "${instruction.replaceFirstChar { it.uppercase() }}$noteSuffix"
 
+    /** Фраза из предзаписанных фрагментов для [spokenEnter]; произвольный note добавляется фолбэком-текстом. */
+    fun spokenEnterPhrase(): WarnPhrase = when (type) {
+        WarningType.SPEED -> withNoteSuffix(WarnPhrases.duEnter(WarnPhrases.Kind.SPEED, speedKmh))
+        WarningType.PANTOGRAPH -> withNoteSuffix(WarnPhrases.duEnter(WarnPhrases.Kind.PANTOGRAPH))
+        WarningType.POWER_OFF -> withNoteSuffix(WarnPhrases.duEnter(WarnPhrases.Kind.POWER_OFF))
+        WarningType.OTHER -> WarnPhrases.text(spokenEnter())
+    }
+
     /** Озвучка выхода: только у ограничения скорости, когда зону проследовал весь поезд; у остальных видов выхода нет. */
     fun spokenExit(): String? =
         if (type == WarningType.SPEED) "Конец ограничения скорости на ${speedKmh ?: 0}" else null
+
+    /** Фраза выхода из предзаписанных фрагментов; [constSpeedKmh] - постоянная скорость после ограничения (если задана). */
+    fun spokenExitPhrase(constSpeedKmh: Int? = null): WarnPhrase? =
+        if (type == WarningType.SPEED) withNoteSuffix(WarnPhrases.duExit(speedKmh ?: 0, constSpeedKmh)) else null
+
+    /** note у предзаписанной фразы не предзаписан - он добавляется «хвостом», который после фрагментов скажет системный TTS. */
+    private fun withNoteSuffix(p: WarnPhrase): WarnPhrase =
+        if (note.isNotBlank()) {
+            val tail = noteSuffix.trimStart('.', ' ')
+            WarnPhrase(p.keys, p.text + ". " + tail, tail)
+        } else p
 
     private fun meterWord(n: Int): String {
         val a = n % 100
@@ -241,21 +268,21 @@ const val WARNING_SPEECH_NO_MORE = "Больше предупреждений н
  * уже стоящее в очереди, повторно не добавляется. Не потокобезопасна.
  */
 class WarningSpeechQueue {
-    private class Item(val seq: Long, val text: String, val priority: WarningSpeechPriority)
+    private class Item(val seq: Long, val phrase: WarnPhrase, val priority: WarningSpeechPriority)
 
     private val items = ArrayList<Item>()
     private var seq = 0L
 
-    fun add(text: String, priority: WarningSpeechPriority) {
-        if (items.any { it.text == text && it.priority == priority }) return
-        items += Item(seq++, text, priority)
+    fun add(phrase: WarnPhrase, priority: WarningSpeechPriority) {
+        if (items.any { it.phrase.text == phrase.text && it.priority == priority }) return
+        items += Item(seq++, phrase, priority)
     }
 
     /** Следующее сообщение или null. */
-    fun poll(): String? {
+    fun poll(): WarnPhrase? {
         val next = items.minWithOrNull(compareBy<Item> { it.priority.ordinal }.thenBy { it.seq }) ?: return null
         items.remove(next)
-        return next.text
+        return next.phrase
     }
 
     fun clear() = items.clear()

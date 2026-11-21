@@ -4,9 +4,20 @@ import com.z_company.domain.track.WarningSpeechPriority
 import com.z_company.domain.track.WarningSpeechQueue
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.content.res.AssetFileDescriptor
+import android.media.AudioAttributes
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.SoundPool
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import com.z_company.domain.track.TrackWarning
+import com.z_company.domain.track.WarnFragmentTexts
+import com.z_company.domain.track.WarnPhrase
+import com.z_company.domain.track.WarnPhrases
 import com.z_company.domain.track.WarningType
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,8 +27,10 @@ import java.util.Locale
  * Предупреждения по участкам: хранятся на устройстве (SharedPreferences, JSON по ключу «участок + направление + плечо») и на сервер не уходят. Список
  * сохранённых живёт между поездками - при повторном проследовании участка их предлагается применить снова.
  */
-internal class TrackWarningStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("track_warnings", Context.MODE_PRIVATE)
+internal class TrackWarningStore internal constructor(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences("track_warnings", Context.MODE_PRIVATE),
+    )
 
     /** [key] - ключ хранения ([ProfileModel.warningsKey]: участок + направление + плечо), [sectionId] - id участка в самих записях. */
     fun load(key: String, sectionId: String): List<TrackWarning> = runCatching {
@@ -119,20 +132,29 @@ internal class WarningVoiceSettings(context: Context) {
 }
 
 /**
- * Озвучка через системный TextToSpeech (русский). Сообщения идут через очередь с приоритетами ([WarningSpeechQueue]): заход на
- * место ограничения, затем лежащее впереди, затем выход всем составом, затем «больше предупреждений нет»; говорящееся сейчас
- * не обрывается. Освобождается через [shutdown].
+ * Озвучка. Приоритет - предзаписанные фрагменты (ogg из assets, сборка фразы по ключам [WarnPhrase.keys] через [SoundPool];
+ * работает на любом устройстве без TTS-движка и Google-сервисов), произвольные тексты (note, «хвосты») и полное отсутствие
+ * фрагментов - фолбэк в системный TextToSpeech (русский), которого может и не быть. Сообщения идут через очередь с приоритетами
+ * ([WarningSpeechQueue]): заход на место ограничения, затем лежащее впереди, затем выход всем составом, затем «больше
+ * предупреждений нет»; говорящееся сейчас не обрывается. Освобождается через [shutdown].
  */
 internal class WarningVoice(context: Context, private val settings: WarningVoiceSettings) {
-    private var ready = false
+    private val appContext = context.applicationContext
+    private var ttsReady = false
     private var tts: TextToSpeech? = null
     private val queue = WarningSpeechQueue()
     private var speaking = false
+    private val handler = Handler(Looper.getMainLooper())
+
+    /** soundId -> длительность, мс; загрузка ассетов идёт в фоне, [clipsReady] - все загружены. */
+    private val clips = HashMap<String, Pair<Int, Int>>()
+    private var soundPool: SoundPool? = null
+    private var clipsReady = false
 
     init {
-        tts = TextToSpeech(context.applicationContext) { status ->
+        tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                ready = true
+                ttsReady = true
                 apply()
                 runCatching {
                     tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
@@ -144,17 +166,59 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
                 }
             }
         }
+        loadClips()
     }
 
-    /** Русские голоса устройства для выбора в настройках. */
+    /** Загрузка всех фрагментов в SoundPool: ид, длительность (для пауз между фрагментами). */
+    private fun loadClips() {
+        val pool = SoundPool.Builder()
+            .setMaxStreams(1)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .build()
+        soundPool = pool
+        Thread {
+            var loaded = 0
+            var failed = 0
+            for (key in WarnFragmentTexts.TEXTS.keys) {
+                runCatching {
+                    val afd = appContext.assets.openFd("${WarnPhrases.ASSET_DIR}/$key.ogg")
+                    val durationMs = audioDurationMs(afd)
+                    val id = pool.load(afd, 1)
+                    synchronized(clips) { clips[key] = id to durationMs }
+                    loaded++
+                }.onFailure { failed++ }
+            }
+            if (loaded > 0 && failed == 0) clipsReady = true
+        }.start()
+    }
+
+    /** Длительность ogg через MediaExtractor. */
+    private fun audioDurationMs(afd: AssetFileDescriptor): Int = runCatching {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+        var us = -1L
+        for (i in 0 until extractor.trackCount) {
+            val format = extractor.getTrackFormat(i)
+            if (format.containsKey(MediaFormat.KEY_DURATION)) us = maxOf(us, format.getLong(MediaFormat.KEY_DURATION))
+        }
+        extractor.release()
+        if (us > 0) (us / 1000).toInt() else 0
+    }.getOrDefault(0)
+
+    /** Русские голоса устройства для выбора в настройках (используются только фолбэком). */
     fun voices(): List<Voice> = runCatching {
         tts?.voices.orEmpty().filter { it.locale.language == "ru" && !it.isNetworkConnectionRequired }.sortedBy { it.name }
     }.getOrDefault(emptyList())
 
-    /** Применить текущие настройки (язык, голос, скорость). */
+    /** Применить текущие настройки (язык, голос, скорость) - влияет на TTS-фолбэк. */
     fun apply() {
         val t = tts ?: return
-        if (!ready) return
+        if (!ttsReady) return
         runCatching {
             t.language = Locale("ru", "RU")
             settings.voiceName.takeIf { it.isNotBlank() }?.let { name -> t.voices?.firstOrNull { it.name == name }?.let { t.voice = it } }
@@ -163,11 +227,15 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     }
 
     /** Поставить сообщение в очередь с приоритетом; если сейчас тишина - начать говорить. */
-    fun speak(text: String, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD) {
-        if (!ready || !settings.enabled) return
-        synchronized(queue) { queue.add(text, priority) }
+    fun speak(phrase: WarnPhrase, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD) {
+        if (!settings.enabled) return
+        synchronized(queue) { queue.add(phrase, priority) }
         speakNext()
     }
+
+    /** Текстовая фраза (фолбэк-путь). */
+    fun speak(text: String, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD) =
+        speak(WarnPhrases.text(text), priority)
 
     /** Фраза закончилась (или не удалась): говорить следующую по приоритету. */
     private fun finished() {
@@ -176,12 +244,45 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     }
 
     private fun speakNext() {
-        val text = synchronized(queue) {
-            if (speaking && !ttsIdle()) return
+        val phrase = synchronized(queue) {
+            if (speaking) return
             queue.poll().also { speaking = it != null }
         } ?: return
+        // Фрагменты: на устройстве без ассетов (clips пуст) фраза всё равно дойдёт до TTS по тексту.
+        if (phrase.keys.isNotEmpty() && clipsReady) { playKeys(phrase) } else { speakFallback(phrase) }
+    }
+
+    /** Последовательное проигрывание фрагментов; затем [WarnPhrase.tail] (если есть) - в TTS. */
+    private fun playKeys(phrase: WarnPhrase) {
+        var offsetMs = 0L
+        for (key in phrase.keys) {
+            val clip = synchronized(clips) { clips[key] }
+            if (clip == null) { // не загрузился - всю фразу в TTS, чтобы не молчать
+                handler.post { speakFallback(phrase) }
+                return
+            }
+            val (id, durationMs) = clip
+            handler.postDelayed({ runCatching { soundPool?.play(id, 1f, 1f, 1, 0, 1f) } }, offsetMs)
+            offsetMs += durationMs.coerceAtLeast(0) + GAP_MS
+        }
+        val tail = phrase.tail
+        handler.postDelayed({
+            if (tail.isNullOrBlank() || !ttsSpeak(tail)) finished() else Unit
+        }, offsetMs)
+    }
+
+    private fun speakFallback(phrase: WarnPhrase) {
+        val text = phrase.text
+        val tail = phrase.tail
+        val full = if (tail.isNullOrBlank()) text else "$text. $tail"
+        if (!ttsSpeak(full)) finished()
+    }
+
+    /** Говорить TTS; false - движка нет (проигрывание закончено: иначе очередь встала бы навсегда). */
+    private fun ttsSpeak(text: String): Boolean {
+        if (!ttsReady) return false
         val ok = runCatching { tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "warning") }.getOrNull()
-        if (ok != TextToSpeech.SUCCESS) synchronized(queue) { speaking = false }
+        return ok == TextToSpeech.SUCCESS
     }
 
     /** Движок не говорит (страховка от потерянного onDone: иначе очередь встала бы навсегда). */
@@ -190,7 +291,17 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     fun shutdown() {
         runCatching { tts?.stop(); tts?.shutdown() }
         tts = null
-        ready = false
+        ttsReady = false
+        handler.removeCallbacksAndMessages(null)
+        runCatching { soundPool?.release() }
+        soundPool = null
+        synchronized(clips) { clips.clear() }
+        clipsReady = false
         synchronized(queue) { queue.clear(); speaking = false }
+    }
+
+    companion object {
+        /** Пауза между фрагментами собранной фразы, мс. */
+        private const val GAP_MS = 60L
     }
 }

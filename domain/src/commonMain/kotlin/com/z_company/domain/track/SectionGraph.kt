@@ -23,8 +23,11 @@ data class GraphEdge(
     val lengthKm: Double,
 )
 
-/** Проезд ребра по ходу поезда: реальные км [startKm] → [endKm] (убывание — в обратную сторону оси). */
-data class EdgeTraversal(val edge: GraphEdge, val startKm: Double, val endKm: Double) {
+/** Проезд ребра по ходу поезда: реальные км [startKm] → [endKm] (убывание — в обратную сторону оси).
+ *  [absKmShift] — сдвиг документного километража отметок ребра: на стыке зоны расхождения док линии пути
+ *  на выходе не равен доку базовой оси, и подписи после слияния продолжаются по пути (756.09 → 756.1...),
+ *  а не возвращаются назад к номерам базы. */
+data class EdgeTraversal(val edge: GraphEdge, val startKm: Double, val endKm: Double, val absKmShift: Double = 0.0) {
     val reverse: Boolean get() = endKm < startKm
     val lengthKm: Double get() = abs(endKm - startKm)
 }
