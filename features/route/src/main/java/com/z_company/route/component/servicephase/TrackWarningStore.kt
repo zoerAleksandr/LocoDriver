@@ -140,7 +140,10 @@ internal class WarningVoiceSettings(context: Context) {
         val distance = prefs.getInt("$p.dist", defaultDistance(c))
         val repeat: VoiceRepeat = when (prefs.getString("$p.rep", null)) {
             "time" -> VoiceRepeat.Time(prefs.getInt("$p.repTime", 30))
-            "dist" -> VoiceRepeat.Distance(prefs.getInt("$p.repD1", 500), prefs.getInt("$p.repD2", 200))
+            "dist" -> VoiceRepeat.Distance(
+                prefs.getString("$p.repSteps", null)?.split(",")?.mapNotNull { it.trim().toIntOrNull() }?.filter { it > 0 }
+                    ?: listOf(500),
+            )
             else -> defaultRepeat(c)
         }
         return VoiceCategorySettings(enabled, distance, repeat)
@@ -158,23 +161,17 @@ internal class WarningVoiceSettings(context: Context) {
             })
         when (val r = s.repeat) {
             is VoiceRepeat.Time -> e.putInt("$p.repTime", r.intervalSec)
-            is VoiceRepeat.Distance -> e.putInt("$p.repD1", r.step1M).putInt("$p.repD2", r.step2M)
+            is VoiceRepeat.Distance -> e.putString("$p.repSteps", r.steps.joinToString(","))
             VoiceRepeat.Once -> Unit
         }
         e.apply()
     }
 
-    /** Дистанция по умолчанию: у переездов короче (раньше было за 1000 м), у остальных 1500 м. */
-    private fun defaultDistance(c: VoiceCategory) = when (c) {
-        VoiceCategory.CROSSINGS -> 1000
-        else -> 1500
-    }
+    /** Дистанция по умолчанию: за 2 км (решение владельца). */
+    private fun defaultDistance(c: VoiceCategory) = 2000
 
-    /** Повтор по умолчанию: ДУ-61 - по времени, как раньше; остальное - один раз за подход. */
-    private fun defaultRepeat(c: VoiceCategory): VoiceRepeat = when (c) {
-        VoiceCategory.DU61 -> VoiceRepeat.Time(30)
-        else -> VoiceRepeat.Once
-    }
+    /** Повтор по умолчанию: один повтор за 500 м. */
+    private fun defaultRepeat(c: VoiceCategory): VoiceRepeat = VoiceRepeat.Distance(listOf(500))
 }
 
 /**

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,12 +35,14 @@ import androidx.compose.ui.window.DialogProperties
 import com.z_company.domain.track.VoiceCategory
 import com.z_company.domain.track.VoiceCategorySettings
 import com.z_company.domain.track.VoiceRepeat
+import com.z_company.domain.track.VoiceTriggers
 import com.z_company.domain.track.WarnPhrases
 
 /**
  * «Настройка голоса»: отдельный экран (вертикальное и горизонтальное положение) с настройками по категориям ([VoiceCategory]):
- * включение, за сколько предупреждать, повтор (один раз / по времени / по расстоянию). Открывается из настроек карты и с профиля
- * (кнопка с иконкой звука). Настройки хранятся в [WarningVoiceSettings]; «Проверить» играет собственный [WarningVoice].
+ * включение, «за сколько предупреждать», «с повторами» (переключатель) и шаги повторов — мультивыбор из доступных для
+ * выбранного главного расстояния ([VoiceTriggers.repeatOptions]). Общий переключатель «Озвучка» включает/выключает все
+ * категории сразу (с сохранением). Настройки хранятся в [WarningVoiceSettings]; «Проверить» играет собственный [WarningVoice].
  */
 @Composable
 internal fun VoiceAlertsScreen(onDismiss: () -> Unit) {
@@ -47,6 +50,8 @@ internal fun VoiceAlertsScreen(onDismiss: () -> Unit) {
     val settings = remember { WarningVoiceSettings(context) }
     val testVoice = remember { WarningVoice(context, settings) }
     DisposableEffect(Unit) { onDispose { testVoice.shutdown() } }
+    var master by remember { mutableStateOf(settings.enabled) }
+    var tick by remember { mutableStateOf(0) } // перечитать карточки категорий после смены мастера
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -62,7 +67,6 @@ internal fun VoiceAlertsScreen(onDismiss: () -> Unit) {
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // Общий переключатель: глушит все категории разом (как «Озвучка включена» в шторке ДУ-61).
                 Column(
                     modifier = Modifier.fillMaxWidth().background(Pst.surface, RoundedCornerShape(16.dp)).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -75,15 +79,24 @@ internal fun VoiceAlertsScreen(onDismiss: () -> Unit) {
                                 style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
                             )
                         }
-                        Switch(checked = settings.enabled, onCheckedChange = { settings.enabled = it },
-                            colors = SwitchDefaults.colors(checkedTrackColor = Pst.accent))
+                        Switch(checked = master, onCheckedChange = { on ->
+                            master = on
+                            settings.enabled = on
+                            // Мастер включает/выключает все категории сразу (с сохранением).
+                            VoiceCategory.entries.forEach { c ->
+                                settings.setCategory(c, settings.category(c).copy(enabled = on))
+                            }
+                            tick++
+                        }, colors = SwitchDefaults.colors(checkedTrackColor = Pst.accent))
                     }
                 }
-                VoiceCategory.entries.forEach { c -> CategoryCard(settings, c) }
-                Text(
-                    "Предзаписанный голос работает на любом телефоне, без интернета. Настройки скорости речи и голоса TTS влияют только на свободный текст.",
-                    style = Pst.sans.copy(fontSize = 11.sp, lineHeight = 15.sp), color = Pst.textMuted,
-                )
+                if (!master) {
+                    Text(
+                        "Озвучка выключена — оповещений не будет.",
+                        style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted,
+                    )
+                }
+                VoiceCategory.entries.forEach { c -> CategoryCard(settings, c, tick) }
             }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PstButton("Проверить", { testVoice.apply(); testVoice.speak(WarnPhrases.speedLimit(45, 5, 40)) },
@@ -95,8 +108,8 @@ internal fun VoiceAlertsScreen(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun CategoryCard(settings: WarningVoiceSettings, c: VoiceCategory) {
-    var cs by remember(c) { mutableStateOf(settings.category(c)) }
+private fun CategoryCard(settings: WarningVoiceSettings, c: VoiceCategory, tick: Int) {
+    var cs by remember(c, tick) { mutableStateOf(settings.category(c)) }
     fun save() { settings.setCategory(c, cs) }
     Column(
         modifier = Modifier.fillMaxWidth().background(Pst.surface, RoundedCornerShape(16.dp)).padding(14.dp),
@@ -114,59 +127,95 @@ private fun CategoryCard(settings: WarningVoiceSettings, c: VoiceCategory) {
         }
         SmallCaps2("ЗА СКОЛЬКО ПРЕДУПРЕЖДАТЬ")
         ChipRow(listOf(500, 1000, 1500, 2000, 3000), selected = cs.distanceM, label = ::distanceLabel) { d ->
-            cs = cs.copy(distanceM = d); save()
+            // Смена главного расстояния сбрасывает выбранные шаги (недоступные для нового главного не показываются).
+            cs = cs.copy(distanceM = d, repeat = VoiceRepeat.Distance(listOf(VoiceTriggers.repeatOptions(d).first())))
+            save()
         }
-        SmallCaps2("ПОВТОР")
+        // «С повторами / Без повторов» — сегментный переключатель с текстом внутри; без повторов чипы неактивны.
+        val withRepeats = cs.repeat !is VoiceRepeat.Once
+        androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
+        SegToggle("Без повторов", "С повторами", withRepeats) { on ->
+            cs = cs.copy(repeat = if (on) VoiceRepeat.Distance(listOf(VoiceTriggers.repeatOptions(cs.distanceM).first()))
+                else VoiceRepeat.Once)
+            save()
+        }
+        // Повторы взаимоисключающие: выбор по времени сбрасывает расстояние и наоборот (repeat заменяется целиком).
+        SmallCaps2(if (withRepeats) "ПОВТОРИТЬ ПО ВРЕМЕНИ" else "ПО ВРЕМЕНИ (ВЫКЛЮЧЕНО)")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            RepeatChip(cs, once = true, label = "Один раз") { cs = cs.copy(repeat = VoiceRepeat.Once); save() }
-            listOf(15, 30, 60).forEach { sec ->
-                RepeatChip(cs, timeSec = sec, label = "$sec с") { cs = cs.copy(repeat = VoiceRepeat.Time(sec)); save() }
-            }
-            RepeatChip(cs, dist = 500 to 200, label = "0,5 км + 200 м") {
-                cs = cs.copy(repeat = VoiceRepeat.Distance(500, 200)); save()
-            }
-            RepeatChip(cs, dist = 1000 to 500, label = "1 км + 0,5 км") {
-                cs = cs.copy(repeat = VoiceRepeat.Distance(1000, 500)); save()
-            }
-            RepeatChip(cs, dist = 300 to 100, label = "300 м + 100 м") {
-                cs = cs.copy(repeat = VoiceRepeat.Distance(300, 100)); save()
+            listOf(30, 60).forEach { sec ->
+                val on = cs.repeat is VoiceRepeat.Time && (cs.repeat as VoiceRepeat.Time).intervalSec == sec
+                ChipDisabled(!withRepeats, on, "$sec с") { cs = cs.copy(repeat = VoiceRepeat.Time(sec)); save() }
             }
         }
+        val options = VoiceTriggers.repeatOptions(cs.distanceM)
+        val selected = (cs.repeat as? VoiceRepeat.Distance)?.steps?.toSet() ?: emptySet()
+        SmallCaps2(if (withRepeats) "ПОВТОРИТЬ ПО РАССТОЯНИЮ" else "ПО РАССТОЯНИЮ (ВЫКЛЮЧЕНО)")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.forEach { step ->
+                val on = step in selected
+                ChipDisabled(!withRepeats, on, distanceLabel(step)) { toggleStep(cs, step) { cs = it; save() } }
+            }
+        }
+    }
+}
+
+/** Сегментный переключатель «Без повторов | С повторами» с текстом внутри. */
+@Composable
+private fun SegToggle(offLabel: String, onLabel: String, on: Boolean, onPick: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Pst.bgSubtle, RoundedCornerShape(12.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        listOf(offLabel to false, onLabel to true).forEach { (label, value) ->
+            val selected = value == on
+            Text(
+                label,
+                style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                color = if (selected) Pst.onAccent else Pst.textMuted,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .background(if (selected) Pst.accent else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(10.dp))
+                    .clickable { onPick(value) }
+                    .padding(vertical = 8.dp),
+            )
+        }
+    }
+}
+
+/** Чип, деактивируемый общим переключателем повторов. */
+@Composable
+private fun ChipDisabled(disabled: Boolean, on: Boolean, label: String, onPick: () -> Unit) {
+    Text(
+        label,
+        style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+        color = if (disabled) Pst.textMuted else if (on) Pst.onAccent else Pst.text,
+        modifier = Modifier
+            .background(if (on && !disabled) Pst.accent else Pst.bgSubtle.copy(alpha = if (disabled) 0.55f else 1f), RoundedCornerShape(12.dp))
+            .then(if (disabled) Modifier else Modifier.clickable(onClick = onPick))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        maxLines = 1,
+    )
+}
+
+/** Мультивыбор шагов повторов — любое количество из доступных для главного расстояния. */
+private fun toggleStep(cs: VoiceCategorySettings, step: Int, set: (VoiceCategorySettings) -> Unit) {
+    val current = (cs.repeat as? VoiceRepeat.Distance)?.steps?.toMutableList() ?: mutableListOf()
+    if (step in current) {
+        current.remove(step)
+        // Сняли последний шаг — повторы нечему играть: остаёмся «с повторами» без шагов равнозначно «один раз».
+        set(cs.copy(repeat = if (current.isEmpty()) VoiceRepeat.Once else VoiceRepeat.Distance(current)))
+    } else {
+        current += step
+        set(cs.copy(repeat = VoiceRepeat.Distance(current.sortedDescending())))
     }
 }
 
 private fun distanceLabel(d: Int): String =
     if (d >= 1000) "${d / 1000.0}".replace('.', ',').removeSuffix(",0") + " км" else "$d м"
-
-/** Чип выбора: выбран, если совпадает политика повтора (любой из заданных вариантов). */
-@Composable
-private fun RepeatChip(
-    cs: VoiceCategorySettings,
-    once: Boolean = false,
-    timeSec: Int = 0,
-    dist: Pair<Int, Int>? = null,
-    label: String,
-    onPick: () -> Unit,
-) {
-    val on = when {
-        once -> cs.repeat is VoiceRepeat.Once
-        timeSec > 0 -> cs.repeat is VoiceRepeat.Time && (cs.repeat as VoiceRepeat.Time).intervalSec == timeSec
-        dist != null -> cs.repeat is VoiceRepeat.Distance &&
-            (cs.repeat as VoiceRepeat.Distance).step1M == dist.first &&
-            (cs.repeat as VoiceRepeat.Distance).step2M == dist.second
-        else -> false
-    }
-    Text(
-        label,
-        style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-        color = if (on) Pst.onAccent else Pst.text,
-        modifier = Modifier
-            .background(if (on) Pst.accent else Pst.bgSubtle, RoundedCornerShape(12.dp))
-            .clickable(onClick = onPick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        maxLines = 1,
-    )
-}
 
 @Composable
 private fun ChipRow(values: List<Int>, selected: Int, label: (Int) -> String, onPick: (Int) -> Unit) {

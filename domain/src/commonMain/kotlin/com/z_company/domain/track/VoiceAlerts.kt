@@ -19,10 +19,11 @@ sealed class VoiceRepeat {
     data class Time(val intervalSec: Int) : VoiceRepeat()
 
     /**
-     * По расстоянию: первый повтор, когда впереди осталось [step1M] м, второй — [step2M] (0 — нет).
-     * Например 500/200: «через 1500» при входе в дистанцию, потом «через 500», «через 200».
+     * По расстоянию: повторы, когда впереди осталось [steps] м (выбранные шаги; главный «за сколько предупреждать»
+     * задаётся отдельно в [VoiceCategorySettings.distanceM]). Например главный 1500 м и шаги [1000, 500]:
+     * «через 1500» при входе в дистанцию, потом «через 1000», «через 500».
      */
-    data class Distance(val step1M: Int, val step2M: Int = 0) : VoiceRepeat()
+    data class Distance(val steps: List<Int>) : VoiceRepeat()
 }
 
 /** Настройки одной категории (хранятся в SharedPreferences на Android). */
@@ -58,7 +59,7 @@ class VoiceRepeatState(private val settings: VoiceCategorySettings) {
                 else -> false
             }
             is VoiceRepeat.Distance -> {
-                val steps = listOf(r.step1M, r.step2M).filter { it > 0 }.sortedDescending()
+                val steps = r.steps.filter { it > 0 }.sortedDescending()
                 when {
                     !spoken -> { spokenSteps = 1; true }
                     spokenSteps <= steps.size && dM <= steps[spokenSteps - 1] -> { spokenSteps++; true }
@@ -84,6 +85,19 @@ object VoiceTriggers {
      * Порог стоянки, после которого при отправлении объявляется проба: [passenger] — 20 минут, остальные — 30. Миллисекунды.
      */
     fun dwellThresholdMs(passenger: Boolean): Long = (if (passenger) 20 else 30) * 60_000L
+
+    /**
+     * Доступные расстояния повторов для главного предупреждения [distanceM] (решение владельца): главное 500 м — повтор
+     * 200 м; 1 км — 500 и/или 300 м; 1,5 км — 1 км, 0,5, 0,3; 2 км — 1,5/1/0,5 км; 3 км — 2/1,5/1 км.
+     */
+    fun repeatOptions(distanceM: Int): List<Int> = when (distanceM) {
+        500 -> listOf(200)
+        1000 -> listOf(500, 300)
+        1500 -> listOf(1000, 500, 300)
+        2000 -> listOf(1500, 1000, 500)
+        3000 -> listOf(2000, 1500, 1000)
+        else -> emptyList()
+    }
 
     /**
      * Место опробования тормозов на перегоне впереди по ходу: первое по направлению движения.

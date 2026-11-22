@@ -39,7 +39,7 @@ class VoiceAlertsTest {
 
     // --- Distance steps ---
     @Test fun distanceSpeaksAtEntryAndSteps() {
-        val s = VoiceRepeatState(cat(1500, VoiceRepeat.Distance(500, 200)))
+        val s = VoiceRepeatState(cat(1500, VoiceRepeat.Distance(listOf(500, 200))))
         assertTrue(s.shouldSpeak(0, 1400.0))   // вход в зону
         assertFalse(s.shouldSpeak(100, 1000.0))
         assertTrue(s.shouldSpeak(200, 500.0))  // шаг 1
@@ -49,11 +49,20 @@ class VoiceAlertsTest {
     }
 
     @Test fun distanceResetsWhenOutOfZone() {
-        val s = VoiceRepeatState(cat(1000, VoiceRepeat.Distance(500)))
+        val s = VoiceRepeatState(cat(1000, VoiceRepeat.Distance(listOf(500))))
         assertTrue(s.shouldSpeak(0, 900.0))
         assertTrue(s.shouldSpeak(10, 2000.0).not())
         // снова вошёл — говорит как первый раз
         assertTrue(s.shouldSpeak(20, 800.0))
+    }
+
+    // --- доступные шаги повторов (решение владельца) ---
+    @Test fun repeatOptionsByMainDistance() {
+        assertEquals(listOf(200), VoiceTriggers.repeatOptions(500))
+        assertEquals(listOf(500, 300), VoiceTriggers.repeatOptions(1000))
+        assertEquals(listOf(1000, 500, 300), VoiceTriggers.repeatOptions(1500))
+        assertEquals(listOf(1500, 1000, 500), VoiceTriggers.repeatOptions(2000))
+        assertEquals(listOf(2000, 1500, 1000), VoiceTriggers.repeatOptions(3000))
     }
 
     // --- VoiceTriggers.brakeTestAhead ---

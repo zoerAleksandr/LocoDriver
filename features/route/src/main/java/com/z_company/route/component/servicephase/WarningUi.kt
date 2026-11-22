@@ -501,12 +501,22 @@ internal fun WarningVoiceDialog(model: ProfileModel, onDismiss: () -> Unit) {
                         }
                     }
                 }
-                SettingBlock("ПОВТОР") {
+                SettingBlock("ПОВТОР ПО ВРЕМЕНИ") {
                     listOf(
                         com.z_company.domain.track.VoiceRepeat.Once to "Один раз",
                         com.z_company.domain.track.VoiceRepeat.Time(15) to "15 с",
                         com.z_company.domain.track.VoiceRepeat.Time(30) to "30 с",
                         com.z_company.domain.track.VoiceRepeat.Time(60) to "60 с",
+                    ).forEach { (rep, t) ->
+                        val on = cs.repeat == rep
+                        Chip(t, on) { cs = cs.copy(repeat = rep); settings.setCategory(cat, cs) }
+                    }
+                }
+                SettingBlock("ПОВТОР ПО РАССТОЯНИЮ") {
+                    listOf(
+                        com.z_company.domain.track.VoiceRepeat.Distance(listOf(500)) to "500 м",
+                        com.z_company.domain.track.VoiceRepeat.Distance(listOf(500, 200)) to "500 м + 200 м",
+                        com.z_company.domain.track.VoiceRepeat.Distance(listOf(1000, 500)) to "1 км + 0,5 км",
                     ).forEach { (rep, t) ->
                         val on = cs.repeat == rep
                         Chip(t, on) { cs = cs.copy(repeat = rep); settings.setCategory(cat, cs) }

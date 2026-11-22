@@ -247,6 +247,23 @@ internal fun MapSettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 SettingsCard {
+                    // Вход в «Настройку голоса»: тот же экран, что и с профиля (кнопка с иконкой звука).
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Настройка голоса") { onOpenVoice() },
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Настройка голоса", style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+                            Text(
+                                "Озвучка: предупреждения ДУ-61, переезды, места опробования тормозов, постоянные скорости.",
+                                style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+                            )
+                        }
+                        PstIcon(PstIcons.ChevronRight, 18.dp, Pst.textMuted)
+                    }
+                }
+                SettingsCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Тема карты", style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -448,24 +465,6 @@ internal fun MapSettingsScreen(
                             style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp),
                             color = Pst.textMuted,
                         )
-                    }
-                }
-                SettingsCard {
-                    // Вход в «Настройку голоса»: тот же экран, что и с профиля (кнопка с иконкой звука).
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Настройка голоса") { onOpenVoice() },
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Настройка голоса", style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
-                            Text(
-                                "Озвучка: предупреждения ДУ-61, переезды, места опробования тормозов, постоянные скорости.",
-                                style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
-                            )
-                        }
-                        PstIcon(PstIcons.Speaker, 20.dp, Pst.text)
-                        PstIcon(PstIcons.ChevronRight, 18.dp, Pst.textMuted)
                     }
                 }
             }
