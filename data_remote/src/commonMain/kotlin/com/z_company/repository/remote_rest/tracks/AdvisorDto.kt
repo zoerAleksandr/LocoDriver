@@ -253,3 +253,55 @@ data class AltitudeContribResponse(
     val status: String = "",
     val dropped: Int = 0,
 )
+
+/** Стоянка поездки: прибытие/отправление (epoch ms). */
+@Serializable
+data class TripStopRequestDto(
+    val stationName: String,
+    val lat: Double,
+    val lon: Double,
+    val arrivedAt: Double,
+    val departedAt: Double? = null,
+)
+
+/** Событие выбора пути в расхождении (для оцифровки: какая ветка уже покрыта поездкой). */
+@Serializable
+data class TripChoiceRequestDto(
+    val divergenceId: String,
+    val trackId: String,
+    val atMs: Double,
+    val source: String = "auto",
+    val trackLabel: String? = null,
+)
+
+/**
+ * Поездка с телефона (POST /v1/advisor/trips). `points` - компактные массивы
+ * [tMs, lat, lon, speedKmh, altM, baroAltM|null, accM] - до 60 000 точек (потолок сервера).
+ * Запись и отправка только при включённом согласии №2 «Передавать обезличенные данные».
+ */
+@Serializable
+data class TripUploadRequestDto(
+    val tripId: String,
+    val platform: String = "android",
+    val startedAt: Double,
+    val endedAt: Double? = null,
+    val distanceKm: Double = 0.0,
+    val maxSpeedKmh: Double = 0.0,
+    val avgSpeedKmh: Double = 0.0,
+    val sectionId: String? = null,
+    val points: List<List<Double?>> = emptyList(),
+    val stops: List<TripStopRequestDto> = emptyList(),
+    val trainNumber: String? = null,
+    val reversed: Boolean? = null,
+    val trackChoices: List<TripChoiceRequestDto> = emptyList(),
+)
+
+/** `{tripId, accepted, pointsCount, sectionId?, sectionCreated?}`. */
+@Serializable
+data class TripUploadResponseDto(
+    val tripId: String = "",
+    val accepted: Boolean = false,
+    val pointsCount: Int = 0,
+    val sectionId: String? = null,
+    val sectionCreated: Boolean = false,
+)

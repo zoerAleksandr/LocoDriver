@@ -47,6 +47,8 @@ private class SpeedApi : AdvisorApi {
     override suspend fun graph(): AdvisorGraphDto = error("not needed")
     override suspend fun graphPath(fromStation: String, toStation: String): AdvisorGraphPathDto = error("not needed")
     override suspend fun postAltitudeContrib(token: String, body: AltitudeContribRequest): AltitudeContribResponse = error("not needed")
+    override suspend fun postTrip(token: String, body: TripUploadRequestDto): TripUploadResponseDto = error("not needed")
+
 }
 
 class PermanentSpeedSyncTest {

@@ -124,6 +124,13 @@ class AutoRecordManager(
     /** Запланировать отправку вклада зон (WorkManager в app) после сеанса «АВТО». */
     private val onGnssContrib: () -> Unit = {},
     /**
+     * Временное хранилище поездок для оцифровки (согласие №2, POST /v1/advisor/trips); null - запись
+     * поездок недоступна. Точки без прореживания, стоянки, выборы пути, направление и номер поезда.
+     */
+    private val tripStore: com.z_company.domain.trip.TripStore? = null,
+    /** Запланировать отправку поездки (WorkManager в app) после сеанса «АВТО». */
+    private val onTripUpload: () -> Unit = {},
+    /**
      * Журнал проследования ограничений (SCREEN_SPECS §6.9): на каждый фикс «АВТО» двигает записи поезда-цели.
      * Работает в фоне и без согласия №1 (координаты никуда не пишутся, в журнал идут время, скорость и км/пикет); null - выключено.
      */
@@ -611,6 +618,7 @@ class AutoRecordManager(
     private fun recordTrackPoint(p: GpsPoint) {
         recordAltitudeSample(p)
         recordGnssPoint(p)
+        recordTripPoint(p)
         val writer = trackWriter ?: return
         val consent = trackConsent?.saveTracks?.value == true
         val target = prefs.getString(KEY_TARGET, null)
@@ -658,6 +666,40 @@ class AutoRecordManager(
         }
     }
 
+    /**
+     * Точка поездкиadvisor_trip (согласие №2, независимо от №1): в [TripJournal] до конца сеанса,
+     * без прореживания - плотность GPS нужна для осей оцифровки. Согласие отозвано - ничего не пишется.
+     */
+    private fun recordTripPoint(p: GpsPoint) {
+        if (tripStore == null || trackConsent?.altitudeContrib?.value != true) return
+        try {
+            com.z_company.domain.trip.TripJournal.recordPoint(
+                com.z_company.domain.trip.TripPointSample(
+                    tMs = p.timeMs, lat = p.latitude, lon = p.longitude,
+                    speedKmh = p.speedKmh, altM = p.altitudeM,
+                    baroM = p.baroAltitudeM, accM = p.accuracyM?.toDouble(),
+                ),
+            )
+        } catch (e: Exception) {
+            e.sendToSentry("AutoRecordManager", "tripPoint") // без координат
+        }
+    }
+
+    /** Стоянка поездки: имя станции и место прибытия, отправление - парой (сбой не мешает записи «АВТО»). */
+    private fun recordTripStop(event: StopEvent, stationName: String?) {
+        if (tripStore == null || trackConsent?.altitudeContrib?.value != true) return
+        try {
+            when (event.type) {
+                com.z_company.domain.autorecord.StopEventType.ARRIVAL -> com.z_company.domain.trip.TripJournal.recordStopArrival(
+                    stationName ?: "Остановка", event.latitude, event.longitude, event.timeMs,
+                )
+                com.z_company.domain.autorecord.StopEventType.DEPARTURE -> com.z_company.domain.trip.TripJournal.recordStopDeparture(event.timeMs)
+            }
+        } catch (e: Exception) {
+            e.sendToSentry("AutoRecordManager", "tripStop") // без координат
+        }
+    }
+
     /** Сеанс закончен: плохие участки -> ячейки сетки -> временный файл для воркера. Пустой вклад не сохраняется и не отправляется. */
     private fun flushGnssSession() {
         val points = synchronized(gnssBuffer) { gnssBuffer.drain() }
@@ -690,9 +732,23 @@ class AutoRecordManager(
         restrictionRecorder?.reset()
         flushAltitudeSession()
         flushGnssSession()
+        flushTripSession()
         trackWriter?.let { synchronized(it) { it.reset() } }
         // Сеанс закончен — трек готов к отправке (воркер подождёт паузу без новых точек).
         if (trackConsent?.saveTracks?.value == true) runCatching { onTrackUpload() }
+    }
+
+    /** Сеанс закончен: накопленное — во временный файл поездки (если согласие №2 ещё действует). */
+    private fun flushTripSession() {
+        val store = tripStore ?: return
+        if (trackConsent?.altitudeContrib?.value != true) return
+        val session = com.z_company.domain.trip.TripJournal.drainSession(nowMs()) ?: return
+        try {
+            store.save(session)
+            runCatching { onTripUpload() }
+        } catch (e: Exception) {
+            e.sendToSentry("AutoRecordManager", "tripFlush") // без координат
+        }
     }
 
     /** Однократное предупреждение, если АВТО включено без согласия на сохранение трека. */
@@ -723,6 +779,7 @@ class AutoRecordManager(
             }
             if (!inDb) {
                 val name = stationNameFor(null, event)
+                recordTripStop(event, name)
                 if (withContext(Dispatchers.Main) { open!!.apply(event, name) }) return
             }
         }
@@ -760,7 +817,9 @@ class AutoRecordManager(
         // Фиксируем фактическую цель (создание нового поезда / fallback при удалённом запомненном).
         if (prefs.getString(KEY_TARGET, null) != train.trainId) saveTarget(train.trainId)
 
+        com.z_company.domain.trip.TripJournal.setTrainNumber(train.number)
         val name = stationNameFor(train, event)
+        recordTripStop(event, name)
 
         val openForm = editor
         if (openForm != null && openForm.trainId == train.trainId) {

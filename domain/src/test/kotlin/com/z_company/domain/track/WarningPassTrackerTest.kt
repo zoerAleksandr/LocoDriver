@@ -93,13 +93,16 @@ class WarningPassTrackerTest {
     @Test
     fun speech_queue_orders_enter_ahead_exit_no_more() {
         val q = WarningSpeechQueue()
-        q.add(WARNING_SPEECH_NO_MORE, WarningSpeechPriority.NO_MORE)
-        q.add("выход", WarningSpeechPriority.EXIT)
-        q.add("впереди 1", WarningSpeechPriority.AHEAD)
-        q.add("заход", WarningSpeechPriority.ENTER)
-        q.add("впереди 2", WarningSpeechPriority.AHEAD)
-        q.add("впереди 1", WarningSpeechPriority.AHEAD) // дубль не добавляется
-        assertEquals(listOf("заход", "впереди 1", "впереди 2", "выход", WARNING_SPEECH_NO_MORE), generateSequence { q.poll() }.toList())
+        q.add(WarnPhrase(emptyList(), WARNING_SPEECH_NO_MORE), WarningSpeechPriority.NO_MORE)
+        q.add(WarnPhrase(emptyList(), "выход"), WarningSpeechPriority.EXIT)
+        q.add(WarnPhrase(emptyList(), "впереди 1"), WarningSpeechPriority.AHEAD)
+        q.add(WarnPhrase(emptyList(), "заход"), WarningSpeechPriority.ENTER)
+        q.add(WarnPhrase(emptyList(), "впереди 2"), WarningSpeechPriority.AHEAD)
+        q.add(WarnPhrase(emptyList(), "впереди 1"), WarningSpeechPriority.AHEAD) // дубль не добавляется
+        assertEquals(
+            listOf("заход", "впереди 1", "впереди 2", "выход", WARNING_SPEECH_NO_MORE),
+            generateSequence { q.poll() }.toList().map { it.text },
+        )
         assertNull(q.poll())
     }
 

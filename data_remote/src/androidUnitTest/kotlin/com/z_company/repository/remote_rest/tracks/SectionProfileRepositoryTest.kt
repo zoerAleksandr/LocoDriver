@@ -66,6 +66,8 @@ private class ProfileApi : AdvisorApi {
     override suspend fun graphPath(fromStation: String, toStation: String) = AdvisorGraphPathDto()
 
     override suspend fun postAltitudeContrib(token: String, body: AltitudeContribRequest) = error("not used")
+    override suspend fun postTrip(token: String, body: TripUploadRequestDto): TripUploadResponseDto = error("not needed")
+
 }
 
 class SectionProfileRepositoryTest {

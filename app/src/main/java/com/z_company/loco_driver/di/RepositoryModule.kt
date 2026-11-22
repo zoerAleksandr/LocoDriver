@@ -201,6 +201,8 @@ val repositoryModule = module {
             onAltitudeContrib = { com.z_company.loco_driver.track.AltitudeContribScheduler.enqueue(androidContext()) },
             gnssStore = get(),
             onGnssContrib = { com.z_company.loco_driver.track.GnssZoneContribScheduler.enqueue(androidContext()) },
+            tripStore = get(),
+            onTripUpload = { com.z_company.loco_driver.track.TripUploadScheduler.enqueue(androidContext()) },
             restrictionRecorder = get(),
         )
     }
@@ -232,6 +234,10 @@ val repositoryModule = module {
                     // Отзыв №2: накопленные, но не отправленные точки удаляем, отправку отменяем.
                     com.z_company.loco_driver.track.AltitudeContribScheduler.cancel(androidContext())
                     get<com.z_company.domain.track.AltitudeContribStore>().clear()
+                    // Поездкаadvisor_trip живёт под тем же согласием: буфер сеанса забыть, отправку отменить.
+                    com.z_company.domain.trip.TripJournal.clearSession()
+                    com.z_company.loco_driver.track.TripUploadScheduler.cancel(androidContext())
+                    get<com.z_company.domain.trip.TripStore>().clear()
                 }
             },
         )
@@ -239,6 +245,18 @@ val repositoryModule = module {
     // Вклад высот (согласие №2): временные точки сеанса (не Track.db), кэш осей участков, отправка.
     single<com.z_company.domain.track.AltitudeContribStore> {
         com.z_company.route.autorecord.FileAltitudeContribStore(java.io.File(androidContext().filesDir, "altitude_contrib"))
+    }
+    // Поездкаadvisor_trip (согласие №2): временный файл до успешной отправки, отправитель.
+    single<com.z_company.domain.trip.TripStore> {
+        com.z_company.route.autorecord.FileTripStore(java.io.File(androidContext().filesDir, "trip_uploads"))
+    }
+    single {
+        bindAdvisorToken(get(), androidContext())
+        com.z_company.repository.remote_rest.tracks.TripContributor(
+            api = RemoteRestClient.advisorApi,
+            store = get(),
+            settings = get<com.z_company.route.autorecord.TrackConsentStore>(),
+        )
     }
     single<com.z_company.domain.track.AxisCache> {
         com.z_company.route.autorecord.FileAxisCache(java.io.File(androidContext().cacheDir, "advisor_axes"))

@@ -276,6 +276,8 @@ class StartApp : Application() {
                     .setConstraints(constraints)
                     .build(),
             )
+        // Поездкаadvisor_trip (согласие №2): дослать накопленное без сети — при старте и после сеанса «АВТО».
+        com.z_company.loco_driver.track.TripUploadScheduler.enqueue(this)
         WorkManager.getInstance(this)
             .enqueueUniquePeriodicWork(
                 "diagnostics_upload_periodic",

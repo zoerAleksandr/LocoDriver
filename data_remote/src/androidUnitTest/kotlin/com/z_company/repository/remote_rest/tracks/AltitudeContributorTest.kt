@@ -58,6 +58,8 @@ private class FakeAdvisorApi : AdvisorApi {
         posted += body
         return AltitudeContribResponse(true, if (seenIds.add(body.contribId)) "stored" else "duplicate")
     }
+
+    override suspend fun postTrip(token: String, body: TripUploadRequestDto): TripUploadResponseDto = error("not needed")
 }
 
 private class MemStore : AltitudeContribStore {

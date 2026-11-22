@@ -37,6 +37,9 @@ interface AdvisorApi {
 
     /** [token] - полный заголовок `Bearer ...`. */
     suspend fun postAltitudeContrib(token: String, body: AltitudeContribRequest): AltitudeContribResponse
+
+    /** Поездка с телефона (`POST /v1/advisor/trips`); сервер делает upsert по [TripUploadRequestDto.tripId]. */
+    suspend fun postTrip(token: String, body: TripUploadRequestDto): TripUploadResponseDto
 }
 
 class KtorAdvisorApi(
@@ -173,6 +176,14 @@ class KtorAdvisorApi(
 
     override suspend fun postAltitudeContrib(token: String, body: AltitudeContribRequest): AltitudeContribResponse = call {
         client.post("v1/advisor/altitude-contrib") {
+            contentType(ContentType.Application.Json)
+            header("Authorization", token)
+            setBody(body)
+        }.body()
+    }
+
+    override suspend fun postTrip(token: String, body: TripUploadRequestDto): TripUploadResponseDto = call {
+        client.post("v1/advisor/trips") {
             contentType(ContentType.Application.Json)
             header("Authorization", token)
             setBody(body)
