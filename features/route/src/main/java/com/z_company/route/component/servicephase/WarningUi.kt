@@ -467,14 +467,13 @@ internal fun WarningOfferDialog(model: ProfileModel) {
     }
 }
 
-/** «Голос предупреждений» (шторка): включение, за сколько метров, как часто повторять, голос и скорость речи. */
+/** «Голос ДУ-61» (шторка): категория ДУ-61 из «Настройки голоса» — включение, за сколько метров, повтор, голос и скорость речи. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun WarningVoiceDialog(model: ProfileModel, onDismiss: () -> Unit) {
     val settings = model.voiceSettings ?: run { onDismiss(); return }
-    var enabled by remember { mutableStateOf(settings.enabled) }
-    var distance by remember { mutableStateOf(settings.distanceM) }
-    var repeat by remember { mutableStateOf(settings.repeatSec) }
+    val cat = com.z_company.domain.track.VoiceCategory.DU61
+    var cs by remember { mutableStateOf(settings.category(cat)) }
     var rate by remember { mutableStateOf(settings.rate) }
     var voiceName by remember { mutableStateOf(settings.voiceName) }
     val voices = remember { model.voices() }
@@ -492,17 +491,25 @@ internal fun WarningVoiceDialog(model: ProfileModel, onDismiss: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Chip("Озвучка включена", enabled) { enabled = true; settings.enabled = true }
-                    Chip("Выключена", !enabled) { enabled = false; settings.enabled = false }
+                    Chip("Озвучка включена", cs.enabled) { cs = cs.copy(enabled = true); settings.setCategory(cat, cs) }
+                    Chip("Выключена", !cs.enabled) { cs = cs.copy(enabled = false); settings.setCategory(cat, cs) }
                 }
                 SettingBlock("ЗА СКОЛЬКО ДО МЕСТА") {
                     listOf(500, 1000, 1500, 2000, 3000).forEach { d ->
-                        Chip(if (d >= 1000) "${d / 1000.0}".replace('.', ',').removeSuffix(",0") + " км" else "$d м", distance == d) { distance = d; settings.distanceM = d }
+                        Chip(if (d >= 1000) "${d / 1000.0}".replace('.', ',').removeSuffix(",0") + " км" else "$d м", cs.distanceM == d) {
+                            cs = cs.copy(distanceM = d); settings.setCategory(cat, cs)
+                        }
                     }
                 }
                 SettingBlock("ПОВТОР") {
-                    listOf(0 to "Один раз", 15 to "15 с", 30 to "30 с", 60 to "60 с").forEach { (s, t) ->
-                        Chip(t, repeat == s) { repeat = s; settings.repeatSec = s }
+                    listOf(
+                        com.z_company.domain.track.VoiceRepeat.Once to "Один раз",
+                        com.z_company.domain.track.VoiceRepeat.Time(15) to "15 с",
+                        com.z_company.domain.track.VoiceRepeat.Time(30) to "30 с",
+                        com.z_company.domain.track.VoiceRepeat.Time(60) to "60 с",
+                    ).forEach { (rep, t) ->
+                        val on = cs.repeat == rep
+                        Chip(t, on) { cs = cs.copy(repeat = rep); settings.setCategory(cat, cs) }
                     }
                 }
                 SettingBlock("СКОРОСТЬ РЕЧИ") {
@@ -518,7 +525,7 @@ internal fun WarningVoiceDialog(model: ProfileModel, onDismiss: () -> Unit) {
                 }
                 if (voices.isEmpty()) {
                     Text(
-                        "Русские голоса не найдены. Установите синтез речи Google и русский голос в настройках Android.",
+                        "Русские голоса не найдены — предзаписанные оповещения будут играть и без синтеза речи.",
                         style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted,
                     )
                 }

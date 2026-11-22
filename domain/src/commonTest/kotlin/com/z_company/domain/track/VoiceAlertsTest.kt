@@ -1,0 +1,94 @@
+package com.z_company.domain.track
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class VoiceAlertsTest {
+    private fun cat(distanceM: Int = 1500, repeat: VoiceRepeat): VoiceCategorySettings =
+        VoiceCategorySettings(enabled = true, distanceM = distanceM, repeat = repeat)
+
+    // --- VoiceRepeatState: Once ---
+    @Test fun onceSpeaksOnlyFirstTime() {
+        val s = VoiceRepeatState(cat(1000, VoiceRepeat.Once))
+        assertTrue(s.shouldSpeak(0, 900.0))
+        assertFalse(s.shouldSpeak(1000, 800.0))
+        // ушёл за зону (сброс), снова вошёл — говорит заново
+        assertFalse(s.shouldSpeak(2000, 2000.0))
+        assertTrue(s.shouldSpeak(3000, 900.0))
+        assertFalse(s.shouldSpeak(4000, 500.0))
+    }
+
+    // --- Time ---
+    @Test fun timeRepeatsEveryInterval() {
+        val s = VoiceRepeatState(cat(1500, VoiceRepeat.Time(30)))
+        assertTrue(s.shouldSpeak(0, 1400.0))
+        assertFalse(s.shouldSpeak(10_000, 1200.0))
+        assertTrue(s.shouldSpeak(30_100, 1000.0))
+        assertFalse(s.shouldSpeak(40_000, 900.0))
+        assertTrue(s.shouldSpeak(60_500, 800.0))
+    }
+
+    @Test fun timeZeroSpeaksEveryTick() {
+        val s = VoiceRepeatState(cat(1500, VoiceRepeat.Time(0)))
+        assertTrue(s.shouldSpeak(0, 1400.0))
+        assertTrue(s.shouldSpeak(1, 1300.0))
+    }
+
+    // --- Distance steps ---
+    @Test fun distanceSpeaksAtEntryAndSteps() {
+        val s = VoiceRepeatState(cat(1500, VoiceRepeat.Distance(500, 200)))
+        assertTrue(s.shouldSpeak(0, 1400.0))   // вход в зону
+        assertFalse(s.shouldSpeak(100, 1000.0))
+        assertTrue(s.shouldSpeak(200, 500.0))  // шаг 1
+        assertFalse(s.shouldSpeak(300, 400.0))
+        assertTrue(s.shouldSpeak(400, 200.0))  // шаг 2
+        assertFalse(s.shouldSpeak(500, 150.0))
+    }
+
+    @Test fun distanceResetsWhenOutOfZone() {
+        val s = VoiceRepeatState(cat(1000, VoiceRepeat.Distance(500)))
+        assertTrue(s.shouldSpeak(0, 900.0))
+        assertTrue(s.shouldSpeak(10, 2000.0).not())
+        // снова вошёл — говорит как первый раз
+        assertTrue(s.shouldSpeak(20, 800.0))
+    }
+
+    // --- VoiceTriggers.brakeTestAhead ---
+    private fun test(km: Double, dir: BrakeTestDirection = BrakeTestDirection.FORWARD) =
+        SectionBrakeTest(km = km, direction = dir)
+
+    @Test fun brakeTestAheadPicksNearestInDirection() {
+        val tests = listOf(test(1.0, BrakeTestDirection.REVERSE), test(3.0), test(7.0, BrakeTestDirection.REVERSE))
+        assertEquals(3.0, VoiceTriggers.brakeTestAhead(tests, 2.0, dir = 1)?.km)
+        assertEquals(1.0, VoiceTriggers.brakeTestAhead(tests, 2.0, dir = -1)?.km)
+        assertNull(VoiceTriggers.brakeTestAhead(tests, 8.0, dir = 1))
+    }
+
+    @Test fun brakeTestAheadHonorsUnassignedAndDirection() {
+        // UNASSIGNED «не показывается» — не озвучивается ни в одном направлении.
+        val tests = listOf(test(5.0, BrakeTestDirection.REVERSE), test(9.0, BrakeTestDirection.UNASSIGNED))
+        assertNull(VoiceTriggers.brakeTestAhead(tests, 0.0, dir = 1))
+        assertEquals(5.0, VoiceTriggers.brakeTestAhead(tests, 8.0, dir = -1)?.km)
+    }
+
+    // --- формулировка пробы по стоянке ---
+    @Test fun departurePhraseByDwell() {
+        val marks = listOf(KmMark(km = 76.0, kmAbs = 76.0, dir = 1, strict = true))
+        val t = test(76.4, BrakeTestDirection.UNASSIGNED)
+        val longDwell = VoiceTriggers.brakeDeparturePhrase(31 * 60_000L, passenger = false, test = t, kmMarks = marks)
+        val shortDwell = VoiceTriggers.brakeDeparturePhrase(5 * 60_000L, passenger = false, test = t, kmMarks = marks)
+        val passenger = VoiceTriggers.brakeDeparturePhrase(21 * 60_000L, passenger = true, test = t, kmMarks = marks)
+        assertTrue("после отправления" in longDwell?.text.orEmpty())
+        assertTrue("сокращенного" in shortDwell?.text.orEmpty())
+        assertTrue("после отправления" in passenger?.text.orEmpty())
+    }
+
+    // --- порог стоянки ---
+    @Test fun dwellThresholds() {
+        assertEquals(30 * 60_000L, VoiceTriggers.dwellThresholdMs(passenger = false))
+        assertEquals(20 * 60_000L, VoiceTriggers.dwellThresholdMs(passenger = true))
+    }
+}

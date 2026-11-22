@@ -15,6 +15,9 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import com.z_company.domain.track.TrackWarning
+import com.z_company.domain.track.VoiceCategory
+import com.z_company.domain.track.VoiceCategorySettings
+import com.z_company.domain.track.VoiceRepeat
 import com.z_company.domain.track.WarnFragmentTexts
 import com.z_company.domain.track.WarnPhrase
 import com.z_company.domain.track.WarnPhrases
@@ -129,6 +132,49 @@ internal class WarningVoiceSettings(context: Context) {
     var rate: Float
         get() = prefs.getFloat("rate", 1.0f)
         set(v) { prefs.edit().putFloat("rate", v).apply() }
+
+    /** Настройки категории ([VoiceCategory]): переключатель, дистанция, политика повтора. */
+    fun category(c: VoiceCategory): VoiceCategorySettings {
+        val p = "cat.${c.name}"
+        val enabled = prefs.getBoolean("$p.on", true)
+        val distance = prefs.getInt("$p.dist", defaultDistance(c))
+        val repeat: VoiceRepeat = when (prefs.getString("$p.rep", null)) {
+            "time" -> VoiceRepeat.Time(prefs.getInt("$p.repTime", 30))
+            "dist" -> VoiceRepeat.Distance(prefs.getInt("$p.repD1", 500), prefs.getInt("$p.repD2", 200))
+            else -> defaultRepeat(c)
+        }
+        return VoiceCategorySettings(enabled, distance, repeat)
+    }
+
+    fun setCategory(c: VoiceCategory, s: VoiceCategorySettings) {
+        val p = "cat.${c.name}"
+        val e = prefs.edit()
+            .putBoolean("$p.on", s.enabled)
+            .putInt("$p.dist", s.distanceM)
+            .putString("$p.rep", when (s.repeat) {
+                VoiceRepeat.Once -> "once"
+                is VoiceRepeat.Time -> "time"
+                is VoiceRepeat.Distance -> "dist"
+            })
+        when (val r = s.repeat) {
+            is VoiceRepeat.Time -> e.putInt("$p.repTime", r.intervalSec)
+            is VoiceRepeat.Distance -> e.putInt("$p.repD1", r.step1M).putInt("$p.repD2", r.step2M)
+            VoiceRepeat.Once -> Unit
+        }
+        e.apply()
+    }
+
+    /** Дистанция по умолчанию: у переездов короче (раньше было за 1000 м), у остальных 1500 м. */
+    private fun defaultDistance(c: VoiceCategory) = when (c) {
+        VoiceCategory.CROSSINGS -> 1000
+        else -> 1500
+    }
+
+    /** Повтор по умолчанию: ДУ-61 - по времени, как раньше; остальное - один раз за подход. */
+    private fun defaultRepeat(c: VoiceCategory): VoiceRepeat = when (c) {
+        VoiceCategory.DU61 -> VoiceRepeat.Time(30)
+        else -> VoiceRepeat.Once
+    }
 }
 
 /**

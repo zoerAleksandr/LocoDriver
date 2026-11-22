@@ -35,10 +35,9 @@ object WarnPhrases {
         return keys
     }
 
-    // --- порядковая последняя часть: им.п. (ord_) / предл.п. (ordp_) ---
-    private fun ordinalParts(n: Int, prep: Boolean): List<String> {
+    // --- порядковая последняя часть: им.п. (ord_) / предл.п. (ordp_) / род.п. (ordg_) ---
+    private fun ordinalParts(n: Int, prefix: String): List<String> {
         require(n in 1..9999) { "число вне диапазона: $n" }
-        val p = if (prep) "ordp" else "ord"
         val keys = ArrayList<String>()
         var rest = n
         val t = rest / 1000
@@ -47,24 +46,25 @@ object WarnPhrases {
         val h = rest / 100
         rest %= 100
         if (h > 0) {
-            if (rest == 0) keys += "${p}_${h}00" else keys += "card_${h}00"
+            if (rest == 0) keys += "${prefix}_${h}00" else keys += "card_${h}00"
         }
         if (rest >= 10) {
             if (rest < 20) {
-                keys += "${p}_$rest"
+                keys += "${prefix}_$rest"
                 rest = 0
             } else {
                 val d = rest / 10
                 rest %= 10
-                if (rest == 0) keys += "${p}_${d * 10}" else keys += "card_${d * 10}"
+                if (rest == 0) keys += "${prefix}_${d * 10}" else keys += "card_${d * 10}"
             }
         }
-        if (rest > 0) keys += "${p}_$rest"
+        if (rest > 0) keys += "${prefix}_$rest"
         return keys
     }
 
-    private fun ordinalNom(n: Int) = ordinalParts(n, prep = false)
-    private fun ordinalPrep(n: Int) = ordinalParts(n, prep = true)
+    private fun ordinalNom(n: Int) = ordinalParts(n, "ord")
+    private fun ordinalPrep(n: Int) = ordinalParts(n, "ordp")
+    private fun ordinalGen(n: Int) = ordinalParts(n, "ordg")
 
     /** «метр/метра/метров» → ключ фрагмента. */
     private fun meterWordKey(n: Int): String {
@@ -176,6 +176,19 @@ object WarnPhrases {
     fun constChange(distKm: Int, old: Int, new: Int): WarnPhrase =
         phrase(listOf("const_change_head") + cardParts(distKm) + kilometerWordKey(distKm) + "const_change_mid" +
             cardParts(old) + "const_change_tail" + cardParts(new) + "kmh")
+
+    /** «Через N метров изменение постоянной скорости…» (N < 1000). */
+    fun constChangeM(meters: Int, old: Int, new: Int): WarnPhrase =
+        phrase(listOf("const_change_head") + cardParts(meters) + meterWordKey(meters) + "const_change_mid" +
+            cardParts(old) + "const_change_tail" + cardParts(new) + "kmh")
+
+    /**
+     * Первый участок перегона с несколькими зонами: «На этом перегоне постоянная скорость шестьдесят километров в час
+     * до сорок пятого километра, пятого пикета, далее сорок километров в час».
+     */
+    fun constZone(km: Int, pk: Int, s1: Int, s2: Int): WarnPhrase =
+        phrase(listOf("const_speed_head") + cardParts(s1) + "kmh" + "do" + ordinalGen(km) + "km_gen" +
+            ordinalGen(pk) + "picket_gen" + "dalee" + cardParts(s2) + "kmh")
 
     /** «Впереди ограничение скорости. S километров в час. K километр P пикет» (пикет опционален). */
     fun speedLimit(km: Int, pk: Int? = null, speed: Int? = null): WarnPhrase {

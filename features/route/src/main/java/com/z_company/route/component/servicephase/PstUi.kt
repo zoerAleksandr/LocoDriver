@@ -208,6 +208,8 @@ internal object PstIcons {
     /** «Предупреждения»: треугольник с восклицательным знаком. */
     val Warning = strokeIcon("warning", "M12 3L2 21h20z", "M12 10v5M12 18v.5")
     val Edit = strokeIcon("edit", "M4 20h4L18.5 9.5a2.12 2.12 0 0 0-3-3L5 17v3z", "M13.5 6.5l3 3")
+    /** «Настройка голоса»: динамик. */
+    val Speaker = strokeIcon("speaker", "M4 10v4h4l5 4V6l-5 4z", "M16.5 8.5a5 5 0 0 1 0 7")
 }
 
 @Composable

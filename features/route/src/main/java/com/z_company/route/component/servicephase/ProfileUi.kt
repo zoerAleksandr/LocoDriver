@@ -970,6 +970,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
     var manualFrom by rememberSaveable { mutableStateOf(0f) }
     var showWarnings by rememberSaveable { mutableStateOf(false) }
     var showVoice by rememberSaveable { mutableStateOf(false) }
+    var showVoiceAlerts by rememberSaveable { mutableStateOf(false) }
     var warnHint by remember { mutableStateOf(false) }
     var showSpeedHint by remember { mutableStateOf(false) }
     Dialog(
@@ -1068,6 +1069,14 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                         .clickable(onClickLabel = "ДУ-61") { if (canWarn) showWarnings = true else warnHint = !warnHint },
                     contentAlignment = Alignment.Center,
                 ) { PstIcon(PstIcons.Warning, 20.dp, if (canWarn) Pst.text else Pst.textMuted) }
+                // «Настройка голоса»: тот же экран, что из настроек карты.
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(Pst.bgSubtle, RoundedCornerShape(12.dp))
+                        .clickable(onClickLabel = "Настройка голоса") { showVoiceAlerts = true },
+                    contentAlignment = Alignment.Center,
+                ) { PstIcon(PstIcons.Speaker, 20.dp, Pst.text) }
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
@@ -1186,6 +1195,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
     if (showPicker) SectionPickerDialog(model, onDismiss = { showPicker = false })
     if (showWarnings) WarningsDialog(model, onVoice = { showVoice = true }, onDismiss = { showWarnings = false }, leg = leg)
     if (showVoice) WarningVoiceDialog(model, onDismiss = { showVoice = false })
+    if (showVoiceAlerts) VoiceAlertsScreen(onDismiss = { showVoiceAlerts = false })
     WarningEditDialog(model)
 }
 

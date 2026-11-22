@@ -355,6 +355,7 @@ internal fun TrainMapScreen(
         var ride by rememberSaveable { mutableStateOf(true) }
         var rideBeforeGesture by remember { mutableStateOf(false) }
         var showSettings by rememberSaveable { mutableStateOf(false) }
+        var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
         var showProfileFull by rememberSaveable { mutableStateOf(false) }
         val sensitivity by TrainMapPrefs.sensitivity(context).collectAsState()
         val profileVisible by TrainMapPrefs.profileVisible(context).collectAsState()
@@ -2165,9 +2166,11 @@ internal fun TrainMapScreen(
                     onMapTheme = { TrainMapPrefs.setMapTheme(context, it) },
                     morePathsAtLowZoom = morePathsAtLowZoom,
                     onMorePathsAtLowZoomChange = { TrainMapPrefs.setMorePaths(context, it) },
+                    onOpenVoice = { showSettings = false; showVoiceSettings = true },
                     onDismiss = { showSettings = false },
                 )
             }
+            if (showVoiceSettings) VoiceAlertsScreen(onDismiss = { showVoiceSettings = false })
             if (showProfileFull) ProfileFullScreen(profileModel, onDismiss = { showProfileFull = false }, leg = leg, gnss = gnssNow, speedKmh = if (!viewOnly && liveFreshTop) liveSpeed else null)
             WarningOfferDialog(profileModel)
             if (!showProfileFull) WarningEditDialog(profileModel)
