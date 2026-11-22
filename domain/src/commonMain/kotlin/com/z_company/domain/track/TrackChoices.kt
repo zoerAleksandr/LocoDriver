@@ -72,6 +72,30 @@ data class UpcomingTrackChoice(
     val selected: TrackChoice?,
 )
 
+/** Номер основной оси известен, только если разметка покрывает всё расхождение. */
+fun SectionProfile.inventoryFor(divergence: SectionTrackDivergence): SectionTrackInventoryRange? =
+    trackRanges.firstOrNull { it.fromKm <= divergence.fromKm && it.toKm >= divergence.toKm }
+
+/**
+ * Основная ось участвует в выборе под номером физического пути. Её профиль уже есть
+ * в участке, поэтому старая отдельная запись с таким же номером не нужна для выбора.
+ */
+fun SectionProfile.trackChoiceRules(divergence: SectionTrackDivergence, reversed: Boolean): TrackChoiceRules {
+    val rules = if (reversed) divergence.reverse else divergence.forward
+    val range = inventoryFor(divergence) ?: return rules
+    val baseLabel = range.baseTrack ?: return rules
+    val baseId = generateSequence("__base") { "_$it" }.first { it !in divergence.tracks }
+    val baseChoice = TrackChoice(baseId, baseLabel, TrainParity.entries.toSet())
+    val choices = listOf(baseChoice) + rules.choices.filterNot { it.label == baseLabel }
+    val inventoryDefaults = if (reversed) range.reverseDefaults else range.forwardDefaults
+    val defaults = TrainParity.entries.mapNotNull { parity ->
+        val configured = rules.defaults[parity]?.let { id -> rules.choices.firstOrNull { it.id == id } }
+        val label = configured?.label ?: inventoryDefaults[if (parity == TrainParity.EVEN) "even" else "odd"]
+        choices.firstOrNull { it.label == label && parity in it.allowedParities }?.let { parity to it.id }
+    }.toMap()
+    return TrackChoiceRules(choices, defaults)
+}
+
 fun upcomingTrackChoice(
     section: SectionProfile,
     positionKm: Double,
@@ -83,7 +107,7 @@ fun upcomingTrackChoice(
     return section.trackDivergences.mapNotNull { divergence ->
         val distance = if (reversed) positionKm - divergence.toKm else divergence.fromKm - positionKm
         if (distance < 0) return@mapNotNull null
-        val rules = if (reversed) divergence.reverse else divergence.forward
+        val rules = section.trackChoiceRules(divergence, reversed)
         val choices = rules.available(parity)
         UpcomingTrackChoice(divergence, distance, choices, rules.select(parity, manualSelections[divergence.id]))
     }.minByOrNull { it.distanceKm }

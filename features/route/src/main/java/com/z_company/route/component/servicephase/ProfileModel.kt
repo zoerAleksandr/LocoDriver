@@ -12,6 +12,8 @@ import com.z_company.domain.track.ActiveTrackChoice
 import com.z_company.domain.track.AlternativeRouteComposer
 import com.z_company.domain.track.TrackChoice
 import com.z_company.domain.track.TrackChoiceCoordinator
+import com.z_company.domain.track.inventoryFor
+import com.z_company.domain.track.trackChoiceRules
 import com.z_company.domain.track.resolveTrackInventory
 import com.z_company.domain.track.profileAvailable
 import com.z_company.domain.track.TrainParity
@@ -384,7 +386,8 @@ internal class ProfileModel(
         val projection = base.axis.locator.project(fix.latitude, fix.longitude)
         val positionKm = projection?.takeIf { it.offsetM <= 100.0 }?.kmM?.div(1000)
         val alternativeInside = base.trackDivergences.firstOrNull { d ->
-            d.tracks.values.any { route ->
+            base.trackChoiceRules(d, reversed).available(parity).any { choice ->
+                val route = d.tracks[choice.id] ?: return@any false
                 val hit = route.profile.axis.locator.project(fix.latitude, fix.longitude)
                 hit != null && hit.offsetM <= 30.0 && hit.kmM > 100 && hit.kmM < route.profile.lengthKm * 1000 - 100
             }
@@ -394,22 +397,26 @@ internal class ProfileModel(
             else alternativeInside != null && r.fromKm <= alternativeInside.fromKm && r.toKm >= alternativeInside.toKm
         } ?: base.trackRanges.firstOrNull() // Позиция не определена - показываем первый отрезок (базовый путь), экран не пустой
         inventoryUnavailable = base.trackRanges.isNotEmpty() && positionKm == null && alternativeInside == null
+        val divergence = result.divergence
         inventoryView = range?.let { r ->
+            val manual = inventoryManual?.takeIf { it.first == base.id }?.second?.takeIf { it in r.labels }
+            val selectionInZone = divergence != null && base.inventoryFor(divergence) == r
+            val activeLabel = result.choices.firstOrNull { it.id == result.active?.trackId }?.label
             val selection = resolveTrackInventory(r, reversed, if (directionKnown) parity else null,
-                inventoryManual?.takeIf { it.first == base.id }?.second?.takeIf { it in r.labels })
-            val divergence = result.divergence
-            val match = divergence?.let { d -> result.choices.firstOrNull { it.label == selection.selected && it.id in d.tracks } }
-            if (match != null) {
+                manual ?: activeLabel?.takeIf { selectionInZone && it in r.labels }, directionKnown = directionKnown)
+            val match = result.choices.firstOrNull {
+                it.label == selection.selected && (selectionInZone || it.id in divergence?.tracks.orEmpty())
+            }
+            if (match != null && divergence != null) {
                 activeTrackChoice = ActiveTrackChoice(base.id, divergence.id, match.id, reversed, train?.id, train?.number)
                 unresolvedTrackInside = false
             }
-            val insideBranch = divergence != null && match != null &&
+            val insideBranch = divergence != null && match != null && match.id in divergence.tracks &&
                 (positionKm != null && positionKm >= divergence.fromKm && positionKm <= divergence.toKm || alternativeInside?.id == divergence.id)
             inventoryUnavailable = !selection.profileAvailable(insideBranch)
             InventoryView(selection.labels, selection.selected, r.baseTrack, r.sharedProfile,
                 r.sharedProfile && selection.selected != null && selection.selected != r.baseTrack && !insideBranch)
         }
-        val divergence = result.divergence
         if (divergence == null) {
             trackChoiceView = null
             return

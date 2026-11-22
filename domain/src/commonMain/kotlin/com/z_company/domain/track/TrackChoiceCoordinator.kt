@@ -31,16 +31,16 @@ object TrackChoiceCoordinator {
         var active = previous
         if (active != null) {
             val d = section.trackDivergences.firstOrNull { it.id == active.divergenceId }
-            val rules = d?.let { if (reversed) it.reverse else it.forward }
+            val rules = d?.let { section.trackChoiceRules(it, reversed) }
             if (active.sectionId != section.id || active.reversed != reversed || active.trainId != trainId ||
-                active.trainNumber != trainNumber || d == null || active.trackId !in d.tracks ||
+                active.trainNumber != trainNumber || d == null ||
                 rules?.available(parity)?.none { it.id == active.trackId } != false ||
                 hasExitedTrackDivergence(active, section, projection?.kmM?.div(1000), projection?.offsetM, accuracyM)
             ) active = null
         }
         if (active != null) {
             val divergence = section.trackDivergences.first { it.id == active.divergenceId }
-            val rules = if (reversed) divergence.reverse else divergence.forward
+            val rules = section.trackChoiceRules(divergence, reversed)
             val distance = if (projection == null) 0.0 else (if (reversed) projection.kmM / 1000.0 - divergence.toKm
                 else divergence.fromKm - projection.kmM / 1000.0).coerceAtLeast(0.0)
             return TrackChoiceDecision(active, divergence, distance, rules.available(parity), true, false)
@@ -51,7 +51,8 @@ object TrackChoiceCoordinator {
             projection!!.kmM / 1000.0 > it.fromKm && projection.kmM / 1000.0 < it.toKm
         } else null
         val insideAlternatives = if (accuracyM == null || accuracyM <= 25.0) section.trackDivergences.filter { divergence ->
-            divergence.tracks.values.any { route ->
+            section.trackChoiceRules(divergence, reversed).available(parity).any { choice ->
+                val route = divergence.tracks[choice.id] ?: return@any false
                 val axis = route.profile.axis
                 val latPad = 30.0 / FlatMetric.M_PER_DEG_LAT
                 val lonPad = 30.0 / kotlin.math.abs(FlatMetric.kx(latitude)).coerceAtLeast(1.0)
@@ -74,7 +75,7 @@ object TrackChoiceCoordinator {
         val divergence = active?.let { choice -> section.trackDivergences.firstOrNull { it.id == choice.divergenceId } }
             ?: inside ?: upcoming?.takeIf { it.distanceKm <= 10.0 }?.divergence
         if (divergence == null) return TrackChoiceDecision(active, null, 0.0, emptyList(), directionKnown, false)
-        val rules = if (reversed) divergence.reverse else divergence.forward
+        val rules = section.trackChoiceRules(divergence, reversed)
         val distance = if (projection == null) 0.0 else (if (reversed) projection.kmM / 1000.0 - divergence.toKm
                                                         else divergence.fromKm - projection.kmM / 1000.0).coerceAtLeast(0.0)
         return TrackChoiceDecision(active, divergence, distance, rules.available(parity), directionKnown, active == null && inside != null)

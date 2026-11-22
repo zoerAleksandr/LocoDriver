@@ -341,8 +341,10 @@ private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow
         drawContext.canvas.saveLayer(Rect(0f, 0f, w, h), Paint())
         ranges.forEach { range ->
             val value = range.speed(category)
-            val xa = px(range.fromKm)
-            val xb = px(range.toKm)
+            val from = px(range.fromKm)
+            val to = px(range.toKm)
+            val xa = minOf(from, to)
+            val xb = maxOf(from, to)
             if (xb <= 0f || xa >= w || xb - xa < 1f) return@forEach
             val left = xa.coerceIn(0f, w)
             val right = xb.coerceIn(0f, w)

@@ -12,15 +12,17 @@ fun resolveTrackInventory(
     reversed: Boolean,
     parity: TrainParity?,
     selected: String? = null,
+    directionKnown: Boolean = false,
 ): TrackInventoryChoice {
     val defaults = if (reversed) range.reverseDefaults else range.forwardDefaults
     val key = when (parity) { TrainParity.EVEN -> "even"; TrainParity.ODD -> "odd"; null -> null }
     val selectedLabel = when {
-        selected != null -> selected.takeIf { it in range.labels }
         range.labels.size == 1 -> range.labels.single()
+        selected != null -> selected.takeIf { it in range.labels }
         // Направление/чётность не определены (нет плеча, позиция неизвестна) - показываем базовый путь
         // основной оси: у него полные данные, экран не остаётся пустым. Ручной выбор перекрывает это.
         else -> key?.let(defaults::get)?.takeIf { it in range.labels }
+            ?: defaults.values.distinct().singleOrNull()?.takeIf { directionKnown && it in range.labels }
             ?: range.baseTrack?.takeIf { it in range.labels }
     }
     return TrackInventoryChoice(range.labels, selectedLabel, selectedLabel != null && (range.sharedProfile || selectedLabel == range.baseTrack))
