@@ -97,22 +97,21 @@ class VoiceAlertsTest {
         assertEquals(5.5, VoiceTriggers.brakeTestAhead(listOf(test(5.5, BrakeTestDirection.REVERSE)), 6.0, dir = -1, maxKm = 5.0)?.km)
     }
 
-    // --- формулировка пробы при отправлении: начальная станция всегда, промежуточная только при превышении ---
+    // --- формулировка пробы при отправлении: начальная всегда «после отправления с начальной станции»,
+    // промежуточная при превышении стоянки — «после сокращенного опробования» (решение владельца) ---
     @Test fun departurePhraseRules() {
         val marks = listOf(KmMark(km = 76.0, kmAbs = 76.0, dir = 1, strict = true))
         val t = test(76.4, BrakeTestDirection.UNASSIGNED)
-        // Начальная станция: объявляем всегда, «после отправления с начальной станции».
         val first = VoiceTriggers.brakeDeparturePhrase(firstStation = true, dwellMs = 0, passenger = false, test = t, kmMarks = marks)
         assertTrue("после отправления" in first?.text.orEmpty())
-        // Промежуточная: превысила лимит — говорим; не превысила — молчим (null).
         val exceeded = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 31 * 60_000L, passenger = false, test = t, kmMarks = marks)
         val short = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 5 * 60_000L, passenger = false, test = t, kmMarks = marks)
         val passengerShort = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 15 * 60_000L, passenger = true, test = t, kmMarks = marks)
         val passengerExceeded = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 21 * 60_000L, passenger = true, test = t, kmMarks = marks)
-        assertTrue("после отправления" in exceeded?.text.orEmpty())
+        assertTrue("сокращенного опробования" in exceeded?.text.orEmpty())
         assertNull(short)
         assertNull(passengerShort)   // лимит пассажирского 20 мин: 15 мин — молчим
-        assertTrue("после отправления" in passengerExceeded?.text.orEmpty())
+        assertTrue("сокращенного опробования" in passengerExceeded?.text.orEmpty())
     }
 
     // --- порог стоянки ---

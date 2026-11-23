@@ -116,11 +116,10 @@ object VoiceTriggers {
     fun brakeTestDistanceM(t: SectionBrakeTest, fromKm: Double, dir: Int): Double = (t.km - fromKm) * dir * 1000.0
 
     /**
-     * Формулировка пробы при отправлении. [firstStation] — станция первая в списке плеча: время стоянки там неизвестно
-     * (только время отправления) — проба объявляется всегда, «после отправления с начальной станции». Промежуточная
-     * станция: объявляется только при стоянке сверх порога ([dwellMs] ≥ 20/30 мин), та же формулировка. Примечание:
-     * время стоянки сейчас — GPS; когда в «Поезде» появятся зафиксированные (авто/ручные) времена станций, [dwellMs]
-     * будет браться оттуда — вызов менять не нужно.
+     * Формулировка пробы при отправлении. [firstStation] — станция первая в списке плеча: проба объявляется всегда,
+     * «после отправления с начальной станции». Промежуточная станция: при стоянке сверх порога (20/30 мин) выполняется
+     * сокращённое опробование — текст «после сокращенного опробования» (решение владельца); стоянка меньше порога —
+     * молчание. Источник времени стоянки — записанные времена станции «Поезда» (авто/вручную).
      */
     fun brakeDeparturePhrase(firstStation: Boolean, dwellMs: Long, passenger: Boolean, test: SectionBrakeTest, kmMarks: List<KmMark>): WarnPhrase? {
         if (!firstStation && dwellMs < dwellThresholdMs(passenger)) return null // промежуточная без превышения — молчим
@@ -128,7 +127,8 @@ object VoiceTriggers {
         val (km, pk) = TrackWarnings.split(abs)
         val railKm = test.railKm ?: km
         val railPk = test.picket ?: pk
-        return WarnPhrases.brakeDeparture(railKm, railPk)
+        return if (firstStation) WarnPhrases.brakeDeparture(railKm, railPk)
+        else WarnPhrases.brakeShort(railKm, railPk)
     }
 
     /** Фраза подхода к месту опробования: «Через N метров место опробования тормозов» (N из настроек, округление — на вызывающем). */
