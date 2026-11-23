@@ -79,6 +79,7 @@ data class RestrictionPass(
     val updatedAt: Long,
     /** Запись снята с поезда (надгробие для синхронизации). */
     val isDeleted: Boolean = false,
+    val trackLabel: String? = null,
 ) {
     /**
      * У записи есть участок с осью, поэтому заход/выход ловятся автоматически. [NO_SECTION] - ограничение добавлено без профиля участка
@@ -95,6 +96,13 @@ data class RestrictionPass(
 
     /** Есть записанные данные проследования (удалять такую запись из окна предупреждений нельзя, только из журнала). */
     val hasData: Boolean get() = enterAt != null
+
+    fun toTrackWarning() = TrackWarning(
+        id = warningId, sectionId = sectionId, startAbsKm = startAbsKm, endAbsKm = endAbsKm,
+        startRelKm = startRelKm, endRelKm = endRelKm,
+        type = WarningType.entries.firstOrNull { RestrictionKind.of(it) == kind } ?: WarningType.OTHER,
+        speedKmh = limitKmh, note = note, place = place, trackLabel = trackLabel,
+    )
 
     /** Подпись места по км: «138 км 1 пк 0 м — 139 км 5 пк 0 м»; null - привязки нет. */
     fun kmText(): String? {
@@ -130,6 +138,7 @@ data class RestrictionPass(
             endRelKm = w.endRelKm,
             trainLengthM = trainLengthM,
             updatedAt = nowMs,
+            trackLabel = w.trackLabel,
         )
 
         const val MAX_TEXT = 200

@@ -240,6 +240,7 @@ object SchemaSpecs {
                 "updatedAt" to "INTEGER NOT NULL",
                 "isDeleted" to "INTEGER NOT NULL DEFAULT 0",
                 "dirty" to "INTEGER NOT NULL DEFAULT 1",
+                "trackLabel" to "TEXT",
             ),
         ),
     )

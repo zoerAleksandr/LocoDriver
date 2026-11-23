@@ -27,9 +27,11 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.z_company.domain.track.TrackWarning
+import com.z_company.domain.track.RestrictionTrackOptions
 import com.z_company.domain.track.TrackWarnings
 import com.z_company.domain.track.WarningType
 import com.z_company.domain.util.generateId
+import com.z_company.route.component.separateSheetFromScroll
 
 /**
  * Единая форма добавления/правки ДУ-61: одна и та же из любого места (профиль пути, карта, раздел «Поезд»). Шторка: вид, станция или
@@ -49,6 +51,8 @@ internal fun RestrictionFormSheet(
     placeBounds: Pair<Double, Double>? = null,
     prefillStart: Pair<String, String>? = null,
     hint: String? = null,
+    trackOptions: RestrictionTrackOptions? = null,
+    checkingTracks: Boolean = false,
     onSave: (TrackWarning) -> String?,
     onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -66,10 +70,18 @@ internal fun RestrictionFormSheet(
     var endPk by remember { mutableStateOf(TextFieldValue(ep)) }
     var note by remember { mutableStateOf(TextFieldValue(existing?.note ?: "")) }
     var error by remember { mutableStateOf<String?>(null) }
+    var trackLabel by remember(existing?.id, place, trackOptions) {
+        mutableStateOf(if (existing != null) existing.trackLabel else trackOptions?.defaultLabel)
+    }
     val numeric = KeyboardOptions(keyboardType = KeyboardType.Number)
     val noEnd = endKm.text.isBlank()
 
     fun save() {
+        if (checkingTracks) return
+        if (existing == null && trackOptions != null && trackLabel !in trackOptions.labels) {
+            error = "Выберите путь."
+            return
+        }
         var aAbs: Double? = null
         var bAbs: Double? = null
         if (kmRequired) {
@@ -93,19 +105,21 @@ internal fun RestrictionFormSheet(
             id = existing?.id ?: generateId(), sectionId = existing?.sectionId ?: sectionId,
             startAbsKm = aAbs, endAbsKm = bAbs, startRelKm = startRel, endRelKm = endRel,
             type = type, speedKmh = if (type == WarningType.SPEED) speedV else null,
-            note = note.text.trim(), place = placeText.text.trim(),
+            note = note.text.trim(), place = placeText.text.trim(), trackLabel = trackLabel,
         )
         error = onSave(w)
     }
 
     FollowDeviceOrientation()
+    val scroll = rememberScrollState()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Pst.bg,
     ) {
         Column(
-            Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().imePadding().navigationBarsPadding().separateSheetFromScroll(scroll)
+                .verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(if (existing != null) "ДУ-61: предупреждение" else "ДУ-61: новое предупреждение", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
@@ -130,12 +144,25 @@ internal fun RestrictionFormSheet(
             } else {
                 Text("У участка нет километровой привязки — предупреждение займёт весь выбранный отрезок.", style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted)
             }
+            if (trackOptions != null) {
+                Text("Путь", style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted)
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    trackOptions.labels.forEach { label ->
+                        RestrictionChip(label, trackLabel == label) { trackLabel = label; error = null }
+                    }
+                }
+            } else {
+                val trackMessage = if (checkingTracks) "Проверяем пути для этого места…" else trackLabel?.let { "Путь: $it" }
+                trackMessage?.let { Text(it, style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted) }
+            }
             PstTextField(note, { note = it; error = null }, if (type == WarningType.OTHER) "Примечание" else "Примечание (необязательно)", singleLine = false)
             error?.let { Text(it, style = Pst.sans.copy(fontSize = 13.sp, lineHeight = 17.sp), color = Pst.danger) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 if (existing != null && onDelete != null) PstButton("Удалить", onDelete, kind = PstButtonKind.DANGER, height = 44.dp, fontSize = 14)
                 PstButton("Отмена", onDismiss, kind = PstButtonKind.TEXT, height = 44.dp, fontSize = 14)
-                PstButton("Сохранить", { save() }, kind = PstButtonKind.FILLED, height = 44.dp, fontSize = 14)
+                PstButton(
+                    "Сохранить", { save() }, kind = PstButtonKind.FILLED, enabled = !checkingTracks, height = 44.dp, fontSize = 14,
+                )
             }
         }
     }

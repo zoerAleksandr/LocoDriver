@@ -20,6 +20,7 @@ fun createRestrictionRecorder(
         store = store,
         sections = { id -> sections.cached(id) },
         calibrationKm = { s -> calibrations.get(s.id, s.axisHash) },
+        selectedTrack = RestrictionTrackConfirmation::selection,
         nowMs = { System.currentTimeMillis() },
     )
 }

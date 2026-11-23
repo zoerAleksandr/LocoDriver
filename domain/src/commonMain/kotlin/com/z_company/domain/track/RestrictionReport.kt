@@ -94,7 +94,7 @@ object RestrictionReport {
             }
             Row(
                 title = e.title.replaceFirstChar { it.uppercase() },
-                place = e.place,
+                place = restrictionPlaceWithTrack(e.place, e.trackLabel),
                 kmText = e.kmText(),
                 limit = e.limitKmh?.let { "$it км/ч" },
                 enter = enter,

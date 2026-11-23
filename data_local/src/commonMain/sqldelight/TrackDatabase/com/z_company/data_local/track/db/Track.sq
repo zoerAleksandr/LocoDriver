@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS RestrictionPass (
     isDeleted INTEGER NOT NULL DEFAULT 0,
     -- 1 - изменено локально и ещё не доставлено на сервер.
     dirty INTEGER NOT NULL DEFAULT 1,
+    trackLabel TEXT,
     PRIMARY KEY (trainId, warningId)
 );
 
@@ -189,8 +190,8 @@ upsertPass:
 INSERT OR REPLACE INTO RestrictionPass(
     trainId, warningId, routeId, sectionId, kind, title, place, note, limitKmh, startAbsKm, endAbsKm, startRelKm, endRelKm,
     enterAt, enterSpeedKmh, enterApprox, exitAt, exitSpeedKmh, exitByHead, trainLengthM, dir, maxSpeedKmh, exceeded,
-    updatedAt, isDeleted, dirty
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    updatedAt, isDeleted, dirty, trackLabel
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 tombstonePass:
 UPDATE RestrictionPass SET isDeleted = 1, dirty = 1, updatedAt = :updatedAt WHERE trainId = :trainId AND warningId = :warningId;
@@ -199,7 +200,7 @@ tombstonePassesByTrain:
 UPDATE RestrictionPass SET isDeleted = 1, dirty = 1, updatedAt = MAX(updatedAt + 1, :updatedAt) WHERE trainId = :trainId AND isDeleted = 0;
 
 selectPendingPasses:
-SELECT * FROM RestrictionPass WHERE dirty = 1 LIMIT :limit;
+SELECT * FROM RestrictionPass WHERE dirty = 1 ORDER BY trackLabel IS NOT NULL, updatedAt LIMIT :limit;
 
 markPassUploaded:
 UPDATE RestrictionPass SET dirty = 0 WHERE trainId = :trainId AND warningId = :warningId AND updatedAt = :updatedAt;

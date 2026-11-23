@@ -41,7 +41,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -59,6 +61,9 @@ import androidx.core.content.FileProvider
 import com.z_company.domain.track.LegWarnings
 import com.z_company.domain.track.RestrictionJournalStore
 import com.z_company.domain.track.RestrictionPass
+import com.z_company.domain.track.RestrictionTracks
+import com.z_company.domain.track.SectionPicker
+import com.z_company.domain.track.SectionProfile
 import com.z_company.domain.track.RestrictionReport
 import com.z_company.domain.track.RestrictionStatus
 import com.z_company.domain.util.TrainMapStop
@@ -66,10 +71,13 @@ import com.z_company.route.autorecord.TrackUploadTrigger
 import com.z_company.route.component.AppAlertDialog
 import com.z_company.route.component.PdfActionSheet
 import com.z_company.route.util.RestrictionPdfGenerator
+import com.z_company.repository.remote_rest.tracks.SectionProfileRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 
 /**
@@ -92,18 +100,19 @@ internal fun TrainRestrictionsScreen(
     onDismiss: () -> Unit,
 ) {
     val store: RestrictionJournalStore = koinInject()
+    val profiles: SectionProfileRepository = koinInject()
     val upload: TrackUploadTrigger = koinInject()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf(emptyList<RestrictionPass>()) }
-    var showAdd by rememberSaveable { mutableStateOf(false) }
+    var addStep by remember(trainId) { mutableStateOf<RestrictionAddStep?>(null) }
     var toDelete by remember { mutableStateOf<RestrictionPass?>(null) }
     var editing by remember { mutableStateOf<RestrictionPass?>(null) }
     var pdfUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var exporting by remember { mutableStateOf(false) }
 
     // Запись идёт в фоне (АВТО), поэтому список обновляется, пока экран открыт.
-    LaunchedEffect(trainId, showAdd) {
+    LaunchedEffect(trainId, addStep == null) {
         while (true) {
             entries = withContext(Dispatchers.Default) { runCatching { store.forTrain(trainId) }.getOrDefault(emptyList()) }
             delay(2_000)
@@ -171,7 +180,8 @@ internal fun TrainRestrictionsScreen(
             LegBlock(leg, Modifier.coachAnchor(tourAnchors.getValue(RestrictionsTourStep.LEG)))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 PstButton(
-                    "Добавить", { showAdd = true }, kind = PstButtonKind.FILLED, enabled = legSelected, height = 44.dp, fontSize = 14,
+                    "Добавить", { if (addStep == null) addStep = RestrictionAddStep.ChoosePlace() },
+                    kind = PstButtonKind.FILLED, enabled = legSelected, height = 44.dp, fontSize = 14,
                     modifier = Modifier.weight(1f).coachAnchor(tourAnchors.getValue(RestrictionsTourStep.ADD)),
                 )
                 PstButton(
@@ -264,13 +274,19 @@ internal fun TrainRestrictionsScreen(
     }
 
     editing?.let { e ->
+        val section by produceState<SectionProfile?>(null, e.warningId, e.sectionId) {
+            if (e.trackLabel != null) value = withContext(Dispatchers.Default) { profiles.cached(e.sectionId) }
+        }
         RestrictionFormSheet(
             sectionId = e.sectionId,
             place = e.place,
             existing = e.toWarning(),
             kmRequired = e.startAbsKm != null || !e.tracked,
             onSave = { w ->
-                runCatching { applyRestrictionEdit(store, warningStore, e, w, System.currentTimeMillis()) }
+                val placed = prepareRestrictionEdit(e, w, section, stops)
+                    ?: return@RestrictionFormSheet "Проверьте километры выбранного пути или откройте участок на карте."
+                if (runCatching { applyRestrictionEdit(store, warningStore, e, placed, System.currentTimeMillis()) }.isFailure)
+                    return@RestrictionFormSheet "Не удалось сохранить предупреждение."
                 editing = null
                 upload.trigger()
                 null
@@ -279,8 +295,18 @@ internal fun TrainRestrictionsScreen(
             onDismiss = { editing = null },
         )
     }
-    if (showAdd) {
-        RestrictionAddHost(trainId = trainId, stops = stops, trains = trains, legFrom = legFrom, legTo = legTo, leg = leg, onClose = { showAdd = false; upload.trigger() })
+    addStep?.let { step ->
+        RestrictionAddHost(
+            trainId = trainId, stops = stops, trains = trains, legFrom = legFrom, legTo = legTo, leg = leg, step = step,
+            onPick = { place -> if (addStep === step) addStep = RestrictionAddStep.Form(place) },
+            onClose = { if (addStep === step) addStep = null },
+            onSaved = {
+                if (addStep === step) {
+                    addStep = null
+                    upload.trigger()
+                }
+            },
+        )
     }
     toDelete?.let { e ->
         AppAlertDialog(
@@ -426,12 +452,11 @@ internal fun RestrictionItem(
     }
 }
 
-/**
- * Добавление ДУ-61 из раздела «Поезд»: профиль пути НЕ загружается (сеть не нужна, лимиты загрузки профилей не тратятся). Место берётся из
- * станций плеча (станции и перегоны), начало километра/пикета обязательно, конец - нет (тогда действует один пикет, 100 м). Запись идёт в
- * журнал поезда без участка; когда карта или профиль загрузят подходящий участок, запись подцепится к нему по километру
- * ([ProfileModel] `adoptManualRestrictions`) и начнёт отслеживаться автоматически.
- */
+private sealed interface RestrictionAddStep {
+    class ChoosePlace : RestrictionAddStep
+    class Form(val place: String?) : RestrictionAddStep
+}
+
 @Composable
 private fun RestrictionAddHost(
     trainId: String,
@@ -440,33 +465,68 @@ private fun RestrictionAddHost(
     legFrom: String?,
     legTo: String?,
     leg: LegContext,
+    step: RestrictionAddStep,
+    onPick: (String?) -> Unit,
     onClose: () -> Unit,
+    onSaved: () -> Unit,
 ) {
     val store: RestrictionJournalStore = koinInject()
+    val profiles: SectionProfileRepository = koinInject()
     val hasLeg = legFrom != null && legTo != null
     val places = remember(stops, legFrom, legTo) { legPlaces(stops, legFrom, legTo) }
-    var showForm by rememberSaveable { mutableStateOf(false) }
-    var place by rememberSaveable { mutableStateOf<String?>(null) }
-    if (showForm) {
+    if (step is RestrictionAddStep.Form) {
+        val place = step.place
         val t = trains.firstOrNull { it.id == trainId }
-        RestrictionFormSheet(
-            sectionId = RestrictionPass.NO_SECTION,
-            place = place ?: if (hasLeg) "$legFrom — $legTo" else "",
-            onSave = { w ->
-                runCatching {
-                    val old = store.peek(trainId, w.id)
-                    store.upsert(RestrictionPass.planned(trainId, t?.routeId.orEmpty(), w, maxOf(System.currentTimeMillis(), (old?.updatedAt ?: 0L) + 1), t?.lengthM))
+        val lookup by key(step, stops, legFrom, legTo) {
+            produceState(RestrictionPlaceLookup(ready = place == null)) {
+                if (place == null) return@produceState
+                value = withContext(Dispatchers.Default) {
+                    val located = withTimeoutOrNull(RESTRICTION_TRACK_LOOKUP_MS) {
+                        try {
+                            findRestrictionPlace(profiles, place, stops, listOfNotNull(legFrom, legTo))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    RestrictionPlaceLookup(located, ready = true)
                 }
-                showForm = false
-                onClose()
+            }
+        }
+        val located = lookup.place
+        val trackOptions = located?.let { target ->
+            RestrictionTracks.options(target.section.trackRanges, target.fromKm, target.toKm,
+                target.reversed ?: false, restrictionTrainParity(t?.number), directionKnown = target.reversed != null)
+        }
+        val owner = located?.section?.takeIf { trackOptions != null }
+        RestrictionFormSheet(
+            sectionId = owner?.id ?: RestrictionPass.NO_SECTION,
+            place = place ?: if (hasLeg) "$legFrom — $legTo" else "",
+            placeBounds = located?.takeIf { owner != null }?.let { it.fromKm to it.toKm },
+            trackOptions = trackOptions,
+            checkingTracks = !lookup.ready,
+            onSave = { w ->
+                val scoped = if (owner == null) w else {
+                    val zone = RestrictionTracks.resolve(owner, w, stops)
+                        ?: return@RestrictionFormSheet "Укажите километры в пределах доступного профиля выбранного пути."
+                    w.copy(startRelKm = zone.baseFromKm, endRelKm = zone.baseToKm)
+                }
+                val saved = runCatching {
+                    val old = store.peek(trainId, w.id)
+                    store.upsert(RestrictionPass.planned(trainId, t?.routeId.orEmpty(), scoped,
+                        maxOf(System.currentTimeMillis(), (old?.updatedAt ?: 0L) + 1), t?.lengthM))
+                }.isSuccess
+                if (!saved) return@RestrictionFormSheet "Не удалось сохранить предупреждение."
+                onSaved()
                 null
             },
-            onDismiss = { showForm = false },
+            onDismiss = onClose,
         )
         return
     }
     if (!hasLeg) {
-        NoSectionDialog("Выберите плечо поезда: места ДУ-61 берутся из его станций.", onClose, { place = null; showForm = true }, onSelectLeg = leg.onSelect)
+        NoSectionDialog("Выберите плечо поезда: места ДУ-61 берутся из его станций.", onClose, { onPick(null) }, onSelectLeg = leg.onSelect)
         return
     }
     WhereSheet(
@@ -476,10 +536,40 @@ private fun RestrictionAddHost(
             "Плечо не проверено на карте, поэтому станций между крайними в списке нет. Ограничение всё равно можно добавить: выберите станцию или перегон " +
                 "из списка либо «Другое место». Нажмите «Определить», чтобы подобрать станции плеча."
         } else "Выберите станцию или перегон. Когда профиль пути загрузится на карте, ограничение появится на нём.",
-        onPick = { place = places[it]; showForm = true },
-        onOther = { place = null; showForm = true },
+        onPick = { onPick(places[it]) },
+        onOther = { onPick(null) },
         onClose = onClose,
     )
+}
+
+private data class LocatedRestrictionPlace(val section: SectionProfile, val fromKm: Double, val toKm: Double, val reversed: Boolean?)
+private data class RestrictionPlaceLookup(val place: LocatedRestrictionPlace? = null, val ready: Boolean = false)
+private const val RESTRICTION_TRACK_LOOKUP_MS = 3_000L
+
+private suspend fun findRestrictionPlace(
+    profiles: SectionProfileRepository, place: String, stops: List<TrainMapStop>, legEnds: List<String>,
+): LocatedRestrictionPlace? {
+    val names = place.split(" — ").takeIf { it.size in 1..2 && it.all(String::isNotBlank) } ?: return null
+    val points = names.mapNotNull { name -> stops.firstOrNull { SectionPicker.sameStation(it.name, name) } }
+    val summaries = profiles.summaries(refresh = false).ifEmpty { profiles.summaries() }.filter { it.hasProfile }
+    val named = summaries.filter { s ->
+        names.all { SectionPicker.sameStation(it, s.fromStation) || SectionPicker.sameStation(it, s.toStation) }
+    }
+    val nearby = if (points.size != names.size) emptyList() else summaries.filter { s ->
+        points.all { (s.box?.distanceM(it.latitude, it.longitude) ?: Double.MAX_VALUE) <= TrackWarnings.STATION_MAX_OFFSET_M }
+    }
+    val orderedStops = stops.map { it.name }.ifEmpty { legEnds }
+    val candidates = (named + nearby).distinctBy { it.id }.take(4).mapNotNull { summary ->
+        val section = profiles.section(summary.id, refresh = false) ?: return@mapNotNull null
+        val km = names.map { TrackWarnings.stationKm(section, it, stops) ?: return@mapNotNull null }
+        val orderOnAxis = orderedStops.mapNotNull { TrackWarnings.stationKm(section, it, stops) }
+        val dir = if (km.size == 2 && km.first() != km.last()) km.first() > km.last()
+        else orderOnAxis.takeIf { it.size >= 2 && it.first() != it.last() }?.let { it.first() > it.last() }
+        LocatedRestrictionPlace(section, km.min(), km.max(), dir)
+    }
+    return candidates.singleOrNull() ?: candidates.filter { target ->
+        names.all { name -> target.section.stations.any { SectionPicker.sameStation(name, it.name) } }
+    }.singleOrNull()
 }
 
 /** Положение места на плече по ходу движения: станция - её номер среди станций плеча, перегон - между номерами концов; нет на плече - в конец. */
@@ -534,6 +624,16 @@ internal fun applyRestrictionEdit(
     store.upsert(updated)
 }
 
+internal fun prepareRestrictionEdit(
+    entry: RestrictionPass, warning: TrackWarning, section: SectionProfile?, stops: List<TrainMapStop>,
+): TrackWarning? {
+    if (entry.trackLabel == null) return warning.copy(trackLabel = null)
+    if (warning.trackLabel == entry.trackLabel && warning.startAbsKm == entry.startAbsKm && warning.endAbsKm == entry.endAbsKm) return warning
+    if (section == null || warning.trackLabel == null || entry.hasData) return null
+    val zone = RestrictionTracks.resolve(section, warning, stops) ?: return null
+    return warning.copy(startRelKm = zone.baseFromKm, endRelKm = zone.baseToKm)
+}
+
 internal fun locationKey(place: String, order: List<String>): Double {
     val names = place.split(" — ").map { it.trim() }.filter { it.isNotEmpty() }
     val idx = names.mapNotNull { n -> order.indexOfFirst { com.z_company.domain.track.SectionPicker.sameStation(it, n) }.takeIf { it >= 0 } }
@@ -544,11 +644,14 @@ internal fun locationKey(place: String, order: List<String>): Double {
     }
 }
 
-internal fun RestrictionPass.toWarning() = TrackWarning(
-    id = warningId, sectionId = sectionId, startAbsKm = startAbsKm, endAbsKm = endAbsKm, startRelKm = startRelKm, endRelKm = endRelKm,
-    type = WarningType.entries.firstOrNull { com.z_company.domain.track.RestrictionKind.of(it) == kind } ?: WarningType.OTHER,
-    speedKmh = limitKmh, note = note, place = place,
-)
+internal fun RestrictionPass.toWarning() = toTrackWarning()
+
+internal fun restrictionTrainParity(number: String?): com.z_company.domain.track.TrainParity? =
+    when (com.z_company.domain.track.SignalRules.parityOfTrainNumber(number)?.track) {
+        com.z_company.domain.track.SignalTrack.EVEN -> com.z_company.domain.track.TrainParity.EVEN
+        com.z_company.domain.track.SignalTrack.ODD -> com.z_company.domain.track.TrainParity.ODD
+        else -> null
+    }
 
 /**
  * Запись с правками из формы. Километры изменились у записи с участком - ось-привязка (км оси) устарела: запись становится «без участка»
@@ -556,11 +659,12 @@ internal fun RestrictionPass.toWarning() = TrackWarning(
  */
 internal fun RestrictionPass.withWarning(w: TrackWarning, nowMs: Long): RestrictionPass {
     val kmChanged = w.startAbsKm != startAbsKm || w.endAbsKm != endAbsKm
-    val untrack = tracked && kmChanged
+    val untrack = tracked && kmChanged && trackLabel == null
     return copy(
         sectionId = if (untrack) RestrictionPass.NO_SECTION else sectionId,
-        startRelKm = if (untrack) 0.0 else startRelKm,
-        endRelKm = if (untrack) 0.0 else endRelKm,
+        startRelKm = if (untrack) 0.0 else w.startRelKm,
+        endRelKm = if (untrack) 0.0 else w.endRelKm,
+        trackLabel = w.trackLabel.takeIf { trackLabel != null } ?: trackLabel,
         kind = com.z_company.domain.track.RestrictionKind.of(w.type),
         title = w.label.take(RestrictionPass.MAX_TEXT),
         place = w.place.take(RestrictionPass.MAX_TEXT),

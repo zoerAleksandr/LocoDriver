@@ -75,7 +75,7 @@ class SqlDelightRestrictionJournalStore(
             p.limitKmh?.toLong(), p.startAbsKm, p.endAbsKm, p.startRelKm, p.endRelKm,
             p.enterAt, p.enterSpeedKmh, flag(p.enterApprox), p.exitAt, p.exitSpeedKmh, flag(p.exitByHead),
             p.trainLengthM?.toLong(), p.dir.toLong(), p.maxSpeedKmh, flag(p.exceeded),
-            p.updatedAt, flag(p.isDeleted), flag(dirty),
+            p.updatedAt, flag(p.isDeleted), flag(dirty), p.trackLabel,
         )
     }
 
@@ -88,14 +88,14 @@ class SqlDelightRestrictionJournalStore(
         enterAt = r.enterAt, enterSpeedKmh = r.enterSpeedKmh, enterApprox = r.enterApprox != 0L,
         exitAt = r.exitAt, exitSpeedKmh = r.exitSpeedKmh, exitByHead = r.exitByHead != 0L,
         trainLengthM = r.trainLengthM?.toInt(), dir = r.dir.toInt(), maxSpeedKmh = r.maxSpeedKmh,
-        exceeded = r.exceeded != 0L, updatedAt = r.updatedAt, isDeleted = r.isDeleted != 0L,
+        exceeded = r.exceeded != 0L, updatedAt = r.updatedAt, isDeleted = r.isDeleted != 0L, trackLabel = r.trackLabel,
     )
 
     private fun domain(r: ZoneRow) = domain(
         Row(
             r.trainId, r.warningId, r.routeId, r.sectionId, r.kind, r.title, r.place, r.note, r.limitKmh, r.startAbsKm, r.endAbsKm,
             r.startRelKm, r.endRelKm, r.enterAt, r.enterSpeedKmh, r.enterApprox, r.exitAt, r.exitSpeedKmh, r.exitByHead,
-            r.trainLengthM, r.dir, r.maxSpeedKmh, r.exceeded, r.updatedAt, r.isDeleted, r.dirty,
+            r.trainLengthM, r.dir, r.maxSpeedKmh, r.exceeded, r.updatedAt, r.isDeleted, r.dirty, r.trackLabel,
         ),
     )
 }

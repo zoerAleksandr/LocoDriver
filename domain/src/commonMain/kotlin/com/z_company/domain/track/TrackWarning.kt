@@ -30,6 +30,7 @@ data class TrackWarning(
     val note: String,
     /** Станция или перегон, из которого создано (для списка). */
     val place: String,
+    val trackLabel: String? = null,
 ) {
     /** Короткая подпись на графике и карте. */
     val label: String

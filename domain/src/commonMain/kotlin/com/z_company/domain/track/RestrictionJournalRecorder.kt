@@ -14,6 +14,8 @@ data class RestrictionSample(
 /** Предыдущее положение головы на оси: для интерполяции момента пересечения границы между двумя фиксами. */
 data class HeadSample(val km: Double, val timeMs: Long, val speedKmh: Double?)
 
+data class RestrictionTrackSelection(val label: String, val fromKm: Double, val toKm: Double)
+
 /**
  * Чистая математика проследования одной записи: заход головой, выход хвостом, максимальная скорость. Без состояния
  * (состояние - сама запись): после перезапуска процесса работа продолжается с сохранённой записи.
@@ -128,6 +130,7 @@ class RestrictionJournalRecorder(
     private val sections: suspend (String) -> SectionProfile?,
     /** Поправка оси, км (ручная привязка профиля); 0 - нет. */
     private val calibrationKm: (SectionProfile) -> Double = { 0.0 },
+    private val selectedTrack: (trainId: String, sectionId: String, nowMs: Long) -> RestrictionTrackSelection? = { _, _, _ -> null },
     private val nowMs: () -> Long,
 ) {
     private class SectionState(val live: LiveProfile) {
@@ -174,33 +177,64 @@ class RestrictionJournalRecorder(
         // Ограничения без участка (нет профиля) автоматически не отслеживаются.
         val bySection = cache.filter { it.tracked }.groupBy { it.sectionId }
         for ((sectionId, entries) in bySection) {
-            val st = stateFor(sectionId, now) ?: continue
-            val pos = st.live.onFix(p.timeMs, p.latitude, p.longitude, p.speedKmh, p.accuracyM)
-            if (pos == null || pos.offRoute || !pos.locked) continue
-            val km = pos.kmAxis
-            val ref = st.refKm
-            if (ref == null) st.refKm = km
-            else if (abs(km - ref) >= DIR_STEP_KM) { st.dir = if (km > ref) 1 else -1; st.refKm = km }
-            for (e in entries) {
-                val zone = RestrictionPassMath.zone(st.live.section, e) ?: continue
-                val key = e.trainId + ":" + e.warningId
-                val d = if (e.enterAt != null && e.dir != 0) e.dir else st.dir
-                val before = d != 0 && (if (d >= 0) km < zone.first else km > zone.second)
-                if (before) seenBefore.add(key)
-                val n = RestrictionPassMath.step(e, zone, km, st.dir, st.prev, p, lengthKm, key in seenBefore, trainLengthM) ?: continue
-                val important = n.enterAt != e.enterAt || n.exitAt != e.exitAt
-                val last = lastWrite[key] ?: 0L
-                if (important || now - last >= MAX_WRITE_MS) {
-                    store.upsert(n)
-                    lastWrite[key] = now
-                    cacheAt = 0L // перечитать: запись могла стать завершённой
-                } else {
-                    // Максимум растёт между записями: держим в кэше, на диск - по таймеру или при событии.
-                    cache = cache.map { if (it.warningId == n.warningId) n else it }
-                }
+            val base = stateFor(sectionId, now) ?: continue
+            val profile = base.live.section
+            val unscoped = entries.filter { it.trackLabel == null }
+                .mapNotNull { entry -> RestrictionPassMath.zone(profile, entry)?.let { entry to it } }
+            recordOnAxis(base, unscoped, p, now, lengthKm, trainLengthM)
+            val selection = selectedTrack(trainId, sectionId, now)
+            val scoped = entries.filter { it.trackLabel != null }
+            if (scoped.isEmpty()) continue
+            val visible = scoped.mapNotNull { entry ->
+                if (selection == null || entry.trackLabel != selection.label) return@mapNotNull null
+                val zone = RestrictionTracks.resolve(profile, entry.toTrackWarning()) ?: return@mapNotNull null
+                if (zone.baseFromKm < selection.fromKm || zone.baseToKm > selection.toKm) return@mapNotNull null
+                entry to zone
             }
-            st.prev = HeadSample(km, p.timeMs, p.speedKmh)
+            val visibleIds = visible.map { it.first.warningId }.toSet()
+            scoped.filter { it.warningId !in visibleIds }.forEach { seenBefore.remove(it.trainId + ":" + it.warningId) }
+            val scopes = visible.groupBy { it.second.profile.id }
+            val prefix = "$sectionId|track|"
+            val activeAxes = scopes.keys.map { "$prefix${selection?.label}|$it" }.toSet()
+            states.keys.removeAll { it.startsWith(prefix) && it !in activeAxes }
+            for ((axisId, zones) in scopes) {
+                val axis = zones.first().second.profile
+                val state = states.getOrPut("$prefix${selection?.label}|$axisId") { createState(axis) }
+                val ranges = zones.map { (entry, zone) -> entry to (zone.warning.fromKm to zone.warning.toKm) }
+                recordOnAxis(state, ranges, p, now, lengthKm, trainLengthM)
+            }
         }
+    }
+
+    private fun recordOnAxis(
+        st: SectionState, entries: List<Pair<RestrictionPass, Pair<Double, Double>>>,
+        p: RestrictionSample, now: Long, lengthKm: Double?, trainLengthM: Int?,
+    ) {
+        if (entries.isEmpty()) return
+        val pos = st.live.onFix(p.timeMs, p.latitude, p.longitude, p.speedKmh, p.accuracyM)
+        if (pos == null || pos.offRoute || !pos.locked) return
+        val km = pos.kmAxis
+        val ref = st.refKm
+        if (ref == null) st.refKm = km
+        else if (abs(km - ref) >= DIR_STEP_KM) { st.dir = if (km > ref) 1 else -1; st.refKm = km }
+        for ((entry, zone) in entries) {
+            val key = entry.trainId + ":" + entry.warningId
+            val dir = if (entry.enterAt != null && entry.dir != 0) entry.dir else st.dir
+            val before = dir != 0 && (if (dir >= 0) km < zone.first else km > zone.second)
+            if (before) seenBefore.add(key)
+            val next = RestrictionPassMath.step(entry, zone, km, st.dir, st.prev, p, lengthKm, key in seenBefore, trainLengthM) ?: continue
+            val important = next.enterAt != entry.enterAt || next.exitAt != entry.exitAt
+            val last = lastWrite[key] ?: 0L
+            if (important || now - last >= MAX_WRITE_MS) {
+                store.upsert(next)
+                lastWrite[key] = now
+                cacheAt = 0L // перечитать: запись могла стать завершённой
+            } else {
+                // Максимум растёт между записями: держим в кэше, на диск - по таймеру или при событии.
+                cache = cache.map { if (it.warningId == next.warningId) next else it }
+            }
+        }
+        st.prev = HeadSample(km, p.timeMs, p.speedKmh)
     }
 
     /**
@@ -212,6 +246,7 @@ class RestrictionJournalRecorder(
     private fun closeForeignZones(current: String) {
         val now = nowMs()
         for (e in store.inZoneExcept(current)) {
+            if (e.trackLabel != null) continue
             val last = lastSample?.takeIf { lastTrain == e.trainId }
             val at = maxOf(last?.timeMs ?: e.updatedAt, e.enterAt ?: 0L)
             store.upsert(
@@ -228,9 +263,11 @@ class RestrictionJournalRecorder(
         if ((missingUntil[sectionId] ?: 0L) > now) return null
         val section = sections(sectionId)
         if (section == null) { missingUntil[sectionId] = now + MISSING_RETRY_MS; return null }
-        val live = LiveProfile(section, reversed = false).also { it.applyCalibration(calibrationKm(section)) }
-        return SectionState(live).also { states[sectionId] = it }
+        return createState(section).also { states[sectionId] = it }
     }
+
+    private fun createState(section: SectionProfile): SectionState =
+        SectionState(LiveProfile(section, reversed = false).also { it.applyCalibration(calibrationKm(section)) })
 
     private companion object {
         const val CACHE_MS = 3_000L

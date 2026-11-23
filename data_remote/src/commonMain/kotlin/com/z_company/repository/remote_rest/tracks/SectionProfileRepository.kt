@@ -27,6 +27,7 @@ import com.z_company.domain.track.SectionSummary
 import com.z_company.domain.track.SignalKind
 import com.z_company.domain.track.SignalTrack
 import com.z_company.domain.track.TrackSignal
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -357,6 +358,7 @@ class SectionProfileRepository(
         failedUntil[id]?.let { if (!it.hasPassedNow()) return null }
         val res = runCatching { api.section(id) }
         val error = res.exceptionOrNull()
+        if (error is CancellationException) throw error
         rateLimited = error?.message?.contains("429") == true
         // Отказ регистрации ключа постоянный: без паузы карта опрашивает сервер каждые 30 с. 403 с другим смыслом
         // (device_required: токен не принят) клиент уже повторил внутри api.section, здесь это тоже сбой, но не «устройство плохое».

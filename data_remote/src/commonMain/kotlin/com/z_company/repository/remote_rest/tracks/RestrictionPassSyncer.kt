@@ -42,7 +42,10 @@ class RestrictionPassSyncer(
                 // Запись чужого/давно удалённого рейса (смена аккаунта на устройстве) бросаем через [GIVE_UP_MS]: иначе повторы вечные.
                 val now = nowMs()
                 val fresh = batch.filter { now - it.updatedAt < GIVE_UP_MS }.map { it.trainId to it.warningId }.toSet()
-                val keep = resp.skipped.filter { it.reason == "quota" || (it.reason == "route_unavailable" && (it.trainId to it.warningId) in fresh) }
+                val keep = resp.skipped.filter {
+                    it.reason == "quota" || it.reason == "track_unsupported" ||
+                        (it.reason == "route_unavailable" && (it.trainId to it.warningId) in fresh)
+                }
                     .map { it.trainId to it.warningId }.toSet()
                 val done = batch.filter { (it.trainId to it.warningId) !in keep }
                 withContext(Dispatchers.Default) { store.markUploaded(done) }

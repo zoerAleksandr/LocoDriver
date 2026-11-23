@@ -42,8 +42,24 @@ interface RestrictionPassApi {
 }
 
 class KtorRestrictionPassApi(private val client: HttpClient) : RestrictionPassApi {
-    override suspend fun put(token: String, passes: List<RestrictionPass>): RestrictionPassBatchResponse = call {
-        client.post("v1/restriction_passes/") {
+    override suspend fun put(token: String, passes: List<RestrictionPass>): RestrictionPassBatchResponse {
+        val scoped = passes.filter { it.trackLabel != null }
+        if (scoped.isEmpty()) return putAt("v1/restriction_passes/", token, passes)
+        return try {
+            putAt("v1/restriction_passes/track-aware", token, passes)
+        } catch (e: RestrictionPassApiException) {
+            if (e.status != 404 && e.status != 405) throw e
+            val shared = passes.filter { it.trackLabel == null }
+            val result = if (shared.isEmpty()) RestrictionPassBatchResponse()
+            else putAt("v1/restriction_passes/", token, shared)
+            result.copy(skipped = result.skipped + scoped.map {
+                RestrictionPassSkipped(it.trainId, it.warningId, "track_unsupported")
+            })
+        }
+    }
+
+    private suspend fun putAt(path: String, token: String, passes: List<RestrictionPass>): RestrictionPassBatchResponse = call {
+        client.post(path) {
             contentType(ContentType.Application.Json)
             header("Authorization", token)
             setBody(RestrictionPassBatchRequest(passes))
@@ -54,6 +70,7 @@ class KtorRestrictionPassApi(private val client: HttpClient) : RestrictionPassAp
         client.get("v1/restriction_passes/") {
             header("Authorization", token)
             parameter("limit", limit)
+            parameter("trackAware", true)
             if (!cursor.isNullOrBlank()) parameter("cursor", cursor)
             else if (sinceMs != null) parameter("since", sinceMs)
         }.body()
