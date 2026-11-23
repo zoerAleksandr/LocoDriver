@@ -83,16 +83,36 @@ class VoiceAlertsTest {
         assertEquals(5.0, VoiceTriggers.brakeTestAhead(tests, 8.0, dir = -1)?.km)
     }
 
-    // --- формулировка пробы по стоянке ---
-    @Test fun departurePhraseByDwell() {
+    @Test fun brakeTestAheadStaysInPeregon() {
+        // Проба на следующем перегоне (за станцией 10.0) при выезде со станции 2.0 не берётся.
+        val tests = listOf(test(12.0))
+        assertNull(VoiceTriggers.brakeTestAhead(tests, 2.0, dir = 1, maxKm = 10.0))
+        // Вошли в следующий перегон (за станцией 10.0) — берётся.
+        assertEquals(12.0, VoiceTriggers.brakeTestAhead(tests, 10.5, dir = 1, maxKm = 20.0)?.km)
+        // На своём перегоне — берётся (прямо у границы inclusive).
+        assertEquals(12.0, VoiceTriggers.brakeTestAhead(tests, 2.0, dir = 1, maxKm = 12.0)?.km)
+        // Обратное направление: граница тоже по ходу (перегон [5.0, 6.0) — проба на 4.0/4.5 уже за ним, на 5.5 — в нём).
+        assertNull(VoiceTriggers.brakeTestAhead(listOf(test(4.0, BrakeTestDirection.REVERSE)), 6.0, dir = -1, maxKm = 5.0))
+        assertNull(VoiceTriggers.brakeTestAhead(listOf(test(4.5, BrakeTestDirection.REVERSE)), 6.0, dir = -1, maxKm = 5.0))
+        assertEquals(5.5, VoiceTriggers.brakeTestAhead(listOf(test(5.5, BrakeTestDirection.REVERSE)), 6.0, dir = -1, maxKm = 5.0)?.km)
+    }
+
+    // --- формулировка пробы при отправлении: начальная станция всегда, промежуточная только при превышении ---
+    @Test fun departurePhraseRules() {
         val marks = listOf(KmMark(km = 76.0, kmAbs = 76.0, dir = 1, strict = true))
         val t = test(76.4, BrakeTestDirection.UNASSIGNED)
-        val longDwell = VoiceTriggers.brakeDeparturePhrase(31 * 60_000L, passenger = false, test = t, kmMarks = marks)
-        val shortDwell = VoiceTriggers.brakeDeparturePhrase(5 * 60_000L, passenger = false, test = t, kmMarks = marks)
-        val passenger = VoiceTriggers.brakeDeparturePhrase(21 * 60_000L, passenger = true, test = t, kmMarks = marks)
-        assertTrue("после отправления" in longDwell?.text.orEmpty())
-        assertTrue("сокращенного" in shortDwell?.text.orEmpty())
-        assertTrue("после отправления" in passenger?.text.orEmpty())
+        // Начальная станция: объявляем всегда, «после отправления с начальной станции».
+        val first = VoiceTriggers.brakeDeparturePhrase(firstStation = true, dwellMs = 0, passenger = false, test = t, kmMarks = marks)
+        assertTrue("после отправления" in first?.text.orEmpty())
+        // Промежуточная: превысила лимит — говорим; не превысила — молчим (null).
+        val exceeded = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 31 * 60_000L, passenger = false, test = t, kmMarks = marks)
+        val short = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 5 * 60_000L, passenger = false, test = t, kmMarks = marks)
+        val passengerShort = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 15 * 60_000L, passenger = true, test = t, kmMarks = marks)
+        val passengerExceeded = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 21 * 60_000L, passenger = true, test = t, kmMarks = marks)
+        assertTrue("после отправления" in exceeded?.text.orEmpty())
+        assertNull(short)
+        assertNull(passengerShort)   // лимит пассажирского 20 мин: 15 мин — молчим
+        assertTrue("после отправления" in passengerExceeded?.text.orEmpty())
     }
 
     // --- порог стоянки ---

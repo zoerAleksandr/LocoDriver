@@ -665,6 +665,14 @@ class TrainFormViewModel(
                 lengthM = com.z_company.route.ui.conditionalLengthToMeters(t.conditionalLength, t.number, wagon),
                 routeId = t.basicId,
                 loco = loco,
+                stations = t.stations.sortedBy { it.orderIndex }.map { st ->
+                    com.z_company.route.component.servicephase.ProfileTrainStation(
+                        name = st.stationName.orEmpty(),
+                        timeArrival = st.timeArrival,
+                        timeDeparture = st.timeDeparture,
+                        orderIndex = st.orderIndex,
+                    )
+                },
             )
         }
     }

@@ -43,6 +43,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.z_company.domain.track.KmMarks
 import com.z_company.domain.track.SectionProfile
 import com.z_company.domain.track.FactRoute
+import com.z_company.domain.track.restrictionPlaceWithTrack
 import com.z_company.domain.track.TrackWarning
 import com.z_company.domain.track.TrackWarnings
 import com.z_company.domain.track.WarningType
@@ -52,6 +53,8 @@ import java.util.UUID
 
 /** Станция или перегон участка, из которого создаётся предупреждение; [startKm]/[endKm] - км оси (у станции равны). */
 private class WarningPlace(val title: String, val startKm: Double, val endKm: Double, val isStation: Boolean)
+
+private class WarningDraft(val section: SectionProfile, val reversed: Boolean, val place: WarningPlace)
 
 /**
  * Места ДУ-61 для участка: станции плеча поезда (полный список с координатами; на участке часть станций может отсутствовать) и перегоны
@@ -147,10 +150,10 @@ private fun Chip(text: String, on: Boolean, onClick: () -> Unit) {
  */
 @Composable
 internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss: () -> Unit, leg: LegContext? = null) {
+    var draft by remember { mutableStateOf<WarningDraft?>(null) }
     val live = model.live
-    if (live == null) { onDismiss(); return }
-    val section = live.section
-    var place by remember(section.id, section.axisHash, live.reversed) { mutableStateOf<WarningPlace?>(null) }
+    val section = live?.section ?: draft?.section ?: run { onDismiss(); return }
+    val reversed = live?.reversed ?: draft?.reversed ?: false
     var editing by remember { mutableStateOf<TrackWarning?>(null) }
     var showWhere by remember { mutableStateOf(false) }
     var toRemove by remember { mutableStateOf<RestrictionPass?>(null) }
@@ -169,26 +172,25 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
     var added by remember { mutableStateOf(0) }
     val fact = model.usesFactWarningPlaces
     val legStops = if (fact) emptyList() else model.stopPoints
-    val allPlaces = remember(section, live.reversed, legStops) { warningPlaces(section, live.reversed, legStops) }
-    val junction = model.junctionAhead(section, live.reversed)
-    val factRange = model.factWarningRange(section, live.reversed)
+    val allPlaces = remember(section, reversed, legStops) { warningPlaces(section, reversed, legStops) }
+    val junction = model.junctionAhead(section, reversed)
+    val factRange = model.factWarningRange(section, reversed)
     val posKm = model.position?.takeIf { !it.offRoute }?.kmAxis
-    val places = remember(allPlaces, fact, factRange, live.reversed, posKm) {
+    val places = remember(allPlaces, fact, factRange, reversed, posKm) {
         if (fact) {
             if (factRange == null) emptyList()
             else allPlaces.filter { pl ->
-                FactRoute.containsAheadEnd(factRange, pl.startKm, pl.endKm, live.reversed)
+                FactRoute.containsAheadEnd(factRange, pl.startKm, pl.endKm, reversed)
             }
         } else {
             allPlaces.filter { pl ->
-                posKm == null || if (live.reversed) pl.startKm <= posKm + 0.05 else pl.endKm >= posKm - 0.05
+                posKm == null || if (reversed) pl.startKm <= posKm + 0.05 else pl.endKm >= posKm - 0.05
             }.ifEmpty { allPlaces }
         }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         FollowDeviceOrientation()
         val portrait = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
-        val p = place
         WarningScreen {
             val titleBlock: @Composable (Modifier) -> Unit = { m ->
                 Column(m, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -201,7 +203,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
             }
             // «Голос» стоит рядом с «Добавить», а «Готово» - отдельно, у противоположного края (чтобы не нажать по ошибке).
             val leftButtons: @Composable () -> Unit = {
-                PstButton("Добавить", { showWhere = true }, kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14)
+                PstButton("Добавить", { if (draft == null) showWhere = true }, kind = PstButtonKind.FILLED, enabled = live != null, height = 40.dp, fontSize = 14)
                 PstButton("Голос", onVoice, kind = PstButtonKind.TONAL, height = 40.dp, fontSize = 14)
             }
             val doneButton: @Composable () -> Unit = {
@@ -232,7 +234,10 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
                         com.z_company.route.component.SwipeToRevealDelete(
                             modifier = Modifier.fillMaxWidth(),
                             onDeleteClick = { toRemove = e },
-                            onContentClick = { if (e.sectionId == section.id) editing = e.toWarning() else editingOther = e },
+                            onContentClick = {
+                                if (e.sectionId == section.id || e.trackLabel != null && model.warningSection(e.sectionId) != null) editing = e.toWarning()
+                                else editingOther = e
+                            },
                             backgroundVerticalPadding = 0.dp,
                             itemKey = e.warningId,
                         ) { _ -> RestrictionCard(row, e, placementNote(placements[e.warningId])) }
@@ -243,7 +248,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
                         title = "Прошлые на этом участке",
                         rows = past.map { w ->
                             PastRow(
-                                id = w.id, place = w.place.ifBlank { w.label },
+                                id = w.id, place = restrictionPlaceWithTrack(w.place.ifBlank { w.label }, w.trackLabel),
                                 limit = if (w.type == WarningType.SPEED) w.speedKmh?.let { "$it км/ч" } else null,
                                 kmText = kmText(section, w),
                                 boldTitle = w.label.replaceFirstChar { it.uppercase() }.takeIf { w.type != WarningType.SPEED },
@@ -264,8 +269,13 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
                 }
             }
         }
-        if (p != null) ProfileRestrictionForm(model, section, p, onBack = { place = null }, onSaved = { added++; place = null })
-        if (showWhere) {
+        val currentDraft = draft
+        if (currentDraft != null) {
+            ProfileRestrictionForm(
+                model, currentDraft.section, currentDraft.place,
+                onBack = { draft = null }, onSaved = { added++; draft = null },
+            )
+        } else if (showWhere && live != null) {
             WhereSheet(
                 leg = leg,
                 places = places.map { WhereItem(it.title, it.isStation) },
@@ -276,7 +286,12 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
                         (junction.name.takeIf { it.isNotEmpty() }?.let { " (до ст. $it)" } ?: "") + "."
                     else -> "Выберите станцию или перегон участка."
                 },
-                onPick = { place = places[it]; showWhere = false },
+                onPick = {
+                    if (showWhere && draft == null) {
+                        draft = WarningDraft(section, reversed, places[it])
+                        showWhere = false
+                    }
+                },
                 onOther = null,
                 onClose = { showWhere = false },
             )
@@ -297,7 +312,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
                 place = e.place,
                 existing = e.toWarning(),
                 kmRequired = e.startAbsKm != null || !e.tracked,
-                onSave = { w -> model.saveJournalEdit(e, w); editingOther = null; null },
+                onSave = { w -> model.saveJournalEdit(e, w).also { if (it == null) editingOther = null } },
                 onDelete = { toRemove = e; editingOther = null },
                 onDismiss = { editingOther = null },
             )
@@ -313,7 +328,8 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
         }
         editing?.let { e ->
             ProfileRestrictionForm(
-                model, section, WarningPlace(e.place, e.startRelKm, e.endRelKm, false), existing = e,
+                model, model.warningSection(e.sectionId) ?: section, WarningPlace(e.place, e.startRelKm, e.endRelKm, false), existing = e,
+                canChangeTrack = !model.hasPassData(e.id),
                 onBack = { editing = null }, onSaved = { editing = null },
             )
         }
@@ -394,41 +410,39 @@ private fun SmallCaps(text: String) {
 @Composable
 private fun ProfileRestrictionForm(
     model: ProfileModel, section: SectionProfile, place: WarningPlace, existing: TrackWarning? = null,
+    canChangeTrack: Boolean = true,
     onBack: () -> Unit, onSaved: () -> Unit,
 ) {
-    val marks = section.kmMarks
+    val (base, baseBounds) = remember(model, section, place) {
+        model.warningTrackPlacement(section, place.startKm, place.endKm)
+    }
+    val trackOptions = if (canChangeTrack && (existing == null || existing.trackLabel != null))
+        remember(model, base, baseBounds) { model.warningTrackOptions(base, baseBounds.first, baseBounds.second) } else null
+    val owner = if (trackOptions != null || existing?.trackLabel != null) base else section
+    val bounds = if (owner.id == base.id) baseBounds else place.startKm to place.endKm
+    val marks = owner.kmMarks
     // У станции предзаполнено только начало; на перегоне подсказка, где проходят его границы (поля не предзаполняются).
     val prefill = if (existing == null && place.isStation) {
-        KmMarks.toAbs(marks, place.startKm)?.let { TrackWarnings.split(it) }?.let { (k, p) -> k.toString() to p.toString() }
+        KmMarks.toAbs(marks, bounds.first)?.let { TrackWarnings.split(it) }?.let { (k, p) -> k.toString() to p.toString() }
     } else null
     val hint = if (existing == null && !place.isStation && marks.isNotEmpty()) {
-        val a = KmMarks.toAbs(marks, place.startKm)?.let { KmMarks.position(it).textToPicket() }
-        val b = KmMarks.toAbs(marks, place.endKm)?.let { KmMarks.position(it).textToPicket() }
+        val a = KmMarks.toAbs(marks, bounds.first)?.let { KmMarks.position(it).textToPicket() }
+        val b = KmMarks.toAbs(marks, bounds.second)?.let { KmMarks.position(it).textToPicket() }
         if (a != null && b != null) "Перегон: $a — $b" else null
     } else null
     RestrictionFormSheet(
-        sectionId = section.id,
+        sectionId = owner.id,
         place = place.title,
         existing = existing,
-        kmRequired = marks.isNotEmpty(),
-        placeBounds = if (existing == null) place.startKm to place.endKm else null,
+        kmRequired = marks.isNotEmpty() || existing?.startAbsKm != null,
+        placeBounds = if (existing == null) bounds else null,
         prefillStart = prefill,
         hint = hint,
+        trackOptions = trackOptions,
         onSave = { w ->
-            val r = TrackWarnings.resolve(section, w, model.stopPoints)
-            when {
-                r == null -> "Такого километра нет на этом участке."
-                r.toKm < -0.001 || r.fromKm > section.lengthKm + 0.001 -> "Место за пределами участка."
-                TrackWarnings.placementIssue(section, r) != null -> TrackWarnings.UNKNOWN_KM_MESSAGE
-                else -> {
-                    val error = if (existing != null) {
-                        model.updateWarning(w)
-                        null
-                    } else model.addWarning(r)
-                    if (error == null) onSaved()
-                    error
-                }
-            }
+            val error = model.saveProfileWarning(owner, w, existing != null)
+            if (error == null) onSaved()
+            error
         },
         onDelete = existing?.let { e -> { if (model.isWarningActive(e.id)) model.deleteWarning(e.id) else model.forgetPast(e.id); onSaved() } },
         onDismiss = onBack,
@@ -573,18 +587,19 @@ internal fun WarningEditDialog(model: ProfileModel) {
             place = e.place,
             existing = e.toWarning(),
             kmRequired = e.startAbsKm != null || !e.tracked,
-            onSave = { w -> model.saveJournalEdit(e, w); model.closeWarningEdit(); null },
+            onSave = { w -> model.saveJournalEdit(e, w).also { if (it == null) model.closeWarningEdit() } },
             onDelete = { model.removeEntry(e) },
             onDismiss = { model.closeWarningEdit() },
         )
         return
     }
     val w = model.editingWarning ?: return
-    val section = model.section ?: return
+    val section = model.warningSection(w.sectionId) ?: return
     ProfileRestrictionForm(
         model, section,
         WarningPlace(w.place, w.startRelKm, w.endRelKm, false),
         existing = w,
+        canChangeTrack = !model.hasPassData(w.id),
         onBack = { model.closeWarningEdit() },
         onSaved = { model.closeWarningEdit() },
     )

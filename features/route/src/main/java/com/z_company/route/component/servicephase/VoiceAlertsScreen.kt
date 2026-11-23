@@ -89,6 +89,22 @@ internal fun VoiceAlertsScreen(onDismiss: () -> Unit) {
                             tick++
                         }, colors = SwitchDefaults.colors(checkedTrackColor = Pst.accent))
                     }
+                    // Голос предзаписи: женский (Оксана) / мужской (Захар). Плеер перезагружает фрагменты сам.
+                    SmallCaps2("ГОЛОС")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("oksana" to "Женский", "zahar" to "Мужской").forEach { (pack, label) ->
+                            val on = settings.voicePack == pack
+                            Text(
+                                label,
+                                style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                                color = if (on) Pst.onAccent else Pst.text,
+                                modifier = Modifier
+                                    .background(if (on) Pst.accent else Pst.bgSubtle, RoundedCornerShape(12.dp))
+                                    .clickable { settings.voicePack = pack }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
                 }
                 if (!master) {
                     Text(

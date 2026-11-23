@@ -100,14 +100,15 @@ object VoiceTriggers {
     }
 
     /**
-     * Место опробования тормозов на перегоне впереди по ходу: первое по направлению движения.
-     * [dir] = +1 к росту км оси (уже учитывает разворот оси); места другого направления и UNASSIGNED (не назначено —
-     * не показывается) пропускаются.
+     * Место опробования тормозов впереди по ходу: ближайшее по направлению движения. [dir] = +1 к росту км оси (уже
+     * учитывает разворот оси); места другого направления и UNASSIGNED (не назначено — не показывается) пропускаются.
+     * [maxKm] — дальняя граница перегона (км оси следующей станции): проба за ней не берётся — она на следующем перегоне.
      */
-    fun brakeTestAhead(tests: List<SectionBrakeTest>, fromKm: Double, dir: Int): SectionBrakeTest? {
+    fun brakeTestAhead(tests: List<SectionBrakeTest>, fromKm: Double, dir: Int, maxKm: Double? = null): SectionBrakeTest? {
         val wanted = if (dir >= 0) BrakeTestDirection.FORWARD else BrakeTestDirection.REVERSE
         return tests.filter { it.direction == wanted }
             .filter { if (dir >= 0) it.km > fromKm else it.km < fromKm }
+            .filter { maxKm == null || (if (dir >= 0) it.km <= maxKm + 1e-9 else it.km >= maxKm - 1e-9) }
             .minByOrNull { kotlin.math.abs(it.km - fromKm) }
     }
 
@@ -115,16 +116,19 @@ object VoiceTriggers {
     fun brakeTestDistanceM(t: SectionBrakeTest, fromKm: Double, dir: Int): Double = (t.km - fromKm) * dir * 1000.0
 
     /**
-     * Формулировка пробы при отправлении: стоянка превысила порог — «после отправления с начальной станции»,
-     * иначе — «после сокращенного опробования».
+     * Формулировка пробы при отправлении. [firstStation] — станция первая в списке плеча: время стоянки там неизвестно
+     * (только время отправления) — проба объявляется всегда, «после отправления с начальной станции». Промежуточная
+     * станция: объявляется только при стоянке сверх порога ([dwellMs] ≥ 20/30 мин), та же формулировка. Примечание:
+     * время стоянки сейчас — GPS; когда в «Поезде» появятся зафиксированные (авто/ручные) времена станций, [dwellMs]
+     * будет браться оттуда — вызов менять не нужно.
      */
-    fun brakeDeparturePhrase(dwellMs: Long, passenger: Boolean, test: SectionBrakeTest, kmMarks: List<KmMark>): WarnPhrase? {
+    fun brakeDeparturePhrase(firstStation: Boolean, dwellMs: Long, passenger: Boolean, test: SectionBrakeTest, kmMarks: List<KmMark>): WarnPhrase? {
+        if (!firstStation && dwellMs < dwellThresholdMs(passenger)) return null // промежуточная без превышения — молчим
         val abs = KmMarks.toAbs(kmMarks, test.km) ?: return null
         val (km, pk) = TrackWarnings.split(abs)
         val railKm = test.railKm ?: km
         val railPk = test.picket ?: pk
-        return if (dwellMs >= dwellThresholdMs(passenger)) WarnPhrases.brakeDeparture(railKm, railPk)
-        else WarnPhrases.brakeShort(railKm, railPk)
+        return WarnPhrases.brakeDeparture(railKm, railPk)
     }
 
     /** Фраза подхода к месту опробования: «Через N метров место опробования тормозов» (N из настроек, округление — на вызывающем). */

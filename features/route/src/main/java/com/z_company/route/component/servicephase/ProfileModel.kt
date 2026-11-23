@@ -34,9 +34,13 @@ import com.z_company.domain.track.WarningType
 import com.z_company.domain.track.VirtualSection
 import com.z_company.domain.track.latLonAt
 import com.z_company.domain.track.TrackWarnings
-import com.z_company.domain.track.RestrictionKind
 import com.z_company.domain.track.RestrictionPass
+import com.z_company.domain.track.RestrictionTrackOptions
+import com.z_company.domain.track.RestrictionTrackSelection
+import com.z_company.domain.track.RestrictionTrackZone
+import com.z_company.domain.track.RestrictionTracks
 import com.z_company.domain.track.SectionProfile
+import com.z_company.domain.track.SectionTrackInventoryRange
 import com.z_company.domain.track.SignalAhead
 import com.z_company.domain.track.SignalRules
 import com.z_company.domain.track.SignalTrack
@@ -46,6 +50,7 @@ import com.z_company.domain.util.GeoFix
 import com.z_company.domain.util.TrainMapStop
 import com.z_company.domain.track.LegWarnings
 import com.z_company.repository.remote_rest.tracks.SectionProfileRepository
+import com.z_company.route.autorecord.RestrictionTrackConfirmation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -76,6 +81,14 @@ internal class SectionRow(val summary: SectionSummary, val distanceM: Double?, v
  *  [lengthM] - учтённая длина всех локомотивов маршрута, м (null - данных о длине нет), [inRoute] - локомотив в маршруте есть. */
 internal data class ProfileTrainLoco(val seriesName: String?, val lengthM: Int?, val inRoute: Boolean)
 
+/** Станция поезда с временами (для проб тормозов при отправлении): прибытие/отправление записаны в «Поезде». */
+internal data class ProfileTrainStation(
+    val name: String,
+    val timeArrival: Long?,
+    val timeDeparture: Long?,
+    val orderIndex: Int,
+)
+
 /** Поезд маршрута для линии на профиле; [lengthM] null - длина не указана (линия не рисуется, остаётся точка). */
 internal data class ProfileTrain(
     val id: String,
@@ -83,6 +96,8 @@ internal data class ProfileTrain(
     val lengthM: Int?,
     val routeId: String = "",
     val loco: ProfileTrainLoco? = null,
+    /** Станции поезда по порядку (список «Поезда») с записанными временами. */
+    val stations: List<ProfileTrainStation> = emptyList(),
 )
 
 /** Что показывать вместо графика, когда рисовать нечего. */
@@ -361,7 +376,7 @@ internal class ProfileModel(
     private var composedTrack: SectionProfile? = null
     val usesAlternativeTrack: Boolean get() = activeTrackChoice != null && composedTrack != null
     private var unresolvedTrackInside by mutableStateOf(false)
-    data class InventoryView(val labels: List<String>, val selected: String?, val baseTrack: String?, val sharedProfile: Boolean, val approximatePosition: Boolean)
+    data class InventoryView(val labels: List<String>, val selected: String?, val baseTrack: String?, val sharedProfile: Boolean, val approximatePosition: Boolean, val range: SectionTrackInventoryRange)
     var inventoryView by mutableStateOf<InventoryView?>(null)
         private set
     private var inventoryManual: Pair<String, String>? = null
@@ -417,9 +432,16 @@ internal class ProfileModel(
             val insideBranch = divergence != null && match != null && match.id in divergence.tracks &&
                 (positionKm != null && positionKm >= divergence.fromKm && positionKm <= divergence.toKm || alternativeInside?.id == divergence.id)
             inventoryUnavailable = !selection.profileAvailable(insideBranch)
+            val onRange = positionKm?.let { it in r.fromKm..r.toKm } == true || insideBranch
+            train?.id?.let { trainId ->
+                val confirmed = selection.selected?.takeIf { onRange && (manual == it || r.labels.size == 1) }
+                    ?.let { RestrictionTrackSelection(it, r.fromKm, r.toKm) }
+                RestrictionTrackConfirmation.update(trainId, base.id, confirmed, nowMs())
+            }
             InventoryView(selection.labels, selection.selected, r.baseTrack, r.sharedProfile,
-                r.sharedProfile && selection.selected != null && selection.selected != r.baseTrack && !insideBranch)
+                r.sharedProfile && selection.selected != null && selection.selected != r.baseTrack && !insideBranch, r)
         }
+        if (range == null) train?.id?.let { RestrictionTrackConfirmation.update(it, base.id, null, nowMs()) }
         if (divergence == null) {
             trackChoiceView = null
             return
@@ -508,8 +530,7 @@ internal class ProfileModel(
 
     /** История участка (все ключи плечо/направление): прошлые и действующие; для показа вычитаются действующие ([pastWarnings]). */
     private var history by mutableStateOf<List<TrackWarning>>(emptyList())
-    private var mapActiveKey by mutableStateOf<String?>(null)
-    private var mapActiveIds by mutableStateOf(emptySet<String>())
+    private var mapActiveByKey by mutableStateOf(emptyMap<String, Set<String>>())
     private var historySectionId: String? = null
     private var offeredSections by mutableStateOf<Set<String>>(emptySet())
 
@@ -542,8 +563,9 @@ internal class ProfileModel(
         return !s.enabled || !s.category(c).enabled
     }
 
-    // Стоянка (для пробы тормозов при отправлении): с какого фикса стоим; ключ уже сказанной пробы.
+    // Стоянка (для пробы тормозов при отправлении): с какого фикса стоим и у какой станции (км оси); ключ уже сказанной пробы.
     private var dwellStartMs = 0L
+    private var dwellStationKm = Double.NaN
     private var brakeDepartKey = ""
 
     // Проследование станции (для константной скорости): были на станции, ключ уже сказанной вставки.
@@ -562,12 +584,57 @@ internal class ProfileModel(
         return "${s.id}|${if (dir) "-" else "+"}|$leg"
     }
 
-    private fun warningOf(e: RestrictionPass) = TrackWarning(
-        id = e.warningId, sectionId = e.sectionId, startAbsKm = e.startAbsKm, endAbsKm = e.endAbsKm,
-        startRelKm = e.startRelKm, endRelKm = e.endRelKm,
-        type = com.z_company.domain.track.WarningType.entries.firstOrNull { RestrictionKind.of(it) == e.kind } ?: com.z_company.domain.track.WarningType.OTHER,
-        speedKmh = e.limitKmh, note = e.note, place = e.place,
-    )
+    private fun warningOf(e: RestrictionPass) = e.toWarning()
+
+    private fun warningSections(): List<SectionProfile> = listOfNotNull(section, trackBase()).distinctBy { it.id }
+
+    fun warningSection(id: String): SectionProfile? = warningSections().firstOrNull { it.id == id }
+        ?: sections.firstOrNull { it.id == id }
+
+    private fun currentWarningAlternative(): com.z_company.domain.track.AlternativeRoute? {
+        if (!usesAlternativeTrack) return null
+        val choice = activeTrackChoice ?: return null
+        return trackBase()?.trackDivergences?.firstOrNull { it.id == choice.divergenceId }?.tracks?.get(choice.trackId)
+    }
+
+    fun warningTrackPlacement(visible: SectionProfile, fromKm: Double, toKm: Double): Pair<SectionProfile, Pair<Double, Double>> {
+        val base = trackBase()?.takeIf { section?.id == visible.id } ?: visible
+        val alt = currentWarningAlternative().takeIf { base.id != visible.id }
+        val from = if (alt == null) fromKm else RestrictionTracks.fromComposedKm(alt, fromKm)
+        val to = if (alt == null) toKm else RestrictionTracks.fromComposedKm(alt, toKm)
+        return base to (from to to)
+    }
+
+    fun warningTrackOptions(s: SectionProfile, fromKm: Double, toKm: Double): RestrictionTrackOptions? {
+        val direction = warningDirection(s)
+        return RestrictionTracks.options(s.trackRanges, fromKm, toKm, direction ?: reversed,
+            restrictionTrainParity(train?.number), directionKnown = direction != null)
+    }
+
+    private fun warningDirection(s: SectionProfile): Boolean? = if (warningSections().any { it.id == s.id }) {
+        manualReversed ?: LegMatch.reversed(s, legStopNames()) ?: motionReversed
+    } else LegMatch.reversed(s, legStopNames())
+
+    private fun visibleTrackWarning(s: SectionProfile, w: TrackWarning): RestrictionTrackZone? {
+        val zone = RestrictionTracks.resolve(s, w, stopPoints) ?: return null
+        val label = w.trackLabel ?: return zone
+        val current = trackBase()?.id == s.id
+        val direction = warningDirection(s)
+        val manual = inventoryManual?.takeIf { current && it.first == s.id }?.second
+        val view = inventoryView.takeIf { current }
+        val ranges = RestrictionTracks.rangesAt(s.trackRanges, zone.baseFromKm, zone.baseToKm, direction ?: false)
+        if (ranges.isEmpty() || ranges.any { range ->
+                val selected = when {
+                    view?.range == range -> view.selected
+                    manual != null && manual in range.labels -> manual
+                    direction != null -> resolveTrackInventory(range, direction, restrictionTrainParity(train?.number), directionKnown = true).selected
+                    range.labels.size == 1 -> range.labels.single()
+                    else -> null
+                }
+                selected != label
+            }) return null
+        return zone
+    }
 
     /** Все действующие ограничения поезда (на любых участках плеча и без участка): тот же список, что в «Ограничениях поезда». */
     val trainRestrictions: List<RestrictionPass> get() = journalEntries
@@ -576,27 +643,50 @@ internal class ProfileModel(
         get() = if (train != null) trainRestrictions else activeList.map { RestrictionPass.planned("", "", it, 0L) }
 
     /** Правка ограничения, лежащего не на выбранном участке (или без участка): так же, как в «Ограничениях поезда». */
-    fun saveJournalEdit(e: RestrictionPass, w: TrackWarning) {
-        val j = journal ?: return
-        val store = warningStore ?: return
-        runCatching { applyRestrictionEdit(j, store, e, w, nowMs()) }
+    fun saveJournalEdit(e: RestrictionPass, w: TrackWarning): String? {
+        val j = journal ?: return "Не удалось сохранить предупреждение."
+        val store = warningStore ?: return "Не удалось сохранить предупреждение."
+        val placed = prepareRestrictionEdit(e, w, warningSection(e.sectionId), stopPoints)
+            ?: return "Проверьте километры выбранного пути или откройте участок на карте."
+        if (runCatching { applyRestrictionEdit(j, store, e, placed, nowMs()) }.isFailure) return "Не удалось сохранить предупреждение."
         reloadJournal()
         scope.launch { refreshJournal() }
+        return null
     }
 
     /** Действующие ограничения этого поезда на выбранном участке (то, что в журнале поезда с этим участком). */
     val activeList: List<TrackWarning>
         get() {
-            val s = section ?: return emptyList()
-            if (train == null) return history.filter { it.sectionId == s.id && isWarningActive(it.id) }
-            return journalEntries.filter { it.sectionId == s.id }.map(::warningOf)
+            val ids = warningSections().map { it.id }.toSet()
+            if (train == null) return history.filter { it.sectionId in ids && isWarningActive(it.id) }
+            return journalEntries.filter { it.sectionId in ids }.map(::warningOf)
         }
 
     /** Действующие ограничения, разложенные по оси выбранного участка (профиль, карта, озвучка). */
     val activeWarnings: List<ResolvedWarning>
         get() {
             val s = section ?: return emptyList()
-            return activeList.mapNotNull { resolveWarning(s, it) }
+            val currentAlt = currentWarningAlternative()
+            return activeList.mapNotNull { w ->
+                val owner = warningSection(w.sectionId) ?: return@mapNotNull null
+                val zone = visibleTrackWarning(owner, w) ?: return@mapNotNull null
+                when {
+                    owner.id == s.id && zone.alternative == null -> zone.warning
+                    currentAlt == null -> null
+                    zone.alternative?.id == currentAlt.id -> zone.warning.copy(
+                        fromKm = currentAlt.fromKm + zone.warning.fromKm, toKm = currentAlt.fromKm + zone.warning.toKm,
+                    )
+                    w.trackLabel == null || zone.alternative == null -> {
+                        if (w.trackLabel != null && zone.baseFromKm < currentAlt.toKm && zone.baseToKm > currentAlt.fromKm) return@mapNotNull null
+                        resolveWarning(s, w.copy(
+                            sectionId = s.id,
+                            startRelKm = RestrictionTracks.toComposedKm(currentAlt, w.startRelKm),
+                            endRelKm = RestrictionTracks.toComposedKm(currentAlt, w.endRelKm),
+                        ))?.copy(warning = w)
+                    }
+                    else -> null
+                }
+            }
         }
 
     private fun resolveWarning(s: SectionProfile, w: TrackWarning): ResolvedWarning? =
@@ -608,30 +698,24 @@ internal class ProfileModel(
      */
     val mapWarnings: List<Pair<SectionProfile, ResolvedWarning>>
         get() {
-            if (train == null) {
-                val s = section ?: return emptyList()
-                return activeWarnings.map { s to it }
-            }
-            return journalEntries.mapNotNull { e ->
-                if (!e.tracked) return@mapNotNull null
-                val s = sections.firstOrNull { it.id == e.sectionId }
-                    ?: section?.takeIf { it.id == e.sectionId }
-                    ?: return@mapNotNull null
-                resolveWarning(s, warningOf(e))?.let { s to it }
+            val warnings = if (train == null) activeList else journalEntries.filter { it.tracked }.map(::warningOf)
+            return warnings.mapNotNull { w ->
+                val s = warningSection(w.sectionId) ?: return@mapNotNull null
+                val zone = visibleTrackWarning(s, w) ?: return@mapNotNull null
+                zone.profile to zone.warning
             }
         }
 
     /** Прошлые ограничения участка: были добавлены раньше, сейчас на поезде не действуют. */
     val pastWarnings: List<TrackWarning>
         get() {
-            val ids = activeList.map { it.id }.toSet()
-            return history.filter { it.id !in ids }
+            return history.filterNot { isWarningActive(it.id) }
         }
 
     fun isWarningActive(id: String): Boolean = if (train != null) {
         journalEntries.any { it.warningId == id }
     } else {
-        mapActiveKey == warningsKey && id in mapActiveIds
+        warningSections().any { id in mapActiveByKey[warningsKeyFor(it)].orEmpty() }
     }
 
     /** Участок выбран и поддерживает предупреждения. */
@@ -649,7 +733,10 @@ internal class ProfileModel(
             if (declineKey() in declinedOffers) return emptyList()
             val k = warningsKey ?: return emptyList()
             if (k in offeredSections || activeList.isNotEmpty()) return emptyList()
-            return pastWarnings.filter { LegWarnings.matches(it.place, stopNames) }
+            return pastWarnings.filter { w ->
+                LegWarnings.matches(w.place, stopNames) &&
+                    (w.trackLabel == null || warningSection(w.sectionId)?.let { visibleTrackWarning(it, w) } != null)
+            }
         }
 
     fun voices(): List<android.speech.tts.Voice> = voice?.voices().orEmpty()
@@ -671,18 +758,22 @@ internal class ProfileModel(
             brakeDepartKey = ""
             constSpokenKey = ""
             dwellStartMs = 0L
+            dwellStationKm = Double.NaN
             wasAtStation = false
-            history = warningStore?.loadAll(s.id).orEmpty()
+            reloadWarningHistory()
         }
         if (train != null) {
             scope.launch { refreshJournal() }
         } else {
-            val key = warningsKeyFor(s)
-            if (mapActiveKey != key) {
-                mapActiveIds = warningStore?.mapActiveIds(key).orEmpty()
-                mapActiveKey = key
+            val keys = warningSections().map(::warningsKeyFor).toSet()
+            if (mapActiveByKey.keys != keys) {
+                mapActiveByKey = keys.associateWith { warningStore?.mapActiveIds(it).orEmpty() }
             }
         }
+    }
+
+    private fun reloadWarningHistory() {
+        history = warningSections().flatMap { warningStore?.loadAll(it.id).orEmpty() }.distinctBy { it.id }
     }
 
     private var refreshing = false
@@ -704,7 +795,7 @@ internal class ProfileModel(
             val result = withContext(Dispatchers.Default) { reconcile(s, t, j) }
             if (result.entries != journalEntries) journalEntries = result.entries
             loadWarningSections(result.entries)
-            if (result.history != null && s?.id == section?.id) history = result.history
+            if (result.history != null && warningSections().any { it.id == s?.id }) reloadWarningHistory()
             if (result.rejected.isNotEmpty()) notice = RejectNotice(result.rejected)
         } finally {
             refreshing = false
@@ -751,6 +842,10 @@ internal class ProfileModel(
             if (e.tracked && e.sectionId != s.id) continue
             if (!e.tracked && (s.kmMarks.isEmpty() || e.startAbsKm == null || e.endAbsKm == null)) continue
             val w = warningOf(e).copy(sectionId = s.id)
+            if (w.trackLabel != null) {
+                onSection += w
+                continue
+            }
             val r = TrackWarnings.resolve(s, w, stopPoints)
             // Серая зона/за краем оси: километраж неизвестен - на профиль не ставим, остаётся в журнале без участка.
             if (r == null || TrackWarnings.placementIssue(s, r) != null) {
@@ -803,11 +898,11 @@ internal class ProfileModel(
         return saved
     }
 
-    private fun setMapWarningActive(id: String, active: Boolean) {
-        val key = warningsKey ?: return
+    private fun setMapWarningActive(w: TrackWarning, active: Boolean) {
+        val s = warningSection(w.sectionId) ?: return
+        val key = warningsKeyFor(s)
         val store = warningStore ?: return
-        mapActiveIds = store.setMapActive(key, id, active)
-        mapActiveKey = key
+        mapActiveByKey = mapActiveByKey + (key to store.setMapActive(key, w.id, active))
     }
 
     private fun detachFromTrain(id: String) {
@@ -831,6 +926,7 @@ internal class ProfileModel(
                 cur.copy(
                     kind = fresh.kind, title = fresh.title, place = fresh.place, note = fresh.note, limitKmh = fresh.limitKmh,
                     startAbsKm = fresh.startAbsKm, endAbsKm = fresh.endAbsKm, startRelKm = fresh.startRelKm, endRelKm = fresh.endRelKm,
+                    trackLabel = fresh.trackLabel,
                     updatedAt = fresh.updatedAt,
                 ),
             )
@@ -858,20 +954,45 @@ internal class ProfileModel(
 
     /** Правка: история участка обновляется во всех ключах, снимок в журнале поезда (если ограничение действует) - тоже. */
     fun updateWarning(w: TrackWarning) {
-        val s = section ?: return
-        warningStore?.updateEverywhere(w.copy(sectionId = s.id))
-        history = warningStore?.loadAll(s.id).orEmpty()
+        warningStore?.updateEverywhere(w)
+        reloadWarningHistory()
         spokenAt.remove(w.id)
         passes.forget(w.id)
         refreshSnapshot(w)
     }
 
+    fun saveProfileWarning(owner: SectionProfile, warning: TrackWarning, editing: Boolean): String? {
+        if (!editing && warningSections().none { it.id == owner.id && it.axisHash == owner.axisHash }) {
+            return "Участок изменился. Выберите место заново."
+        }
+        if (warning.trackLabel != null && train != null && owner.id.startsWith("virtual:")) {
+            return "Откройте конкретный участок пути, чтобы сохранить предупреждение с номером пути."
+        }
+        val zone = RestrictionTracks.resolve(owner, warning, stopPoints)
+        if (zone == null) return if (warning.trackLabel != null)
+            "Укажите километры в пределах доступного профиля выбранного пути."
+        else TrackWarnings.resolve(owner, warning, stopPoints)?.let { TrackWarnings.UNKNOWN_KM_MESSAGE }
+            ?: "Такого километра нет на этом участке."
+        val saved = if (warning.trackLabel == null) warning else warning.copy(
+            startRelKm = zone.baseFromKm, endRelKm = zone.baseToKm,
+        )
+        if (editing) {
+            updateWarning(saved)
+            return null
+        }
+        val visible = section ?: return "Участок изменился. Выберите место заново."
+        val alt = currentWarningAlternative().takeIf { owner.id != visible.id }
+        fun toVisible(km: Double) = if (alt == null) km else RestrictionTracks.toComposedKm(alt, km)
+        return addWarning(ResolvedWarning(saved, toVisible(zone.baseFromKm), toVisible(zone.baseToKm)))
+    }
+
     /** Новое ограничение: попадает в историю участка и сразу действует на поезде. */
-    fun addWarning(resolved: ResolvedWarning): String? {
+    private fun addWarning(resolved: ResolvedWarning): String? {
         val w = resolved.warning
-        val s = section?.takeIf { it.id == w.sectionId } ?: return "Участок изменился. Выберите место заново."
+        val visible = section ?: return "Участок изменился. Выберите место заново."
+        val s = warningSections().firstOrNull { it.id == w.sectionId } ?: return "Участок изменился. Выберите место заново."
         if (usesFactWarningPlaces) {
-            val range = factWarningRange(s, reversed) ?: return "Границы участка по факту пока не определены."
+            val range = factWarningRange(visible, reversed) ?: return "Границы участка по факту пока не определены."
             if (!FactRoute.containsAheadEnd(range, resolved.fromKm, resolved.toKm, reversed)) {
                 return "Предупреждение выходит за пределы отрезка впереди поезда."
             }
@@ -880,9 +1001,9 @@ internal class ProfileModel(
         val k = warningsKeyFor(s)
         if (train != null && !attachToTrain(w)) return "Не удалось сохранить предупреждение."
         store.save(k, (store.load(k, s.id) + w).distinctBy { it.id })
-        history = store.loadAll(s.id)
+        reloadWarningHistory()
         offeredSections = offeredSections + k
-        if (train == null) setMapWarningActive(w.id, true)
+        if (train == null) setMapWarningActive(w, true)
         return null
     }
 
@@ -890,22 +1011,23 @@ internal class ProfileModel(
     fun deleteWarning(id: String) {
         if (editingWarning?.id == id) editingWarning = null
         passes.forget(id)
-        if (train != null) detachFromTrain(id) else setMapWarningActive(id, false)
+        if (train != null) detachFromTrain(id)
+        else history.firstOrNull { it.id == id }?.let { setMapWarningActive(it, false) }
     }
 
     /** Стереть прошлое ограничение из истории участка. */
     fun forgetPast(id: String) {
-        val s = section ?: return
-        warningStore?.removeEverywhere(s.id, id)
-        history = warningStore?.loadAll(s.id).orEmpty()
+        val w = history.firstOrNull { it.id == id } ?: return
+        warningStore?.removeEverywhere(w.sectionId, id)
+        reloadWarningHistory()
     }
 
     /** Сделать прошлое ограничение действующим на этом поезде. */
     fun activatePast(id: String) {
         val w = history.firstOrNull { it.id == id } ?: return
         passes.forget(id)
-        if (train != null) attachToTrain(w.copy(sectionId = section?.id ?: w.sectionId))
-        else setMapWarningActive(id, true)
+        if (train != null) attachToTrain(w)
+        else setMapWarningActive(w, true)
         warningsKey?.let { offeredSections = offeredSections + it }
     }
 
@@ -1007,9 +1129,12 @@ internal class ProfileModel(
     }
 
     /**
-     * Проба при отправлении: поезд стоял на станции ([dwellStartMs]), после отправления на 10–20 км/ч смотрим, есть ли
-     * на этом перегоне место опробования по ходу; стоянка сверх порога (20/30 мин) — «после отправления с начальной
-     * станции», иначе — «после сокращенного опробования».
+     * Проба при отправлении. Стоянка — только записанные времена станции из «Поезда» (авто за 1–2 минуты или вручную);
+     * GPS-замер стоянки НИКОГДА не подставляется в решение (решение владельца: ошибочный фолбэк опаснее тишины).
+     * Правила: **начальная станция плеча** (первая в списке «Поезда») — проба объявляется всегда при отправлении;
+     * **промежуточные** — только если стоянка (отправление − прибытие) превысила лимит (20 мин пассажирский / 30 мин
+     * остальные). Место ищется **на перегоне, в который выехали**: нет пробы на этом перегоне — молчим, но цепочка
+     * отправления живёт, и когда поезд войдёт в следующий перегон с местом опробования — там объявим.
      */
     private fun announceBrakeDeparture(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, speedKmh: Double?, nowMs: Long) {
         if (categoryOff(com.z_company.domain.track.VoiceCategory.BRAKE_TESTS) || s.brakeTests.isEmpty()) {
@@ -1018,21 +1143,71 @@ internal class ProfileModel(
         }
         val moving = (speedKmh ?: 0.0)
         if (moving < 5.0) {
-            if (dwellStartMs == 0L) dwellStartMs = nowMs
+            // Новая стоянка: сбрасываем и старую цепочку отправления (у новой стоянки свои правила).
+            if (dwellStartMs == 0L) {
+                dwellStartMs = nowMs
+                dwellStationKm = s.stations.minByOrNull { kotlin.math.abs(it.km - p.kmAxis) }?.km ?: Double.NaN
+                pendingDepartStation = null
+                brakeDepartKey = ""
+            }
             return
         }
-        if (dwellStartMs == 0L) return // двигались всё время - это не отправление
-        val dwellMs = nowMs - dwellStartMs
-        dwellStartMs = 0L
-        if (moving < 10.0 || moving > 20.0) return // озвучиваем на 10–15 км/ч (запас до 20)
-        val test = com.z_company.domain.track.VoiceTriggers.brakeTestAhead(s.brakeTests, p.kmAxis, dir) ?: return
+        // Момент отправления: скорость вошла в 10–20 км/ч после стоянки — начинаем цепочку (место ищем по мере хода).
+        if (dwellStartMs != 0L) {
+            val stationKm = dwellStationKm
+            dwellStartMs = 0L
+            dwellStationKm = Double.NaN
+            if (moving in 10.0..20.0) {
+                val stationName = s.stations.firstOrNull { it.km == stationKm }?.name
+                if (stationName != null) {
+                    pendingDepartStation = stationName
+                    pendingDepartAtMs = nowMs
+                    pendingEligible = null
+                }
+            }
+            return
+        }
+        // Цепочка отправления активна: ждём записанных времён (или убеждаемся в начальной станции), ищем перегон с пробой.
+        val pending = pendingDepartStation ?: return
+        if (pendingEligible == null) {
+            if (nowMs - pendingDepartAtMs > 10 * 60_000L) { pendingDepartStation = null; return } // времена так и не записались
+            val trainStations = train?.stations.orEmpty()
+            val recorded = trainStations.firstOrNull { com.z_company.domain.track.SectionPicker.sameStation(it.name, pending) }
+            if (recorded == null) return // станции нет в «Поезде» (плечо не выбрано?) — ждём, вдруг подтянется
+            val firstStation = trainStations.minByOrNull { it.orderIndex }
+                ?.let { com.z_company.domain.track.SectionPicker.sameStation(it.name, recorded.name) } == true
+            pendingEligible = if (firstStation) true else {
+                val a = recorded.timeArrival
+                val d = recorded.timeDeparture
+                if (a == null || d == null) return // ждём записи времён (автофиксация с опозданием)
+                val passenger = com.z_company.domain.track.PermanentSpeedCategory.PASSENGER == permanentSpeedCategory
+                d - a >= com.z_company.domain.track.VoiceTriggers.dwellThresholdMs(passenger)
+            }
+            if (pendingEligible == false) { pendingDepartStation = null; return } // стоянка не превысила лимит — тишина
+        }
+        // Перегон, в котором поезд находится сейчас: станции оси позади и впереди по ходу; проба должна лежать на нём.
+        val stKm = s.stations.map { it.km }.sorted()
+        val behind = stKm.filter { if (dir >= 0) it <= p.kmAxis + 1e-9 else it >= p.kmAxis - 1e-9 }
+            .let { if (dir >= 0) it.maxOrNull() else it.minOrNull() }
+        val ahead = stKm.filter { if (dir >= 0) it > p.kmAxis - 1e-9 else it < p.kmAxis + 1e-9 }
+            .let { if (dir >= 0) it.minOrNull() else it.maxOrNull() }
+        val test = com.z_company.domain.track.VoiceTriggers.brakeTestAhead(s.brakeTests, p.kmAxis, dir, ahead)
+            ?.takeIf { t -> behind == null || (t.km - behind) * dir > 1e-9 } ?: return // на этом перегоне пробы нет — ждём следующего
         val key = "${s.id}|${test.km}|$dir"
         if (key == brakeDepartKey) return
         brakeDepartKey = key
-        val passenger = com.z_company.domain.track.PermanentSpeedCategory.PASSENGER == permanentSpeedCategory
-        val phrase = com.z_company.domain.track.VoiceTriggers.brakeDeparturePhrase(dwellMs, passenger, test, s.kmMarks) ?: return
+        pendingDepartStation = null
+        pendingEligible = null
+        val abs = com.z_company.domain.track.KmMarks.toAbs(s.kmMarks, test.km) ?: return
+        val (km, pk) = TrackWarnings.split(abs)
+        val phrase = com.z_company.domain.track.WarnPhrases.brakeDeparture(test.railKm ?: km, test.picket ?: pk)
         v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.ENTER)
     }
+
+    /** Цепочка отправления: станция, с которой ушли; момент; решение «объявлять» (null — ещё не решено: ждём времена). */
+    private var pendingDepartStation: String? = null
+    private var pendingDepartAtMs = 0L
+    private var pendingEligible: Boolean? = null
 
     /**
      * Константная скорость: после проследования станции — «На этом перегоне постоянная скорость…» (одинаковая на весь перегон)

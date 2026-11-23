@@ -102,6 +102,7 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
         w.speedKmh?.let { put("v", it) }
         put("n", w.note)
         put("p", w.place)
+        w.trackLabel?.let { put("trackLabel", it) }
     }
 
     private fun fromJson(sectionId: String, o: JSONObject) = TrackWarning(
@@ -115,6 +116,7 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
         speedKmh = if (o.has("v")) o.getInt("v") else null,
         note = o.optString("n"),
         place = o.optString("p"),
+        trackLabel = o.optString("trackLabel").takeIf { it.isNotBlank() },
     )
 }
 
@@ -144,6 +146,15 @@ internal class WarningVoiceSettings(context: Context) {
     var rate: Float
         get() = prefs.getFloat("rate", 1.0f)
         set(v) { prefs.edit().putFloat("rate", v).apply() }
+
+    /** Голосовой пакет предзаписи: "oksana" (женский) или "zahar" (мужской); каталог assets/warnings/<пакет>/. */
+    var voicePack: String
+        get() = prefs.getString("voicePack", "oksana")?.takeIf { it in KNOWN_PACKS } ?: "oksana"
+        set(v) { prefs.edit().putString("voicePack", v).apply() }
+
+    companion object {
+        val KNOWN_PACKS = setOf("oksana", "zahar")
+    }
 
     /** Настройки категории ([VoiceCategory]): переключатель, дистанция, политика повтора. */
     fun category(c: VoiceCategory): VoiceCategorySettings {
@@ -205,6 +216,8 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     private val clips = HashMap<String, Pair<Int, Int>>()
     private var soundPool: SoundPool? = null
     private var clipsReady = false
+    private var loadedPack: String? = null
+    private var packLoading = false
 
     init {
         tts = TextToSpeech(appContext) { status ->
@@ -221,34 +234,41 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
                 }
             }
         }
-        loadClips()
+        ensurePack()
     }
 
-    /** Загрузка всех фрагментов в SoundPool: ид, длительность (для пауз между фрагментами). */
-    private fun loadClips() {
-        val pool = SoundPool.Builder()
-            .setMaxStreams(1)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .build()
-        soundPool = pool
+    /** Пакет (голос) изменился в настройках — фоново перезагружаем фрагменты, пока играет старый. */
+    private fun ensurePack() {
+        val pack = settings.voicePack
+        if (loadedPack == pack || packLoading) return
+        packLoading = true
         Thread {
-            var loaded = 0
+            val pool = SoundPool.Builder()
+                .setMaxStreams(1)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .build()
+            val newClips = HashMap<String, Pair<Int, Int>>()
             var failed = 0
             for (key in WarnFragmentTexts.TEXTS.keys) {
                 runCatching {
-                    val afd = appContext.assets.openFd("${WarnPhrases.ASSET_DIR}/$key.ogg")
+                    val afd = appContext.assets.openFd("${WarnPhrases.ASSET_DIR}/$pack/$key.ogg")
                     val durationMs = audioDurationMs(afd)
                     val id = pool.load(afd, 1)
-                    synchronized(clips) { clips[key] = id to durationMs }
-                    loaded++
+                    synchronized(newClips) { newClips[key] = id to durationMs }
                 }.onFailure { failed++ }
             }
-            if (loaded > 0 && failed == 0) clipsReady = true
+            synchronized(clips) { clips.clear(); clips.putAll(newClips) }
+            val old = soundPool
+            soundPool = pool
+            runCatching { old?.release() }
+            clipsReady = newClips.isNotEmpty() && failed == 0
+            loadedPack = pack
+            packLoading = false
         }.start()
     }
 
@@ -284,6 +304,7 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     /** Поставить сообщение в очередь с приоритетом; если сейчас тишина - начать говорить. */
     fun speak(phrase: WarnPhrase, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD) {
         if (!settings.enabled) return
+        ensurePack() // голос сменили в настройках — перезагружаем фрагменты
         synchronized(queue) { queue.add(phrase, priority) }
         speakNext()
     }

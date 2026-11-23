@@ -1339,7 +1339,7 @@ internal fun TrainMapScreen(
         }
         // Предупреждения на участке: жёлтая линия по рельсам подложки (ось участка редкая и уходит с путей) и карточка-подпись.
         val warnings = profileModel.mapWarnings
-        val warnKey = warnings.map { (sec, r) -> Triple(sec.id, r.warning, r.fromKm to r.toKm) }
+        val warnKey = warnings.map { (sec, r) -> Triple(sec.id to sec.axisHash, r.warning, r.fromKm to r.toKm) }
         val calibrationStore = remember { ProfileCalibrationStore(context) }
         val calibrationNow = profileModel.calibrationKm
         val warningPaths = remember(warnKey, calibrationNow) {
@@ -1439,7 +1439,7 @@ internal fun TrainMapScreen(
             warnings.forEach { (sec, r) ->
                 val warningPath = warningPaths[r.warning.id] ?: return@forEach
                 val path = warningPath.points
-                val snapped = RailSnap.snap(path, warnRails, warningPath.stepM)
+                val snapped = if (r.warning.trackLabel == null) RailSnap.snap(path, warnRails, warningPath.stepM) else emptyList()
                 val segments = snapped.ifEmpty { listOf(path) }
                 segments.forEach { seg ->
                     lineFeatures += Feature.fromGeometry(LineString.fromLngLats(seg.map { (lat, lon) -> Point.fromLngLat(lon, lat) }))
@@ -1450,7 +1450,8 @@ internal fun TrainMapScreen(
                 val range = if (w.startAbsKm != null && w.endAbsKm != null)
                     com.z_company.domain.track.KmMarks.position(w.startAbsKm!!).textToPicket() + " — " + com.z_company.domain.track.KmMarks.position(w.endAbsKm!!).textToPicket()
                 else ""
-                st.addImage(iconId, renderWarningCallout(context, w.title, range, density))
+                val subtitle = com.z_company.domain.track.restrictionPlaceWithTrack(range, w.trackLabel)
+                st.addImage(iconId, renderWarningCallout(context, w.title, subtitle, density))
                 labelFeatures += Feature.fromGeometry(Point.fromLngLat(anchor.second, anchor.first))
                     .apply { addStringProperty("icon", iconId); addStringProperty("wid", w.id) }
             }
