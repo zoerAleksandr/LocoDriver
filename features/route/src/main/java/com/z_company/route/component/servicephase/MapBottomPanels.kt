@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import com.z_company.domain.track.ChartAxis
+import com.z_company.domain.track.ChartSpeedLimit
 import com.z_company.domain.track.ChartWindow
 import com.z_company.domain.track.SpeedChart
 import com.z_company.domain.track.SpeedProfile
@@ -91,6 +92,7 @@ internal fun SpeedStrip(
     speedKmh: Double?,
     caption: String?,
     samples: List<SpeedSample>,
+    limits: List<ChartSpeedLimit>,
     profile: SpeedProfile,
     selectedTimeMs: Long?,
     emptyText: String,
@@ -132,6 +134,7 @@ internal fun SpeedStrip(
         }
         MiniSpeedChart(
             samples = samples,
+            limits = limits,
             profile = profile,
             selectedTimeMs = selectedTimeMs,
             emptyText = emptyText,
@@ -149,7 +152,16 @@ internal const val MINI_CHART_WINDOW_M = 15_000.0
 
 /** Мини-версия графика скорости: линия цвета шкалы скорости по пути, без осей X и прокрутки; пусто - пояснение. */
 @Composable
-private fun MiniSpeedChart(samples: List<SpeedSample>, profile: SpeedProfile, selectedTimeMs: Long?, emptyText: String, emptyActionLabel: String?, onEmptyAction: (() -> Unit)?, modifier: Modifier) {
+private fun MiniSpeedChart(
+    samples: List<SpeedSample>,
+    limits: List<ChartSpeedLimit>,
+    profile: SpeedProfile,
+    selectedTimeMs: Long?,
+    emptyText: String,
+    emptyActionLabel: String?,
+    onEmptyAction: (() -> Unit)?,
+    modifier: Modifier,
+) {
     val dark = Pst.surface.luminance() < 0.5f
     val grid = Pst.border
     val ink = Pst.text
@@ -181,7 +193,8 @@ private fun MiniSpeedChart(samples: List<SpeedSample>, profile: SpeedProfile, se
     val t0 = samples.first().timeMs
     val total = SpeedChart.total(samples, ChartAxis.PATH)
     val window = ChartWindow((total - MINI_CHART_WINDOW_M).coerceAtLeast(0.0), total.coerceAtLeast(1.0))
-    val yMax = remember(samples) { SpeedChart.speedCeiling(samples) }
+    val visibleLimits = remember(limits, window) { limits.filter { it.path.end > window.start && it.path.start < window.end } }
+    val yMax = remember(samples, visibleLimits) { SpeedChart.speedCeiling(samples, visibleLimits) }
     val selIdx = selectedTimeMs?.let { SpeedChart.indexAtTime(samples, it) }
     Canvas(modifier) {
         val labelW = 22f * density
@@ -202,7 +215,7 @@ private fun MiniSpeedChart(samples: List<SpeedSample>, profile: SpeedProfile, se
             drawText(tl, topLeft = Offset(left - 4f * density - tl.size.width, y))
         }
         val vis = SpeedChart.visible(samples, ChartAxis.PATH, window, plotW.toInt().coerceAtLeast(2))
-        clipRect(left, -1f, left + plotW, plotH + 1f) {
+        clipRect(left, -1.25f * density, left + plotW, plotH + 1.25f * density) {
             for (pass in 0..1) {
                 for (i in 1 until vis.size) {
                     val a = vis[i - 1]
@@ -213,12 +226,13 @@ private fun MiniSpeedChart(samples: List<SpeedSample>, profile: SpeedProfile, se
                     val p1 = Offset(px(SpeedChart.xOf(a, ChartAxis.PATH, t0)), py(sa))
                     val p2 = Offset(px(SpeedChart.xOf(b, ChartAxis.PATH, t0)), py(sb))
                     if (pass == 0) {
-                        drawLine(ink.copy(alpha = 0.35f), p1, p2, strokeWidth = 4f * density, cap = StrokeCap.Round)
+                        drawLine(ink.copy(alpha = 0.35f), p1, p2, strokeWidth = 2.5f * density, cap = StrokeCap.Round)
                     } else {
-                        drawLine(Color(0xFF000000 or SpeedScale.rgb((sa + sb) / 2, profile, dark).toLong()), p1, p2, strokeWidth = 2.2f * density, cap = StrokeCap.Round)
+                        drawLine(Color(0xFF000000 or SpeedScale.rgb((sa + sb) / 2, profile, dark).toLong()), p1, p2, strokeWidth = 1.5f * density, cap = StrokeCap.Round)
                     }
                 }
             }
+            drawChartSpeedLimits(visibleLimits, ChartAxis.PATH, window, dark, ::px, ::py)
         }
         // Выбранная точка (просмотр записанного трека): вертикальный курсор.
         if (selIdx != null) {

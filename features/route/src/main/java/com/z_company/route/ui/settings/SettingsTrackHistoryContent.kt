@@ -136,6 +136,7 @@ fun SettingsTrackHistoryContent(viewModel: TrackHistoryViewModel, onRequestSync:
             onDismiss = viewModel::closeOpened,
             title = opened.title,
             viewOnly = true,
+            historyTrainId = opened.trainId,
         )
     }
 

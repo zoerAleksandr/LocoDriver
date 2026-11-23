@@ -21,6 +21,11 @@ data class ChartWindow(val start: Double, val end: Double) {
     val span: Double get() = end - start
 }
 
+/** Проследованное ограничение ДУ-61 по границам зоны, без длины поезда. */
+data class ChartSpeedLimit(val speedKmh: Int, val path: ChartWindow, val time: ChartWindow?) {
+    fun onAxis(axis: ChartAxis): ChartWindow? = if (axis == ChartAxis.PATH) path else time
+}
+
 /** Диапазон скорости на общей цветовой шкале карты и графика. */
 enum class SpeedBand { GREEN, YELLOW, ORANGE, RED, UNKNOWN }
 
@@ -280,9 +285,71 @@ object SpeedChart {
         }.sortedBy { it.x }
     }
 
-    /** Верх шкалы скорости: максимум по ряду, округлённый вверх до кратного 20, не меньше 40. */
-    fun speedCeiling(samples: List<SpeedSample>): Double {
-        val mx = samples.maxOfOrNull { it.speedKmh ?: 0.0 } ?: 0.0
+    /** Положение зоны на записи по времени захода головы и длине между заданными пикетами. */
+    fun passedLimits(
+        samples: List<SpeedSample>,
+        passes: List<RestrictionPass>,
+        sections: Map<String, SectionProfile>,
+    ): List<ChartSpeedLimit> {
+        if (samples.size < 2 || passes.isEmpty()) return emptyList()
+        val t0 = samples.first().timeMs
+        val totalM = samples.last().distM
+        if (totalM <= 0.0) return emptyList()
+
+        return passes.mapNotNull { pass ->
+            val speed = pass.limitKmh?.takeIf { it > 0 } ?: return@mapNotNull null
+            val enter = pass.enterAt ?: return@mapNotNull null
+            val exit = pass.exitAt ?: return@mapNotNull null
+            if (pass.isDeleted || pass.kind != RestrictionKind.SPEED || exit < enter) return@mapNotNull null
+
+            val section = sections[pass.sectionId]
+            val bounds = when {
+                section != null -> RestrictionPassMath.zone(section, pass)
+                pass.startAbsKm != null && pass.endAbsKm != null -> pass.startAbsKm to pass.endAbsKm
+                else -> pass.startRelKm to pass.endRelKm
+            } ?: return@mapNotNull null
+            val lengthM = abs(bounds.second - bounds.first) * 1000.0
+            if (!lengthM.isFinite() || lengthM <= 0.0) return@mapNotNull null
+
+            val enterX = (enter - t0).toDouble()
+            val exitX = (exit - t0).toDouble()
+            // При приблизительном заходе первая точка уже внутри зоны. Восстанавливаем начало от выхода.
+            val startM = if (pass.enterApprox || enter < t0) {
+                val tailM = if (pass.exitByHead) 0 else pass.trainLengthM ?: return@mapNotNull null
+                val exitM = interpolateAxis(samples, ChartAxis.TIME, ChartAxis.PATH, exitX) ?: return@mapNotNull null
+                exitM - tailM - lengthM
+            } else {
+                interpolateAxis(samples, ChartAxis.TIME, ChartAxis.PATH, enterX) ?: return@mapNotNull null
+            }
+            val path = ChartWindow(startM.coerceAtLeast(0.0), (startM + lengthM).coerceAtMost(totalM))
+            if (path.span <= 0.0) return@mapNotNull null
+
+            val timeStart = if (!pass.enterApprox && enter >= t0) enterX
+                else interpolateAxis(samples, ChartAxis.PATH, ChartAxis.TIME, path.start)
+            val timeEnd = interpolateAxis(samples, ChartAxis.PATH, ChartAxis.TIME, path.end)
+            val time = if (timeStart != null && timeEnd != null && timeEnd > timeStart) ChartWindow(timeStart, timeEnd) else null
+            ChartSpeedLimit(speed, path, time)
+        }
+    }
+
+    private fun interpolateAxis(samples: List<SpeedSample>, from: ChartAxis, to: ChartAxis, x: Double): Double? {
+        val t0 = samples.first().timeMs
+        if (x < 0.0 || x > xOf(samples.last(), from, t0)) return null
+        val i = lowerBound(samples, from, t0, x)
+        val b = samples[i]
+        val bx = xOf(b, from, t0)
+        val by = xOf(b, to, t0)
+        if (i == 0 || bx == x) return by
+        val a = samples[i - 1]
+        if (b.timeMs - a.timeMs > TrackAnalysis.DATA_GAP_MS) return null
+        val ax = xOf(a, from, t0)
+        val ay = xOf(a, to, t0)
+        return ay + (by - ay) * (x - ax) / (bx - ax)
+    }
+
+    /** Верх шкалы округлён вверх до кратного 20, не меньше 40 км/ч. */
+    fun speedCeiling(samples: List<SpeedSample>, limits: List<ChartSpeedLimit> = emptyList()): Double {
+        val mx = maxOf(samples.maxOfOrNull { it.speedKmh ?: 0.0 } ?: 0.0, limits.maxOfOrNull { it.speedKmh.toDouble() } ?: 0.0)
         return (ceil(mx / 20.0) * 20.0).coerceAtLeast(40.0)
     }
 

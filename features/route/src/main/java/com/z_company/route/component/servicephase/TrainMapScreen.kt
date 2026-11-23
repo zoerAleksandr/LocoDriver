@@ -74,7 +74,13 @@ import com.z_company.route.component.rememberNetworkGate
 import com.z_company.domain.track.HeadingEstimator
 import androidx.compose.runtime.collectAsState
 import com.z_company.domain.entities.setting.ServicePhaseStationKind
+import com.z_company.domain.track.KmMarks
+import com.z_company.domain.track.RestrictionJournalStore
+import com.z_company.domain.track.RestrictionPass
+import com.z_company.domain.track.SectionBox
+import com.z_company.domain.track.SectionProfile
 import com.z_company.domain.track.SpeedBand
+import com.z_company.domain.track.SpeedChart
 import com.z_company.domain.track.SpeedProfile
 import com.z_company.domain.track.TrackEmptyReasons
 import com.z_company.domain.track.SpeedScale
@@ -93,8 +99,11 @@ import com.z_company.domain.util.PathKeeper
 import com.z_company.domain.util.RailRefetch
 import com.z_company.domain.util.MapLabelItem
 import com.z_company.route.viewmodel.TrainFormViewModel
+import com.z_company.repository.remote_rest.tracks.SectionProfileRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import com.z_company.domain.util.GeoFix
@@ -216,6 +225,8 @@ internal fun TrainMapScreen(
     title: String = "Карта поезда",
     /** Только просмотр записанного трека (§17.8): без геолокации, живой скорости и обновления по таймеру. */
     viewOnly: Boolean = false,
+    /** Поезд локального трека из истории, если известен. Используется для чтения журнала ДУ-61. */
+    historyTrainId: String? = null,
     /** Поезда маршрута для линии поезда на профиле (длина - по условной длине); пусто - линии нет, только точка. */
     profileTrains: List<ProfileTrain> = emptyList(),
     /** С каким поездом открыта карта (из «Поезда» или с Главного - поезд текущего маршрута); null - последний из списка. */
@@ -2033,14 +2044,35 @@ internal fun TrainMapScreen(
             // Нижняя область: кнопка записи (+ чип скрытого профиля), полоса профиля пути, полоса скорости.
             val stripH = mapStripHeight(maxHeight)
             val trackHasPoints = track?.points.orEmpty().isNotEmpty()
-            // Отсчёты для мини-графика скорости: загруженный трек + живые точки записи (как пройденный путь на карте).
-            // Без согласия на сохранение треков график пуст (как у полноэкранного): живые точки в память приходят и без него.
+            // Для мини-графика добавляем живые точки к сохранённому треку только при согласии.
             val consentStore: com.z_company.route.autorecord.TrackConsentStore = org.koin.compose.koinInject()
             val saveTracks by consentStore.saveTracks.collectAsState()
-            val miniSamples = remember(track, saveTracks, livePoints.lastOrNull()?.timeMs) {
-                com.z_company.domain.track.SpeedChart.buildSeries(
-                    if (saveTracks || viewOnly) PathKeeper.withLive(track?.points.orEmpty(), livePoints) else track?.points.orEmpty(),
-                )
+            val miniSamples = remember(track, viewOnly, saveTracks, livePoints.lastOrNull()?.timeMs) {
+                val saved = track?.points.orEmpty()
+                SpeedChart.buildSeries(if (!viewOnly && saveTracks) PathKeeper.withLive(saved, livePoints) else saved)
+            }
+            var historyPasses by remember(historyTrainId) { mutableStateOf(emptyList<RestrictionPass>()) }
+            var historySections by remember { mutableStateOf(emptyList<SectionProfile>()) }
+            if (viewOnly) {
+                val journal: RestrictionJournalStore = org.koin.compose.koinInject()
+                val profileRepository: SectionProfileRepository = org.koin.compose.koinInject()
+                LaunchedEffect(historyTrainId) {
+                    val id = historyTrainId ?: return@LaunchedEffect
+                    historyPasses = withContext(Dispatchers.Default) { runCatching { journal.forTrain(id) }.getOrDefault(emptyList()) }
+                }
+                val canReadProfiles = profileModel.loaded && !profileModel.needLogin
+                LaunchedEffect(canReadProfiles, showChart || historyPasses.isNotEmpty()) {
+                    if (!canReadProfiles) historySections = emptyList()
+                    else if (showChart || historyPasses.isNotEmpty()) {
+                        historySections = withContext(Dispatchers.Default) { profileRepository.cachedSections() }
+                    }
+                }
+            }
+            val chartPasses = if (viewOnly) historyPasses else profileModel.trainRestrictions
+            val chartSections = if (viewOnly) historySections else profileModel.sections
+            val sectionsById = remember(chartSections) { chartSections.associateBy { it.id } }
+            val miniLimits = remember(miniSamples, chartPasses, sectionsById) {
+                SpeedChart.passedLimits(miniSamples, chartPasses, sectionsById)
             }
             // Пустой мини-график объясняет причину так же, как полноэкранный (согласие / АВТО / цель); тап открывает полный экран с кнопкой действия.
             var miniRecState by remember { mutableStateOf<com.z_company.domain.track.TrackRecordingState?>(null) }
@@ -2120,6 +2152,7 @@ internal fun TrainMapScreen(
                                 "последняя точка " + TrackAnalysis.clock(lastPoint.timeMs, zone, seconds = true)
                             } else null,
                             samples = miniSamples,
+                            limits = miniLimits,
                             emptyText = miniEmptyText,
                             emptyActionLabel = if (needConsent) "Настройки согласия" else null,
                             onEmptyAction = if (needConsent) ({ onOpenConsentSettings() }) else null,
@@ -2176,9 +2209,28 @@ internal fun TrainMapScreen(
             if (!showProfileFull) WarningEditDialog(profileModel)
 
             if (showChart) {
+                val liveProfile = profileModel.live
+                val railKmAt = remember(liveProfile, calibrationNow, chartSections, calibrationStore) {
+                    val sections = chartSections.filter { it.kmMarks.isNotEmpty() }.map { section ->
+                        val axis = section.axis
+                        Triple(section, SectionBox(axis.minLat, axis.minLon, axis.maxLat, axis.maxLon), calibrationStore.get(section.id, section.axisHash))
+                    }
+                    val lookup: (Double, Double) -> Double? = { lat, lon ->
+                        liveProfile?.absKmAt(lat, lon) ?: sections.mapNotNull { (section, box, shiftKm) ->
+                            if (box.distanceM(lat, lon) > 300.0) return@mapNotNull null
+                            val locator = section.axis.locator
+                            val hit = locator.project(lat, lon)?.takeIf { it.offsetM <= 300.0 } ?: return@mapNotNull null
+                            val km = (hit.kmM / 1000.0 + shiftKm).coerceIn(0.0, locator.lengthKm)
+                            KmMarks.toAbs(section.kmMarks, km)?.let { it to hit.offsetM }
+                        }.minByOrNull { it.second }?.first
+                    }
+                    lookup
+                }
                 SpeedChartScreen(
                     track = track,
-                    railKmAt = { lat, lon -> profileModel.live?.absKmAt(lat, lon) },
+                    passes = chartPasses,
+                    sections = sectionsById,
+                    railKmAt = railKmAt,
                     profile = speedProfile,
                     loadRecordingState = loadRecordingState,
                     makeTarget = makeTarget,

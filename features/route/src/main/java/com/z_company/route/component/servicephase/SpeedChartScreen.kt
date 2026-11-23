@@ -38,6 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
@@ -63,9 +64,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.z_company.domain.track.ChartAxis
+import com.z_company.domain.track.ChartSpeedLimit
 import com.z_company.domain.track.ChartWindow
+import com.z_company.domain.track.KmMarks
+import com.z_company.domain.track.RestrictionPass
+import com.z_company.domain.track.SectionProfile
 import com.z_company.domain.track.SpeedChart
 import com.z_company.domain.track.SpeedProfile
+import com.z_company.domain.track.SpeedSample
 import com.z_company.domain.track.SpeedScale
 import com.z_company.domain.track.TrackEmptyAction
 import com.z_company.domain.track.TrackAnalysis
@@ -98,6 +104,8 @@ private class ChartGeometry(
 @Composable
 internal fun SpeedChartScreen(
     track: TrainFormViewModel.TrainMapTrack?,
+    passes: List<RestrictionPass>,
+    sections: Map<String, SectionProfile>,
     profile: SpeedProfile = SpeedProfile.FREIGHT,
     loadRecordingState: suspend () -> TrackRecordingState? = { null },
     makeTarget: () -> Boolean = { false },
@@ -135,6 +143,7 @@ internal fun SpeedChartScreen(
         val dark = Pst.surface.luminance() < 0.5f
         val points = track?.points.orEmpty()
         val samples = remember(track) { SpeedChart.buildSeries(points) }
+        val limits = remember(samples, passes, sections) { SpeedChart.passedLimits(samples, passes, sections) }
         // Жд-километр по расстоянию от начала записи: точка трека -> проекция на ось участка -> км с поправкой пользователя.
         val railAtDist: ((Double) -> Double?)? = railKmAt?.let { f ->
             { x: Double ->
@@ -153,6 +162,7 @@ internal fun SpeedChartScreen(
         val stops = remember(samples, track, axis) { SpeedChart.stopsOnAxis(samples, track?.stops.orEmpty(), axis) }
         // Голубая полоса на оси «Время» - стоянка станции (прибытие-отправление): объясняется в легенде.
         val hasStopBands = axis == ChartAxis.TIME && stops.any { it.xEnd > it.x }
+        val hasLimits = limits.any { it.onAxis(axis) != null }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         // «Сделать целью» при записи другого поезда: то же предупреждение, что и у «АВТО» на экране поезда (§6.2 п.6а).
         var refresh by remember { mutableStateOf(0) }
@@ -182,7 +192,7 @@ internal fun SpeedChartScreen(
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize().background(Pst.bg).statusBarsPadding().navigationBarsPadding(),
         ) {
-            val wide = maxWidth >= 600.dp
+            val wide = maxWidth >= (if (hasLimits) 680.dp else 600.dp)
             Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 @Composable
                 fun backButton() = ChartButton("Назад", onDismiss) { PstIcon(PstIcons.ChevronLeft, 22.dp, Pst.text) }
@@ -243,7 +253,7 @@ internal fun SpeedChartScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         backButton()
                         title(Modifier.weight(1f))
-                        if (samples.size >= 2) SpeedLegend(profile, dark, hasStopBands)
+                        if (samples.size >= 2) SpeedLegend(profile, dark, hasStopBands, hasLimits)
                         axisToggle()
                         zoomButtons()
                     }
@@ -259,7 +269,7 @@ internal fun SpeedChartScreen(
                     }
                     if (samples.size >= 2) {
                         Spacer(Modifier.height(6.dp))
-                        SpeedLegend(profile, dark, hasStopBands)
+                        SpeedLegend(profile, dark, hasStopBands, hasLimits)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -342,13 +352,17 @@ internal fun SpeedChartScreen(
                     return@Column
                 }
 
-                val stops = remember(samples, track, axis) { SpeedChart.stopsOnAxis(samples, track?.stops.orEmpty(), axis) }
                 val selectedIdx = selectedTimeMs?.let { SpeedChart.indexAtTime(samples, it) }
                     ?.takeIf { it >= 0 && kotlin.math.abs(samples[it].timeMs - selectedTimeMs) <= 60_000L }
+                val selectedPoint = selectedIdx?.let { points.getOrNull(samples[it].index) }
+                val selectedKm = remember(selectedPoint, railKmAt) {
+                    selectedPoint?.let { railKmAt?.invoke(it.latitude, it.longitude) }
+                }
 
                 SpeedPlot(
                     samples = samples,
                     stops = stops,
+                    limits = limits,
                     axis = axis,
                     window = window,
                     zone = zone,
@@ -377,7 +391,7 @@ internal fun SpeedChartScreen(
                     },
                 )
                 Spacer(Modifier.height(8.dp))
-                CursorCard(samples, selectedIdx, zone)
+                CursorCard(samples, selectedIdx, selectedKm, zone)
             }
         }
     }
@@ -385,8 +399,9 @@ internal fun SpeedChartScreen(
 
 @Composable
 private fun SpeedPlot(
-    samples: List<com.z_company.domain.track.SpeedSample>,
+    samples: List<SpeedSample>,
     stops: List<com.z_company.domain.track.ChartStop>,
+    limits: List<ChartSpeedLimit>,
     axis: ChartAxis,
     window: ChartWindow,
     zone: String,
@@ -416,7 +431,7 @@ private fun SpeedPlot(
     val samplesNow = rememberUpdatedState(samples)
     val t0 = samples.first().timeMs
     val zoneOffset = remember(zone, t0) { SpeedChart.zoneOffsetMs(zone, t0) }
-    val yMax = remember(samples) { SpeedChart.speedCeiling(samples) }
+    val yMax = remember(samples, limits) { SpeedChart.speedCeiling(samples, limits) }
     // Подписи станций (ellipsis до 110 dp) измеряем один раз на набор остановок.
     val labelLayouts: List<TextLayoutResult?> = remember(stops, density) {
         val maxW = with(density) { 110.dp.roundToPx() }
@@ -460,7 +475,7 @@ private fun SpeedPlot(
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.isEmpty()) {
-                            if (!moved && mode != 1) onTapState.value(down.position.x)
+                            if (!moved) onTapState.value(down.position.x)
                             break
                         }
                         val centroid = androidx.compose.ui.geometry.Offset(
@@ -489,6 +504,7 @@ private fun SpeedPlot(
                         }
                         val c = pressed[0]
                         if (mode == 1) {
+                            if (!c.positionChanged()) continue
                             moved = true
                             onTapState.value(c.position.x)
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
@@ -595,7 +611,7 @@ private fun SpeedPlot(
                 )
             }
         }
-        clipRect(left, top - 1f, left + plotW, top + plotH + 1f) {
+        clipRect(left, top - 1.5f * d, left + plotW, top + plotH + 1.5f * d) {
             for (pass in 0..1) {
                 for (i in 1 until vis.size) {
                     val a = vis[i - 1]
@@ -607,12 +623,13 @@ private fun SpeedPlot(
                     val p1 = Offset(px(SpeedChart.xOf(a, axis, t0)), py(sa))
                     val p2 = Offset(px(SpeedChart.xOf(b, axis, t0)), py(sb))
                     if (pass == 0) {
-                        drawLine(textColor.copy(alpha = 0.35f), p1, p2, strokeWidth = 5f * d, cap = StrokeCap.Round)
+                        drawLine(textColor.copy(alpha = 0.35f), p1, p2, strokeWidth = 3f * d, cap = StrokeCap.Round)
                     } else {
-                        drawLine(Color(0xFF000000 or SpeedScale.rgb((sa + sb) / 2, profile, dark).toLong()), p1, p2, strokeWidth = 3f * d, cap = StrokeCap.Round)
+                        drawLine(Color(0xFF000000 or SpeedScale.rgb((sa + sb) / 2, profile, dark).toLong()), p1, p2, strokeWidth = 1.75f * d, cap = StrokeCap.Round)
                     }
                 }
             }
+            drawChartSpeedLimits(limits, axis, window, dark, ::px, ::py)
         }
 
         // Подписи станций в верхней полосе: показываются только те, что помещаются (LabelPlacer).
@@ -654,9 +671,30 @@ private fun SpeedPlot(
     }
 }
 
+private fun chartSpeedLimitColor(dark: Boolean): Color = if (dark) Color(0xFFC4B5FD) else Color(0xFF6D28D9)
+
+internal fun DrawScope.drawChartSpeedLimits(
+    limits: List<ChartSpeedLimit>,
+    axis: ChartAxis,
+    window: ChartWindow,
+    dark: Boolean,
+    px: (Double) -> Float,
+    py: (Double) -> Float,
+) {
+    val color = chartSpeedLimitColor(dark)
+    for (limit in limits) {
+        val range = limit.onAxis(axis) ?: continue
+        val start = maxOf(range.start, window.start)
+        val end = minOf(range.end, window.end)
+        if (start >= end) continue
+        val y = py(limit.speedKmh.toDouble())
+        drawLine(color, Offset(px(start), y), Offset(px(end), y), strokeWidth = 1.5.dp.toPx())
+    }
+}
+
 /** Легенда цвета скорости: маленькие цветные метки с порогами (км/ч) по той же шкале, что линия графика и карта. */
 @Composable
-private fun SpeedLegend(profile: SpeedProfile, dark: Boolean, showStopBand: Boolean = false) {
+private fun SpeedLegend(profile: SpeedProfile, dark: Boolean, showStopBand: Boolean, showLimits: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         SpeedScale.legend(profile).forEach { (band, label) ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -676,6 +714,12 @@ private fun SpeedLegend(profile: SpeedProfile, dark: Boolean, showStopBand: Bool
                 Text("стоянка", style = Pst.mono.copy(fontSize = 10.sp), color = Pst.textMuted, maxLines = 1)
             }
         }
+        if (showLimits) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(Modifier.size(width = 14.dp, height = 1.5.dp).background(chartSpeedLimitColor(dark)))
+                Text("ДУ-61", style = Pst.mono.copy(fontSize = 10.sp), color = Pst.textMuted, maxLines = 1)
+            }
+        }
     }
 }
 
@@ -690,8 +734,9 @@ internal fun android.content.Context.findActivity(): Activity? {
 
 @Composable
 private fun CursorCard(
-    samples: List<com.z_company.domain.track.SpeedSample>,
+    samples: List<SpeedSample>,
     idx: Int?,
+    railKm: Double?,
     zone: String,
 ) {
     Column(
@@ -713,7 +758,7 @@ private fun CursorCard(
                     style = Pst.mono.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), color = Pst.text,
                 )
                 Text(
-                    pstKm(s.distM / 1000.0) + " от начала",
+                    railKm?.takeIf { it.isFinite() }?.let { KmMarks.position(it).textToPicket() } ?: "Километраж неизвестен",
                     style = Pst.mono.copy(fontSize = 14.sp), color = Pst.textMuted,
                 )
             }

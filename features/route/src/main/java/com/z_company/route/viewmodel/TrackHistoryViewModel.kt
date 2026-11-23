@@ -87,6 +87,7 @@ class OpenedTrack(
     val zone: String,
     /** Поезд трека пассажирский/пригородный (шкала скорости); поезд неизвестен - false. */
     val passenger: Boolean = false,
+    val trainId: String? = null,
 )
 
 data class TrackHistoryUiState(
@@ -483,11 +484,13 @@ class TrackHistoryViewModel : ViewModel(), KoinComponent {
                     return@launch
                 }
                 val zone = runCatching { settingsUseCase.getUserSettingFlow().first().displayTimeZone() }.getOrDefault("GMT+3")
-                val passenger = item.isLocal && runCatching {
-                    val trainId = withContext(Dispatchers.Default) { repository.track(item.id)?.trainId }
-                    trainId != null && resolver.isPassengerTrain(trainId)
+                val trainId = if (item.isLocal) {
+                    withContext(Dispatchers.Default) { repository.track(item.id)?.trainId?.takeUnless { it == NO_TRAIN_ID } }
+                } else null
+                val passenger = trainId != null && runCatching {
+                    resolver.isPassengerTrain(trainId)
                 }.getOrDefault(false)
-                _state.update { it.copy(opening = false, opened = OpenedTrack(item.title, points, zone, passenger)) }
+                _state.update { it.copy(opening = false, opened = OpenedTrack(item.title, points, zone, passenger, trainId)) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
