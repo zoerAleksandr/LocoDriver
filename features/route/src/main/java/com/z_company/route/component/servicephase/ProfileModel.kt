@@ -1346,19 +1346,19 @@ internal class ProfileModel(
     /** Чётность направления движения по светофорам участка; null - светофоров нет. */
     val parity: TravelParity? get() = section?.let { SignalRules.parity(it.signals, signalsKm, travelAxisDir) }
 
-    /** Светофоры, которые нужны сейчас: нужного литера для выбранного направления и пути. */
+    /** На автомате выбираем светофоры по их ориентации на каждом отрезке. */
     val shownSignals: List<TrackSignal>
         get() {
             val s = section ?: return emptyList()
-            val t = signalTrack
-            return s.signals.filter { it.track == t }
+            val manualTrack = manualSignalTrack
+            return if (manualTrack != null) s.signals.filter { it.track == manualTrack }
+            else SignalRules.visibleForTravel(s.signals, travelAxisDir, defaultSignalTrack)
         }
 
     /** Ближайшие светофоры впереди по ходу (для строки «Сейчас»). */
     fun signalsAhead(limit: Int = 2): List<SignalAhead> {
-        val s = section ?: return emptyList()
         val pos = position?.takeIf { !it.offRoute } ?: return emptyList()
-        return SignalRules.aheadOfTrack(s.signals, pos.kmAxis, travelAxisDir, signalTrack, limit)
+        return SignalRules.aheadOnAxis(shownSignals, pos.kmAxis, travelAxisDir, limit)
     }
 
     /** Плечо поезда заполнено (есть отправление и прибытие). */
@@ -1713,9 +1713,9 @@ internal class ProfileModel(
         refreshTrackChoice()
     }
 
-    /** Начальное положение 1П/2П: чётность номера поезда, иначе чётность направления движения, иначе 1П. */
+    /** Начальное положение 1П/2П: местная чётность движения, затем чётность номера поезда. */
     val defaultSignalTrack: SignalTrack
-        get() = SignalRules.parityOfTrainNumber(train?.number)?.track ?: parity?.track ?: SignalTrack.ODD
+        get() = parity?.track ?: SignalRules.parityOfTrainNumber(train?.number)?.track ?: SignalTrack.ODD
 
     /** Какие светофоры показаны: выбранные вручную или по умолчанию. */
     val signalTrack: SignalTrack get() = manualSignalTrack ?: defaultSignalTrack

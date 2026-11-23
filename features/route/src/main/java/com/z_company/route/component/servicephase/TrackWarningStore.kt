@@ -147,13 +147,13 @@ internal class WarningVoiceSettings(context: Context) {
         get() = prefs.getFloat("rate", 1.0f)
         set(v) { prefs.edit().putFloat("rate", v).apply() }
 
-    /** Голосовой пакет предзаписи: "oksana" (женский) или "zahar" (мужской); каталог assets/warnings/<пакет>/. */
+    /** Голосовой пакет предзаписи; сейчас один — Вера. */
     var voicePack: String
-        get() = prefs.getString("voicePack", "oksana")?.takeIf { it in KNOWN_PACKS } ?: "oksana"
+        get() = prefs.getString("voicePack", "vera")?.takeIf { it in KNOWN_PACKS } ?: "vera"
         set(v) { prefs.edit().putString("voicePack", v).apply() }
 
     companion object {
-        val KNOWN_PACKS = setOf("oksana", "zahar")
+        val KNOWN_PACKS = setOf("vera")
     }
 
     /** Настройки категории ([VoiceCategory]): переключатель, дистанция, политика повтора. */

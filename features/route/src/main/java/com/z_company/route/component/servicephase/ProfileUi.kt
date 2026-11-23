@@ -474,7 +474,7 @@ internal fun ProfileChart(
     val noDataStyle: TextStyle = Pst.sans.copy(fontSize = if (detailed) 12.sp else 10.sp, color = ink.copy(alpha = 0.7f))
     val section = live.section
     val marks = section.kmMarks
-    // Светофоры нужного литера (по направлению и пути); сторона оси, в которую идёт поезд, - чтобы отличить «спиной».
+    // В авто показываем лицевые светофоры по ходу, при ручном выборе — выбранный литер.
     val signals = model.shownSignals
     val travelDir = model.travelAxisDir
     // Переезды с привязкой к пути показываются на своём литере (как светофоры), «все пути» - всегда;

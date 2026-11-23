@@ -99,6 +99,15 @@ object WarnPhrases {
         }
     }
 
+    /** «Через N метров» одним куском (шаг 50, 50–3000), иначе сборка из частей. */
+    private fun apprKeys(meters: Int): List<String> =
+        if (meters % 50 == 0 && meters in 50..3000) listOf("appr_$meters")
+        else listOf("through") + cardParts(meters) + meterWordKey(meters)
+
+    /** «N километров в час» одним куском (1–250), иначе сборка из частей. */
+    private fun kmhKeys(speed: Int): List<String> =
+        if (speed in 1..250) listOf("kmh_$speed") else cardParts(speed) + "kmh"
+
     private fun phrase(keys: List<String>): WarnPhrase {
         val missing = keys.firstOrNull { it !in WarnFragmentTexts.TEXTS }
         if (missing != null) throw IllegalStateException("нет фрагмента $missing")
@@ -115,14 +124,11 @@ object WarnPhrases {
 
     /** «Через пятьсот метров опустите токоприёмники» / «…ограничение скорости на сорок километров в час». */
     fun duAhead(kind: Kind, meters: Int, speed: Int? = null): WarnPhrase {
-        val keys = ArrayList<String>()
-        keys += "through"
-        keys += cardParts(meters)
-        keys += meterWordKey(meters)
+        val keys = ArrayList<String>(apprKeys(meters))
         when (kind) {
             Kind.PANTOGRAPH -> keys += "du_pantograph"
             Kind.POWER_OFF -> keys += "du_power_off"
-            Kind.SPEED -> { keys += "du_speed_on"; keys += cardParts(speed ?: 0); keys += "kmh" }
+            Kind.SPEED -> { keys += "du_speed_on"; keys += kmhKeys(speed ?: 0) }
             Kind.OTHER -> throw IllegalArgumentException("OTHER не озвучивается фрагментами")
         }
         return phrase(keys)
@@ -132,7 +138,7 @@ object WarnPhrases {
     fun duEnter(kind: Kind, speed: Int? = null): WarnPhrase = when (kind) {
         Kind.PANTOGRAPH -> phrase(listOf("du_pantograph_cap"))
         Kind.POWER_OFF -> phrase(listOf("du_power_off_cap"))
-        Kind.SPEED -> phrase(listOf("du_speed_cap") + cardParts(speed ?: 0) + "kmh")
+        Kind.SPEED -> phrase(listOf("du_speed_cap") + kmhKeys(speed ?: 0))
         Kind.OTHER -> throw IllegalArgumentException("OTHER не озвучивается фрагментами")
     }
 
@@ -141,8 +147,8 @@ object WarnPhrases {
      * «Постоянная скорость восемьдесят километров в час».
      */
     fun duExit(speed: Int, constSpeed: Int? = null): WarnPhrase {
-        val keys = ArrayList<String>(listOf("du_speed_end") + cardParts(speed) + "kmh")
-        if (constSpeed != null) keys += listOf("const_after_end") + cardParts(constSpeed) + "kmh"
+        val keys = ArrayList<String>(listOf("du_speed_end") + kmhKeys(speed))
+        if (constSpeed != null) keys += listOf("const_after_end") + kmhKeys(constSpeed)
         return phrase(keys)
     }
 
@@ -152,7 +158,7 @@ object WarnPhrases {
     /** «Впереди переезд» или «Через N метров переезд». */
     fun crossing(meters: Int): WarnPhrase =
         if (meters <= 0) phrase(listOf("crossing_ahead"))
-        else phrase(listOf("through") + cardParts(meters) + meterWordKey(meters) + "crossing_tail")
+        else phrase(apprKeys(meters) + "crossing_tail")
 
     // --- пробы тормозов и постоянная скорость ---
 
@@ -167,33 +173,33 @@ object WarnPhrases {
 
     /** «Через N метров — место опробования тормозов» (N — настройка пользователя). */
     fun brakeApproach(meters: Int): WarnPhrase =
-        phrase(listOf("brake_approach_head") + cardParts(meters) + meterWordKey(meters) + "brake_approach_tail")
+        phrase(apprKeys(meters) + "brake_approach_tail")
 
     /** «На этом перегоне постоянная скорость N километров в час». */
-    fun constSpeed(speed: Int): WarnPhrase = phrase(listOf("const_speed_head") + cardParts(speed) + "kmh")
+    fun constSpeed(speed: Int): WarnPhrase = phrase(listOf("const_speed_head") + kmhKeys(speed))
 
     /** «Через N километра изменение постоянной скорости. Было S1, станет S2 километров в час». */
     fun constChange(distKm: Int, old: Int, new: Int): WarnPhrase =
         phrase(listOf("const_change_head") + cardParts(distKm) + kilometerWordKey(distKm) + "const_change_mid" +
-            cardParts(old) + "const_change_tail" + cardParts(new) + "kmh")
+            kmhKeys(old) + "const_change_tail" + kmhKeys(new))
 
     /** «Через N метров изменение постоянной скорости…» (N < 1000). */
     fun constChangeM(meters: Int, old: Int, new: Int): WarnPhrase =
-        phrase(listOf("const_change_head") + cardParts(meters) + meterWordKey(meters) + "const_change_mid" +
-            cardParts(old) + "const_change_tail" + cardParts(new) + "kmh")
+        phrase(apprKeys(meters) + "const_change_mid" +
+            kmhKeys(old) + "const_change_tail" + kmhKeys(new))
 
     /**
      * Первый участок перегона с несколькими зонами: «На этом перегоне постоянная скорость шестьдесят километров в час
      * до сорок пятого километра, пятого пикета, далее сорок километров в час».
      */
     fun constZone(km: Int, pk: Int, s1: Int, s2: Int): WarnPhrase =
-        phrase(listOf("const_speed_head") + cardParts(s1) + "kmh" + "do" + ordinalGen(km) + "km_gen" +
-            ordinalGen(pk) + "picket_gen" + "dalee" + cardParts(s2) + "kmh")
+        phrase(listOf("const_speed_head") + kmhKeys(s1) + "do" + ordinalGen(km) + "km_gen" +
+            ordinalGen(pk) + "picket_gen" + "dalee" + kmhKeys(s2))
 
     /** «Впереди ограничение скорости. S километров в час. K километр P пикет» (пикет опционален). */
     fun speedLimit(km: Int, pk: Int? = null, speed: Int? = null): WarnPhrase {
         val keys = ArrayList<String>(listOf("limit_head"))
-        if (speed != null) keys += cardParts(speed) + "kmh"
+        if (speed != null) keys += kmhKeys(speed)
         keys += ordinalNom(km) + "km_nom"
         if (pk != null) keys += ordinalNom(pk) + "picket_nom"
         return phrase(keys)
