@@ -314,18 +314,21 @@ internal class ProfileModel(
     private var virtualSection: SectionProfile? = null
     private var virtualLegKey: String? = null
 
-    /** Граф стыков для «профиля по факту» (до ближайшей развилки); подгружается в фоне один раз. */
+    /** Граф стыков для «профиля по факту» (до ближайшей развилки); подгружается в фоне. */
     private var graphCache: com.z_company.domain.track.SectionGraph? = null
-    private var graphWanted = false
+    private var graphLoading = false
+    private var graphRetryAtMs = 0L
 
-    private fun fetchGraphOnce() {
-        if (graphWanted) return
-        graphWanted = true
+    private fun ensureGraph() {
+        if (graphCache != null || graphLoading || nowMs() < graphRetryAtMs) return
+        graphLoading = true
         scope.launch {
-            val g = runCatching { withContext(Dispatchers.Default) { repo.graph() } }.getOrNull()
-            if (g != null) {
-                graphCache = g
-                refreshAxisRange()
+            try {
+                graphCache = runCatching { withContext(Dispatchers.Default) { repo.graph() } }.getOrNull()
+                if (graphCache != null) refreshAxisRange()
+            } finally {
+                graphRetryAtMs = nowMs() + NEAR_RETRY_MS
+                graphLoading = false
             }
         }
     }
@@ -505,6 +508,8 @@ internal class ProfileModel(
 
     /** История участка (все ключи плечо/направление): прошлые и действующие; для показа вычитаются действующие ([pastWarnings]). */
     private var history by mutableStateOf<List<TrackWarning>>(emptyList())
+    private var mapActiveKey by mutableStateOf<String?>(null)
+    private var mapActiveIds by mutableStateOf(emptySet<String>())
     private var historySectionId: String? = null
     private var offeredSections by mutableStateOf<Set<String>>(emptySet())
 
@@ -567,6 +572,9 @@ internal class ProfileModel(
     /** Все действующие ограничения поезда (на любых участках плеча и без участка): тот же список, что в «Ограничениях поезда». */
     val trainRestrictions: List<RestrictionPass> get() = journalEntries
 
+    val displayedRestrictions: List<RestrictionPass>
+        get() = if (train != null) trainRestrictions else activeList.map { RestrictionPass.planned("", "", it, 0L) }
+
     /** Правка ограничения, лежащего не на выбранном участке (или без участка): так же, как в «Ограничениях поезда». */
     fun saveJournalEdit(e: RestrictionPass, w: TrackWarning) {
         val j = journal ?: return
@@ -580,6 +588,7 @@ internal class ProfileModel(
     val activeList: List<TrackWarning>
         get() {
             val s = section ?: return emptyList()
+            if (train == null) return history.filter { it.sectionId == s.id && isWarningActive(it.id) }
             return journalEntries.filter { it.sectionId == s.id }.map(::warningOf)
         }
 
@@ -587,19 +596,29 @@ internal class ProfileModel(
     val activeWarnings: List<ResolvedWarning>
         get() {
             val s = section ?: return emptyList()
-            return activeList.mapNotNull { TrackWarnings.resolve(s, it, stopPoints) }
+            return activeList.mapNotNull { resolveWarning(s, it) }
         }
+
+    private fun resolveWarning(s: SectionProfile, w: TrackWarning): ResolvedWarning? =
+        TrackWarnings.resolve(s, w, stopPoints)?.takeIf { TrackWarnings.placementIssue(s, it) == null }
 
     /**
      * Действующие ограничения поезда на осях СВОИХ участков (карта рисует все, а не только выбранный участок: плечо состоит из нескольких
      * участков). Участок ограничения должен быть загружен - [refreshJournal] подгружает недостающие.
      */
     val mapWarnings: List<Pair<SectionProfile, ResolvedWarning>>
-        get() = journalEntries.mapNotNull { e ->
-            if (!e.tracked) return@mapNotNull null
-            val s = sections.firstOrNull { it.id == e.sectionId } ?: return@mapNotNull null
-            val r = TrackWarnings.resolve(s, warningOf(e), stopPoints) ?: return@mapNotNull null
-            if (TrackWarnings.placementIssue(s, r) != null) null else s to r
+        get() {
+            if (train == null) {
+                val s = section ?: return emptyList()
+                return activeWarnings.map { s to it }
+            }
+            return journalEntries.mapNotNull { e ->
+                if (!e.tracked) return@mapNotNull null
+                val s = sections.firstOrNull { it.id == e.sectionId }
+                    ?: section?.takeIf { it.id == e.sectionId }
+                    ?: return@mapNotNull null
+                resolveWarning(s, warningOf(e))?.let { s to it }
+            }
         }
 
     /** Прошлые ограничения участка: были добавлены раньше, сейчас на поезде не действуют. */
@@ -609,7 +628,11 @@ internal class ProfileModel(
             return history.filter { it.id !in ids }
         }
 
-    fun isWarningActive(id: String): Boolean = journalEntries.any { it.warningId == id }
+    fun isWarningActive(id: String): Boolean = if (train != null) {
+        journalEntries.any { it.warningId == id }
+    } else {
+        mapActiveKey == warningsKey && id in mapActiveIds
+    }
 
     /** Участок выбран и поддерживает предупреждения. */
     val canEditWarnings: Boolean get() = live != null && warningStore != null
@@ -651,7 +674,15 @@ internal class ProfileModel(
             wasAtStation = false
             history = warningStore?.loadAll(s.id).orEmpty()
         }
-        scope.launch { refreshJournal() }
+        if (train != null) {
+            scope.launch { refreshJournal() }
+        } else {
+            val key = warningsKeyFor(s)
+            if (mapActiveKey != key) {
+                mapActiveIds = warningStore?.mapActiveIds(key).orEmpty()
+                mapActiveKey = key
+            }
+        }
     }
 
     private var refreshing = false
@@ -697,7 +728,7 @@ internal class ProfileModel(
     /** Участки ограничений поезда, которых ещё нет среди загруженных (другие участки плеча): подгружаются, чтобы карта показала все ограничения. */
     private fun loadWarningSections(entries: List<RestrictionPass>) {
         val need = entries.filter { it.tracked }.map { it.sectionId }.distinct()
-            .filter { id -> sections.none { it.id == id } && requestedSections.add(id) }
+            .filter { id -> !id.startsWith("virtual:") && sections.none { it.id == id } && requestedSections.add(id) }
         if (need.isEmpty()) return
         scope.launch {
             val found = need.mapNotNull { id ->
@@ -759,16 +790,24 @@ internal class ProfileModel(
         journalEntries = runCatching { j.forTrain(t.id) }.getOrDefault(journalEntries)
     }
 
-    private fun attachToTrain(w: TrackWarning) {
-        val t = train ?: return
-        val j = journal ?: return
-        runCatching {
+    private fun attachToTrain(w: TrackWarning): Boolean {
+        val t = train ?: return false
+        val j = journal ?: return false
+        val saved = runCatching {
             val old = j.peek(t.id, w.id)
             val now = maxOf(nowMs(), (old?.updatedAt ?: 0L) + 1)
             if (old != null && !old.isDeleted) return@runCatching
             j.upsert(RestrictionPass.planned(t.id, t.routeId, w, now, t.lengthM))
-        }
+        }.isSuccess
         reloadJournal()
+        return saved
+    }
+
+    private fun setMapWarningActive(id: String, active: Boolean) {
+        val key = warningsKey ?: return
+        val store = warningStore ?: return
+        mapActiveIds = store.setMapActive(key, id, active)
+        mapActiveKey = key
     }
 
     private fun detachFromTrain(id: String) {
@@ -828,20 +867,30 @@ internal class ProfileModel(
     }
 
     /** Новое ограничение: попадает в историю участка и сразу действует на поезде. */
-    fun addWarning(w: TrackWarning) {
-        val k = warningsKey ?: return
-        val s = section ?: return
-        warningStore?.save(k, (warningStore.load(k, s.id) + w).distinctBy { it.id })
-        history = warningStore?.loadAll(s.id).orEmpty()
+    fun addWarning(resolved: ResolvedWarning): String? {
+        val w = resolved.warning
+        val s = section?.takeIf { it.id == w.sectionId } ?: return "Участок изменился. Выберите место заново."
+        if (usesFactWarningPlaces) {
+            val range = factWarningRange(s, reversed) ?: return "Границы участка по факту пока не определены."
+            if (!FactRoute.containsAheadEnd(range, resolved.fromKm, resolved.toKm, reversed)) {
+                return "Предупреждение выходит за пределы отрезка впереди поезда."
+            }
+        }
+        val store = warningStore ?: return "Не удалось сохранить предупреждение."
+        val k = warningsKeyFor(s)
+        if (train != null && !attachToTrain(w)) return "Не удалось сохранить предупреждение."
+        store.save(k, (store.load(k, s.id) + w).distinctBy { it.id })
+        history = store.loadAll(s.id)
         offeredSections = offeredSections + k
-        attachToTrain(w)
+        if (train == null) setMapWarningActive(w.id, true)
+        return null
     }
 
     /** Убрать ограничение с поезда (из «Ограничений поезда» его тоже не будет, записанные время и скорость - тоже); в истории участка оно остаётся. */
     fun deleteWarning(id: String) {
         if (editingWarning?.id == id) editingWarning = null
         passes.forget(id)
-        detachFromTrain(id)
+        if (train != null) detachFromTrain(id) else setMapWarningActive(id, false)
     }
 
     /** Стереть прошлое ограничение из истории участка. */
@@ -855,7 +904,8 @@ internal class ProfileModel(
     fun activatePast(id: String) {
         val w = history.firstOrNull { it.id == id } ?: return
         passes.forget(id)
-        attachToTrain(w.copy(sectionId = section?.id ?: w.sectionId))
+        if (train != null) attachToTrain(w.copy(sectionId = section?.id ?: w.sectionId))
+        else setMapWarningActive(id, true)
         warningsKey?.let { offeredSections = offeredSections + it }
     }
 
@@ -1280,7 +1330,7 @@ internal class ProfileModel(
         ensureNear(fix)
         if (section == null || position?.offRoute == true) checkRails(fix, timeMs) else offRails = false
         if (sections.isEmpty()) return
-        fetchGraphOnce()
+        ensureGraph()
         if (manualId == null && activeTrackChoice == null) autoPick(fix)
         trackBase()?.let { updateTrackChoice(it, fix) }
         ensureLive()
@@ -1555,7 +1605,7 @@ internal class ProfileModel(
         // даже если участок не по плечу (плашка «не совпадает с плечом», ручное «Сменить»). Плечо
         // (в т.ч. виртуальное через граф) нужно, когда положения на участке нет или GPS ещё не поймал.
         if (live != null) return
-        fetchGraphOnce()
+        ensureGraph()
         val key = names.joinToString(",")
         if (key == legLoadKey) { pickLeg(); return }
         legLoadKey = key
@@ -1800,11 +1850,29 @@ internal class ProfileModel(
         scope.launch { refreshGraphAhead() }
     }
 
-    /** Ближайшая развилка впереди (км оси + имя узла); считается в фоне, здесь - чтение кэша. */
-    fun junctionAhead(section: SectionProfile, reversed: Boolean): com.z_company.domain.track.FactRoute.Ahead? = junctionCache
+    val usesFactWarningPlaces: Boolean get() = manualId == null && legStopNames().size < 2 && !branchPreviewActive
 
-    private var junctionCache: com.z_company.domain.track.FactRoute.Ahead? = null
-    private var junctionCacheKey: String? = null
+    private val factPositionKm: Double?
+        get() = position?.takeIf { hasFix && it.locked && !it.offRoute }?.kmAxis
+
+    private fun junctionKey(s: SectionProfile, rev: Boolean, pos: Double): String =
+        "${s.id}|${s.axisHash}|${(pos / 2).toInt()}|$rev"
+
+    private fun hasJunctionResult(s: SectionProfile, rev: Boolean, pos: Double): Boolean =
+        junctionCacheKey == junctionKey(s, rev, pos) &&
+            junctionCache?.let { FactRoute.isAhead(it.km, pos, rev) } != false
+
+    fun junctionAhead(section: SectionProfile, reversed: Boolean): FactRoute.Ahead? =
+        factPositionKm?.takeIf { usesFactWarningPlaces && hasJunctionResult(section, reversed, it) }?.let { junctionCache }
+
+    fun factWarningRange(s: SectionProfile, rev: Boolean): ClosedFloatingPointRange<Double>? {
+        val pos = factPositionKm ?: return null
+        if (!usesFactWarningPlaces || !hasJunctionResult(s, rev, pos)) return null
+        return FactRoute.forwardRange(s.axis.locator.lengthKm, pos, rev, junctionCache?.km)
+    }
+
+    private var junctionCache by mutableStateOf<FactRoute.Ahead?>(null)
+    private var junctionCacheKey by mutableStateOf<String?>(null)
 
     /** Чип ветки за развилкой: «→ Колпино · 12 км». */
     data class BranchChip(val edgeId: String, val title: String, val distanceKm: Double, val sectionId: String)
@@ -1881,12 +1949,12 @@ internal class ProfileModel(
      */
     private suspend fun refreshGraphAhead() {
         val names = legStopNames()
-        val rev = live?.reversed ?: false
-        val pos = position?.takeIf { !it.offRoute }?.kmAxis
+        val profile = live ?: return
+        val rev = profile.reversed
+        val pos = factPositionKm
         val g = graphCache
-        val base = sections.firstOrNull { it.id == factBaseId }
-        val directionKnown = manualReversed != null || motionReversed != null ||
-            (live?.section?.let { LegMatch.reversed(it, names) } != null)
+        val base = profile.section
+        val directionKnown = manualReversed != null || motionReversed != null
         // Режим превью выбранной ветки: pos живёт в координатах превью - пересчёты графа выключены,
         // ловим только проход развилки (она в [previewJunctionKm] от начала превью).
         if (branchPreview != null) {
@@ -1903,17 +1971,23 @@ internal class ProfileModel(
             }
             return
         }
-        if (names.size >= 2 || !directionKnown || pos == null || g == null || base == null) {
+        if (!usesFactWarningPlaces || !directionKnown || pos == null || g == null) {
             junctionCache = null
             junctionCacheKey = null
             branchChips = emptyList()
             return
         }
         // Ключ с шагом 2 км: тяжёлая геометрия графа - только при реальном сдвиге, не на каждом фиксе.
-        val key = "${base.id}|${(pos / 2).toInt()}|$rev"
-        if (key != junctionCacheKey) {
-            val computed = withContext(Dispatchers.Default) {
-                val ahead = FactRoute.nextJunction(g, base, pos, rev)
+        val key = junctionKey(base, rev, pos)
+        if (!hasJunctionResult(base, rev, pos)) {
+            val ahead = withContext(Dispatchers.Default) { FactRoute.nextJunction(g, base, pos, rev) }
+            val currentPos = factPositionKm ?: return
+            if (live !== profile || !usesFactWarningPlaces || junctionKey(base, rev, currentPos) != key ||
+                (ahead != null && !FactRoute.isAhead(ahead.km, currentPos, rev))) return
+            junctionCache = ahead
+            junctionCacheKey = key
+            profile.legAxisRange = factAxisRange(base, rev)
+            val branches = withContext(Dispatchers.Default) {
                 val sectionById = HashMap(sections.associateBy { it.id })
                 // Подпись ветки должна строиться по станциям самого ребра после развилки.
                 // В [sections] обычно есть только текущий участок, поэтому без дозагрузки
@@ -1930,13 +2004,11 @@ internal class ProfileModel(
                         if (owner != null) sectionById[owner.id] = owner
                     }
                 }
-                val branches = if (ahead == null) emptyList()
+                if (ahead == null) emptyList()
                 else Branches.ahead(g, base, pos, rev, sectionById)
-                ahead to branches
             }
-            junctionCache = computed.first
-            junctionCacheKey = key
-            branchChips = computed.second.map { BranchChip(it.edgeId, it.title, it.distanceKm, it.edge.sectionId) }
+            if (live !== profile || !usesFactWarningPlaces || junctionCacheKey != key || junctionCache != ahead) return
+            branchChips = branches.map { BranchChip(it.edgeId, it.title, it.distanceKm, it.edge.sectionId) }
         }
         val ahead = junctionCache
         val sel = selectedBranchId
@@ -1986,10 +2058,8 @@ internal class ProfileModel(
     }
 
     private fun factAxisRange(s: SectionProfile, rev: Boolean): ClosedFloatingPointRange<Double>? {
-        // «По факту» - только для автоподбора; превью выбранной ветки показываем целиком.
-        if (manualId != null || branchPreview != null || legStopNames().size >= 2) return null
-        val junction = junctionCache ?: return null
-        val pos = position?.takeIf { !it.offRoute }?.kmAxis ?: return null
+        val junction = junctionAhead(s, rev) ?: return null
+        val pos = factPositionKm ?: return null
         return FactRoute.axisRangeAt(s, pos, rev, junction.km)
     }
 

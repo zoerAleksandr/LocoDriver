@@ -42,6 +42,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.z_company.domain.track.KmMarks
 import com.z_company.domain.track.SectionProfile
+import com.z_company.domain.track.FactRoute
 import com.z_company.domain.track.TrackWarning
 import com.z_company.domain.track.TrackWarnings
 import com.z_company.domain.track.WarningType
@@ -149,7 +150,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
     val live = model.live
     if (live == null) { onDismiss(); return }
     val section = live.section
-    var place by remember { mutableStateOf<WarningPlace?>(null) }
+    var place by remember(section.id, section.axisHash, live.reversed) { mutableStateOf<WarningPlace?>(null) }
     var editing by remember { mutableStateOf<TrackWarning?>(null) }
     var showWhere by remember { mutableStateOf(false) }
     var toRemove by remember { mutableStateOf<RestrictionPass?>(null) }
@@ -157,8 +158,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
     var toForget by remember { mutableStateOf<TrackWarning?>(null) }
     val zone = remember { java.util.TimeZone.getDefault().id }
     val order = remember(model.stopPoints) { model.stopPoints.map { it.name }.filter { it.isNotBlank() } }
-    // Действующие - весь список поезда (его же показывает «Ограничения поезда»), не только то, что лежит на этом участке.
-    val active = sortRestrictions(model.trainRestrictions, order)
+    val active = sortRestrictions(model.displayedRestrictions, order)
     val past = model.pastWarnings
     val pastHidden = rememberPastHidden()
     var pastChecked by remember(section.id) { mutableStateOf(emptySet<String>()) }
@@ -167,23 +167,23 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
     val checkedNow = pastChecked.filter { it in pastIds }.toSet()
     val placements by rememberPlacements(active, model.stopPoints)
     var added by remember { mutableStateOf(0) }
-    val allPlaces = remember(section.id, live.reversed, model.stopPoints) { warningPlaces(section, live.reversed, model.stopPoints) }
-    // Ограничения добавляются только до ближайшей развилки (решение владельца 07.11): дальше маршрут
-    // не определён, места за развилкой из списка убираем. Нет графа/положения или список пуст - весь список.
+    val fact = model.usesFactWarningPlaces
+    val legStops = if (fact) emptyList() else model.stopPoints
+    val allPlaces = remember(section, live.reversed, legStops) { warningPlaces(section, live.reversed, legStops) }
     val junction = model.junctionAhead(section, live.reversed)
+    val factRange = model.factWarningRange(section, live.reversed)
     val posKm = model.position?.takeIf { !it.offRoute }?.kmAxis
-    val places = remember(allPlaces, junction?.km, posKm) {
-        // С выбранной веткой показываем профиль до конца ветки - ограничения доступны и за развилкой.
-        val farBound = if (model.branchPreviewActive) null else junction
-        val f = allPlaces.filter { pl ->
-            // До развилки (верхняя граница) и не раньше поезда (прошедшие станции не показываем).
-            val beforeJunction = farBound == null ||
-                if (live.reversed) pl.startKm >= farBound.km - 0.05 else pl.endKm <= farBound.km + 0.05
-            val afterPos = posKm == null ||
-                if (live.reversed) pl.startKm <= posKm + 0.05 else pl.endKm >= posKm - 0.05
-            beforeJunction && afterPos
+    val places = remember(allPlaces, fact, factRange, live.reversed, posKm) {
+        if (fact) {
+            if (factRange == null) emptyList()
+            else allPlaces.filter { pl ->
+                FactRoute.containsAheadEnd(factRange, pl.startKm, pl.endKm, live.reversed)
+            }
+        } else {
+            allPlaces.filter { pl ->
+                posKm == null || if (live.reversed) pl.startKm <= posKm + 0.05 else pl.endKm >= posKm - 0.05
+            }.ifEmpty { allPlaces }
         }
-        if (f.isEmpty()) allPlaces else f
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         FollowDeviceOrientation()
@@ -226,7 +226,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
             if (leg != null) LegBlock(leg)
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (active.isNotEmpty()) {
-                    item { SmallCaps("ДЕЙСТВУЮЩИЕ — общий список поезда") }
+                    item { SmallCaps(if (model.train == null) "ДЕЙСТВУЮЩИЕ НА УЧАСТКЕ" else "ДЕЙСТВУЮЩИЕ — общий список поезда") }
                     items(active, key = { "a" + it.warningId }) { e ->
                         val row = RestrictionReport.rows(listOf(e), zone).first()
                         com.z_company.route.component.SwipeToRevealDelete(
@@ -269,10 +269,13 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
             WhereSheet(
                 leg = leg,
                 places = places.map { WhereItem(it.title, it.isStation) },
-                hint = if (junction != null) {
-                    "Выберите станцию или перегон до ближайшей развилки" +
+                hint = when {
+                    fact && factRange == null -> "Список мест появится, когда определятся положение, направление и границы участка."
+                    fact && places.isEmpty() -> "Впереди на этом отрезке нет станций или перегонов для добавления."
+                    junction != null -> "Выберите станцию или перегон до ближайшей развилки" +
                         (junction.name.takeIf { it.isNotEmpty() }?.let { " (до ст. $it)" } ?: "") + "."
-                } else "Выберите станцию или перегон участка.",
+                    else -> "Выберите станцию или перегон участка."
+                },
                 onPick = { place = places[it]; showWhere = false },
                 onOther = null,
                 onClose = { showWhere = false },
@@ -281,7 +284,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
         toRemove?.let { e ->
             com.z_company.route.component.AppAlertDialog(
                 onDismissRequest = { toRemove = null },
-                title = "Убрать ограничение из поезда?",
+                title = if (model.train == null) "Снять действующее ограничение?" else "Убрать ограничение из поезда?",
                 text = if (e.hasData) "Записанные время и скорость проследования будут удалены." else "Ограничение останется в прошлых ограничениях участка.",
                 confirmText = "Убрать", isDestructive = true, dismissText = "Отмена",
                 onConfirm = { toRemove = null; model.deleteWarning(e.warningId) },
@@ -418,9 +421,12 @@ private fun ProfileRestrictionForm(
                 r.toKm < -0.001 || r.fromKm > section.lengthKm + 0.001 -> "Место за пределами участка."
                 TrackWarnings.placementIssue(section, r) != null -> TrackWarnings.UNKNOWN_KM_MESSAGE
                 else -> {
-                    if (existing != null) model.updateWarning(w) else model.addWarning(w)
-                    onSaved()
-                    null
+                    val error = if (existing != null) {
+                        model.updateWarning(w)
+                        null
+                    } else model.addWarning(r)
+                    if (error == null) onSaved()
+                    error
                 }
             }
         },

@@ -200,8 +200,7 @@ object FactRoute {
             val hit = locator.project(n.lat, n.lon) ?: continue
             if (hit.offsetM > JUNCTION_SNAP_M) continue
             val km = hit.kmM / 1000.0
-            if (!reversed && km <= posKm + 0.05) continue
-            if (reversed && km >= posKm - 0.05) continue
+            if (!isAhead(km, posKm, reversed)) continue
             if (best == null || (!reversed && km < best.km) || (reversed && km > best.km)) best = Ahead(km, n.name, n.id)
         }
         return best
@@ -218,17 +217,25 @@ object FactRoute {
 
     /** Диапазон от поезда до известной развилки [junctionKm] (без скана узлов графа). */
     fun axisRangeAt(section: SectionProfile, posKm: Double, reversed: Boolean, junctionKm: Double): ClosedFloatingPointRange<Double>? {
-        val lengthKm = section.axis.locator.lengthKm
-        val behind = (posKm - BEHIND_KM).coerceAtLeast(0.0)
-        val ahead = posKm + BEHIND_KM
-        val lo = minOf(behind, junctionKm).coerceAtLeast(0.0)
-        val hi = maxOf(ahead, junctionKm).coerceAtMost(lengthKm)
-        return if (hi - lo < MIN_RANGE_KM) null else lo..hi
+        val start = if (reversed) posKm + BEHIND_KM else posKm - BEHIND_KM
+        return forwardRange(section.axis.locator.lengthKm, start, reversed, junctionKm)
     }
+
+    fun isAhead(km: Double, posKm: Double, reversed: Boolean): Boolean =
+        if (reversed) km < posKm else km > posKm
+
+    fun forwardRange(lengthKm: Double, posKm: Double, reversed: Boolean, junctionKm: Double?): ClosedFloatingPointRange<Double>? {
+        val start = posKm.coerceIn(0.0, lengthKm)
+        val end = junctionKm?.coerceIn(0.0, lengthKm) ?: if (reversed) 0.0 else lengthKm
+        val range = if (reversed) end..start else start..end
+        return range.takeUnless { it.isEmpty() }
+    }
+
+    fun containsAheadEnd(range: ClosedFloatingPointRange<Double>, fromKm: Double, toKm: Double, reversed: Boolean): Boolean =
+        (if (reversed) fromKm else toKm) in range
 
     /** Сколько км профиля оставлять позади поезда (чтобы окно показывало и то, что уже проехали). */
     const val BEHIND_KM = 2.0
-    const val MIN_RANGE_KM = 0.5
 }
 
 /** Ветка за развилкой: ребро графа от узла развилки и подпись для чипа («→ Колпино · 12 км»). */

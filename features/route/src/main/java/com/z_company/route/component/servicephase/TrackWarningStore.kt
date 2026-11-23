@@ -64,6 +64,18 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
         }
     }
 
+    fun mapActiveIds(key: String): Set<String> = prefs.getStringSet("map_active:$key|active", null).orEmpty()
+
+    fun setMapActive(key: String, id: String, active: Boolean): Set<String> {
+        val storageKey = "map_active:$key|active"
+        val before = mapActiveIds(key)
+        val after = if (active) before + id else before - id
+        prefs.edit().apply {
+            if (after.isEmpty()) remove(storageKey) else putStringSet(storageKey, after)
+        }.apply()
+        return after
+    }
+
     /** Заменить предупреждение [w] во всех ключах его участка (плечо/направление) - правка из «Ограничений поезда». */
     fun updateEverywhere(w: TrackWarning) = mutateEverywhere(w.sectionId) { list -> list.map { if (it.id == w.id) w else it } }
 
