@@ -1186,6 +1186,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
     var spanKm by rememberSaveable { mutableStateOf(6f) }
     var follow by rememberSaveable { mutableStateOf(true) }
     var manualFrom by rememberSaveable { mutableStateOf(0f) }
+    var pendingDirectionAnchor by remember { mutableStateOf<Pair<Boolean, Float>?>(null) }
     var showWarnings by rememberSaveable { mutableStateOf(false) }
     var showVoice by rememberSaveable { mutableStateOf(false) }
     var showVoiceAlerts by rememberSaveable { mutableStateOf(false) }
@@ -1218,8 +1219,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
         val inventory = model.inventoryView
         val trackChoice = model.trackChoiceView
         val hasTracks = inventory != null || trackChoice != null
-        val hasSignals = model.hasSignals
-        val canChooseTrack = hasTracks || hasSignals
+        val canChooseTrack = hasTracks
         val trackLabel = if (inventory != null) inventory.selected
         else trackChoice?.let { view -> view.choices.firstOrNull { it.id == view.selectedId }?.label }
         val chartWindow = live?.let { live ->
@@ -1241,6 +1241,31 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                 ProfileWindow(from, from + span)
             }
         }
+        LaunchedEffect(live?.reversed, model.position, pendingDirectionAnchor, spanKm) {
+            val (expectedReversed, screenFraction) = pendingDirectionAnchor ?: return@LaunchedEffect
+            val currentLive = model.live ?: return@LaunchedEffect
+            if (currentLive.reversed != expectedReversed) return@LaunchedEffect
+            val position = model.position?.takeIf { !it.offRoute } ?: return@LaunchedEffect
+            val length = currentLive.viewSpanKm
+            val span = spanKm.toDouble().coerceIn(MIN_SPAN_KM.coerceAtMost(length), length)
+            val trainX = currentLive.toView(position.kmAxis)
+            val maxFrom = (currentLive.viewTo - span).coerceAtLeast(currentLive.viewFrom)
+            manualFrom = (trainX - screenFraction * span).coerceIn(currentLive.viewFrom, maxFrom).toFloat()
+            pendingDirectionAnchor = null
+        }
+        fun toggleDirectionKeepingTrain() {
+            val currentLive = model.live
+            val position = model.position?.takeIf { !it.offRoute }
+            val window = chartWindow
+            val span = window?.let { it.toX - it.fromX }
+            val trainX = if (currentLive != null && position != null) currentLive.toView(position.kmAxis) else null
+            val fraction = if (!follow && window != null && span != null && span > 0 && trainX != null && trainX in window.fromX..window.toX) {
+                ((trainX - window.fromX) / span).toFloat()
+            } else null
+            if (!follow && fraction == null) follow = true
+            pendingDirectionAnchor = if (fraction != null && currentLive != null) !currentLive.reversed to fraction else null
+            model.toggleDirection()
+        }
         Column(modifier = Modifier.fillMaxSize().background(Pst.bg).statusBarsPadding().navigationBarsPadding().imePadding()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1250,7 +1275,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                 MapButton(onClick = onDismiss, description = "Назад", size = 38.dp) { PstIcon(PstIcons.ChevronLeft, 22.dp, Pst.text) }
                 SectionHeader(model, Modifier.weight(1f)) { showPicker = true }
                 if (live != null && (reason == null || reason == ProfileEmpty.TRACK_CHOICE || reason == ProfileEmpty.TRACK_UNAVAILABLE)) {
-                    StripButton("Сменить направление", { model.toggleDirection() }) { PstIcon(PstIcons.Swap, 20.dp, Pst.text) }
+                    StripButton("Сменить направление", { toggleDirectionKeepingTrain() }) { PstIcon(PstIcons.Swap, 20.dp, Pst.text) }
                 }
                 if (reason == null && live != null) {
                     val length = live.viewSpanKm
@@ -1282,9 +1307,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                     }
                 }
                 if (canChooseTrack) {
-                    val letter = if (hasSignals) model.signalTrack.letter else null
-                    val state = (trackLabel ?: if (hasTracks && hasSignals) "—" else "") + letter.orEmpty()
-                    ProfileTrackButton(state.ifEmpty { "Путь" }, showTrackPanel) { togglePanel(ProfileUtilityPanel.TRACKS) }
+                    ProfileTrackButton(profileTrackButtonLabel(trackLabel), showTrackPanel) { togglePanel(ProfileUtilityPanel.TRACKS) }
                 }
                 val warningsButtonBackground = when {
                     showWarningsPanel -> Pst.accent
@@ -1396,7 +1419,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                         }
                     }
                     ProfileMeasurementPanels(model, showDistance, showStopwatch, Modifier.align(Alignment.BottomStart))
-                    ProfileTrackPanel(model, showTrackPanel && canChooseTrack, hasTracks, hasSignals, Modifier.align(Alignment.TopEnd))
+                    ProfileTrackPanel(model, showTrackPanel && canChooseTrack, hasTracks, Modifier.align(Alignment.TopEnd))
                     ProfileWarningsPanel(
                         model, showWarningsPanel, onEdit = { showWarnings = true },
                         modifier = Modifier.align(Alignment.TopEnd),
@@ -1541,7 +1564,7 @@ private fun ProfileTrackButton(label: String, expanded: Boolean, onClick: () -> 
         modifier = Modifier.height(38.dp).clip(RoundedCornerShape(12.dp))
             .background(if (expanded) Pst.accent else Pst.bgSubtle)
             .clickable(
-                onClickLabel = if (expanded) "Скрыть выбор пути и чётности" else "Открыть выбор пути и чётности",
+        onClickLabel = if (expanded) "Скрыть выбор пути" else "Открыть выбор пути",
                 role = Role.Button, onClick = onClick,
             )
             .padding(horizontal = 10.dp),
@@ -1549,17 +1572,19 @@ private fun ProfileTrackButton(label: String, expanded: Boolean, onClick: () -> 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-            color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 76.dp))
+            color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 104.dp))
         PstIcon(if (expanded) PstIcons.ChevronUp else PstIcons.ChevronDown, 16.dp, ink)
     }
 }
+
+private fun profileTrackButtonLabel(trackLabel: String?): String =
+    trackLabel?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it путь" } ?: "Выбрать путь"
 
 @Composable
 private fun ProfileTrackPanel(
     model: ProfileModel,
     expanded: Boolean,
     hasTracks: Boolean,
-    hasSignals: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.clipToBounds()) {
@@ -1582,19 +1607,6 @@ private fun ProfileTrackPanel(
                         Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Путь", style = labelStyle, color = Pst.textMuted)
                             AlternativeTrackChoices(model, inPanel = true)
-                        }
-                    }
-                    if (hasSignals) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Чётность светофоров", style = labelStyle, color = Pst.textMuted)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                SignalTrack.entries.forEach { track ->
-                                    ProfileTrackChoiceChip(
-                                        track.letter, selected = model.signalTrack == track,
-                                        onClickLabel = "Показать светофоры литера ${track.letter}",
-                                    ) { model.chooseSignalTrack(track) }
-                                }
-                            }
                         }
                     }
                 }

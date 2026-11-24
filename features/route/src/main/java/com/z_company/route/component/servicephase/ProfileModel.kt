@@ -428,13 +428,6 @@ internal class ProfileModel(
     private var manualReversed by mutableStateOf<Boolean?>(null)
     private var motionReversed by mutableStateOf<Boolean?>(null)
 
-    /**
-     * Литер светофоров, выбранный переключателем 1П/2П (1П - нечётные, 2П - чётные); null - по умолчанию. Нужен для проезда
-     * по неправильному пути (чётное направление по нечётному пути и наоборот): светофоры того пути стоят к поезду спиной.
-     */
-    var manualSignalTrack by mutableStateOf<SignalTrack?>(null)
-        private set
-
     /** Поезд после ручного разворота: хвост по другую сторону от головы на виде (и на карте). */
     var trainFlipped by mutableStateOf(false)
         private set
@@ -1510,8 +1503,8 @@ internal class ProfileModel(
     val shownSignals: List<TrackSignal>
         get() {
             val s = section ?: return emptyList()
-            val manualTrack = manualSignalTrack
-            return if (manualTrack != null) s.signals.filter { it.track == manualTrack }
+            val selectedTrack = signalTrackForSelectedPath()
+            return if (selectedTrack != null) s.signals.filter { it.track == selectedTrack }
             else SignalRules.visibleForTravel(s.signals, travelAxisDir, defaultSignalTrack)
         }
 
@@ -1724,7 +1717,6 @@ internal class ProfileModel(
 
     private fun applyChoice(id: String) {
         manualId = id
-        manualSignalTrack = null
         manualReversed = null
         motionReversed = null
         trainFlipped = false
@@ -1734,7 +1726,6 @@ internal class ProfileModel(
 
     fun useAuto() {
         chooseError = null
-        manualSignalTrack = null
         manualId = null
         manualReversed = null
         motionReversed = null
@@ -1847,8 +1838,6 @@ internal class ProfileModel(
     fun toggleDirection() {
         // Вид зеркалится сам (reversed): поезд идёт к +x вида, хвост слева - переворачивать хвост ещё раз нельзя (он вернётся на прежнюю сторону оси).
         manualReversed = !reversed
-        // Поворот карты - новое направление: кнопка 1П/2П принимает стандартное для него состояние.
-        manualSignalTrack = null
         refreshTrackChoice()
     }
 
@@ -1858,13 +1847,11 @@ internal class ProfileModel(
         val dir = SignalRules.axisDir(s.signals, signalsKm, target) ?: return
         val wantReversed = dir < 0
         manualReversed = wantReversed
-        manualSignalTrack = null
         refreshTrackChoice()
     }
 
     /** Вернуть автоматическое направление (по плечу поезда, а без плеча - по движению). */
     fun useAutoDirection() {
-        manualSignalTrack = null
         if (manualReversed == null) return
         manualReversed = null
         motionReversed = null
@@ -1876,10 +1863,15 @@ internal class ProfileModel(
     val defaultSignalTrack: SignalTrack
         get() = parity?.track ?: SignalRules.parityOfTrainNumber(train?.number)?.track ?: SignalTrack.ODD
 
-    /** Какие светофоры показаны: выбранные вручную или по умолчанию. */
-    val signalTrack: SignalTrack get() = manualSignalTrack ?: defaultSignalTrack
+    /** На обычной двухпутной линии 1-й путь несёт нечётные (Н), 2-й — чётные (Ч) светофоры. */
+    private fun signalTrackForSelectedPath(): SignalTrack? = when (inventoryView?.selected?.trim()) {
+        "1" -> SignalTrack.ODD
+        "2" -> SignalTrack.EVEN
+        else -> null
+    }
 
-    fun chooseSignalTrack(track: SignalTrack) { manualSignalTrack = track }
+    /** Литер светофоров определяется выбранным нумерованным путём или направлением движения. */
+    val signalTrack: SignalTrack get() = signalTrackForSelectedPath() ?: defaultSignalTrack
 
     /**
      * Список для выбора: сверху участки плеча поезда, затем по расстоянию до положения (до оси - если ось загружена, иначе до
@@ -2156,9 +2148,6 @@ internal class ProfileModel(
         if (route != null && composedTrack == null) trackChoiceView = trackChoiceView?.copy(available = false)
         val cur = live
         if (cur == null || cur.section.id != s.id || cur.reversed != rev || cur.section !== s) {
-            // Поворот карты или смена участка: кнопки (путь светофоров, чётность) принимают стандартное для
-            // нового направления состояние - путь по умолчанию (поезда/направления), чётность самого направления.
-            if (cur?.section?.id != s.id || cur?.reversed != rev) manualSignalTrack = null
             val keep = cur?.takeIf { it.section.id == s.id }?.position
             live = LiveProfile(s, rev).also { it.applyCalibration(calibrations.get(s.id, s.axisHash)) }
             position = keep ?: live?.position
