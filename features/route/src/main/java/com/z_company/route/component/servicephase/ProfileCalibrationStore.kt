@@ -11,6 +11,9 @@ internal class ProfileCalibrationStore(context: Context) {
 
     private fun key(sectionId: String, axisHash: String) = "$sectionId:$axisHash"
 
+    /** Дожидается загрузки SharedPreferences при открытии профиля на IO-диспетчере. */
+    fun prepare() { prefs.all }
+
     fun get(sectionId: String, axisHash: String): Double =
         runCatching { prefs.getFloat(key(sectionId, axisHash), 0f).toDouble() }.getOrDefault(0.0)
 

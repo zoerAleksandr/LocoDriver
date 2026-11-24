@@ -71,6 +71,7 @@ class Du61TrackSelectionTest {
         assertNull(model.warningTrackOptions(section, 6.0, 9.0))
 
         model.toggleDirection()
+        withTimeout(5_000) { while (!model.reversed) delay(10) }
         assertEquals(RestrictionTrackOptions(listOf("III", "IV"), "III"),
             model.warningTrackOptions(section, 3.0, 6.0))
     }
@@ -98,7 +99,7 @@ class Du61TrackSelectionTest {
         assertEquals(expected, model.activeWarnings.map { it.warning.id }.toSet())
     }
 
-    private fun withProfile(ready: Boolean = true, check: (ProfileModel) -> Unit) = runBlocking(Dispatchers.Main) {
+    private fun withProfile(ready: Boolean = true, check: suspend (ProfileModel) -> Unit) = runBlocking(Dispatchers.Main) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val historyName = "test-du61-${UUID.randomUUID()}"

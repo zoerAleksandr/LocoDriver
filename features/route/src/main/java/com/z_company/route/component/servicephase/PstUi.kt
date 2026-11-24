@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -17,11 +18,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,10 +43,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -169,6 +176,7 @@ internal object PstIcons {
     )
     val Check = strokeIcon("check", "M5 12l5 5L20 7")
     val Download = strokeIcon("download", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "M7 10l5 5 5-5", "M12 15V3")
+    val Note = strokeIcon("note", "M6 3h9l5 5v13H4V3h2zM15 3v6h5M8 13h8M8 17h6")
     val Info = strokeIcon("info", circle(12f, 12f, 9f), "M12 11v5", filledDots = listOf(Triple(12f, 7.7f, 0.9f)))
     val CloudOff = strokeIcon("cloudOff", "M7 18a4 4 0 0 1-1.5-7.7 5 5 0 0 1 8.5-2.8 4 4 0 0 1 3 6.3", "M3 3l18 18")
     val Shoulder = strokeIcon(
@@ -205,6 +213,8 @@ internal object PstIcons {
     val Swap = strokeIcon("swap", "M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7")
     /** «Замер расстояния»: линейка. */
     val Ruler = strokeIcon("ruler", "M3 17L17 3l4 4L7 21z", "M7 13l2 2M10 10l2 2M13 7l2 2")
+    val Train = strokeIcon("train", "M7 17l-2 3m12-3 2 3M8 17h8a3 3 0 0 0 3-3V7a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v7a3 3 0 0 0 3 3zM5 10h14",
+        filledDots = listOf(Triple(9f, 14f, 0.9f), Triple(15f, 14f, 0.9f)))
     /** «Предупреждения»: треугольник с восклицательным знаком. */
     val Warning = strokeIcon("warning", "M12 3L2 21h20z", "M12 10v5M12 18v.5")
     val Edit = strokeIcon("edit", "M4 20h4L18.5 9.5a2.12 2.12 0 0 0-3-3L5 17v3z", "M13.5 6.5l3 3")
@@ -274,6 +284,61 @@ internal fun PstButton(
     }
 }
 
+@Composable
+internal fun PstSelectionMenu(
+    title: String,
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = Modifier.width(264.dp),
+        shape = RoundedCornerShape(16.dp),
+        containerColor = Pst.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, Pst.border),
+    ) {
+        Text(title, Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+            style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Pst.textMuted)
+        content()
+    }
+}
+
+@Composable
+internal fun PstSelectionMenuItem(
+    label: String,
+    onClick: () -> Unit,
+    selected: Boolean = false,
+    detail: String? = null,
+) {
+    DropdownMenuItem(
+        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) Pst.accentSoft else Color.Transparent)
+            .semantics { this.selected = selected },
+        contentPadding = PaddingValues(horizontal = 10.dp),
+        text = {
+            Text(label, style = Pst.sans.copy(fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                color = Pst.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        },
+        trailingIcon = if (detail != null || selected) {
+            {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (detail != null) Text(detail, style = Pst.mono.copy(fontSize = 12.sp),
+                        color = if (selected) Pst.accent else Pst.textMuted, maxLines = 1)
+                    if (selected) PstIcon(PstIcons.Check, 16.dp, Pst.accent)
+                    else if (detail != null) Box(Modifier.size(16.dp))
+                }
+            }
+        } else null,
+        onClick = onClick,
+    )
+}
+
 // ─── Поле «лейбл сверху / значение» на surface ─────────────────────────
 
 @Composable
@@ -292,6 +357,7 @@ internal fun PstTextField(
     mono: Boolean = false,
     /** Ошибочное состояние: рамка и подпись цвета ошибки (контраст >= 3:1 к фону карточки в обеих темах), лёгкая заливка. */
     isError: Boolean = false,
+    containerColor: Color = Pst.surface,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -320,7 +386,7 @@ internal fun PstTextField(
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
                     .then(if (focused) Modifier else Modifier.shadow(1.dp, shape))
-                    .background(Pst.surface, shape)
+                    .background(containerColor, shape)
                     .then(if (isError) Modifier.background(Pst.danger.copy(alpha = 0.10f), shape) else Modifier)
                     .border(2.dp, if (isError) Pst.danger else if (focused) Pst.accent else Color.Transparent, shape)
                     .padding(horizontal = 14.dp, vertical = 8.dp),

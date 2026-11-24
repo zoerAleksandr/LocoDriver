@@ -101,6 +101,15 @@ object SignalRules {
         return signals.filter { it.track == track }
     }
 
+    /** На одной оси по ходу движения могут встречаться и чётные, и нечётные сигналы. */
+    fun visibleForTravel(signals: List<TrackSignal>, travelAxisDir: Int, fallback: SignalTrack): List<TrackSignal> {
+        val dir = if (travelAxisDir >= 0) 1 else -1
+        return signals.filter { signal ->
+            if (signal.facing != 0) signal.facing == dir
+            else signal.track == (parity(signals, signal.km, dir)?.track ?: fallback)
+        }
+    }
+
     /**
      * Ближайшие впереди по ходу светофоры нужного литера от места [kmAxis], по возрастанию расстояния; [travelAxisDir] - сторона
      * оси, в которую идёт поезд. [backToTrain] - светофор смотрит в другую сторону (проезд по неправильному пути).
@@ -123,10 +132,17 @@ object SignalRules {
         travelAxisDir: Int,
         track: SignalTrack,
         limit: Int = 3,
+    ): List<SignalAhead> = aheadOnAxis(signals.filter { it.track == track }, kmAxis, travelAxisDir, limit)
+
+    /** Ближайшие впереди из уже выбранного списка, в том числе при смене литера по ходу. */
+    fun aheadOnAxis(
+        signals: List<TrackSignal>,
+        kmAxis: Double,
+        travelAxisDir: Int,
+        limit: Int = 3,
     ): List<SignalAhead> {
         val dir = if (travelAxisDir >= 0) 1 else -1
-        return signals.filter { it.track == track }
-            .map { it to (it.km - kmAxis) * dir }
+        return signals.map { it to (it.km - kmAxis) * dir }
             .filter { it.second > 0.02 }
             .sortedBy { it.second }
             .take(limit)

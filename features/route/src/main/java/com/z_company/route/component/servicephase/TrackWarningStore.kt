@@ -12,6 +12,7 @@ import android.media.MediaFormat
 import android.media.SoundPool
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import com.z_company.domain.track.TrackWarning
@@ -128,16 +129,6 @@ internal class WarningVoiceSettings(context: Context) {
         get() = prefs.getBoolean("enabled", true)
         set(v) { prefs.edit().putBoolean("enabled", v).apply() }
 
-    /** За сколько метров до начала зоны начать озвучку. */
-    var distanceM: Int
-        get() = prefs.getInt("distance", 1500)
-        set(v) { prefs.edit().putInt("distance", v).apply() }
-
-    /** Через сколько секунд повторять; 0 - один раз. */
-    var repeatSec: Int
-        get() = prefs.getInt("repeat", 30)
-        set(v) { prefs.edit().putInt("repeat", v).apply() }
-
     /** Имя голоса TTS; пусто - голос по умолчанию для русского. */
     var voiceName: String
         get() = prefs.getString("voice", "") ?: ""
@@ -160,14 +151,20 @@ internal class WarningVoiceSettings(context: Context) {
     fun category(c: VoiceCategory): VoiceCategorySettings {
         val p = "cat.${c.name}"
         val enabled = prefs.getBoolean("$p.on", true)
-        val distance = prefs.getInt("$p.dist", defaultDistance(c))
+        val legacyDu61 = c == VoiceCategory.DU61
+        val distance = prefs.getInt("$p.dist", if (legacyDu61) prefs.getInt("distance", 2000) else 2000)
         val repeat: VoiceRepeat = when (prefs.getString("$p.rep", null)) {
             "time" -> VoiceRepeat.Time(prefs.getInt("$p.repTime", 30))
             "dist" -> VoiceRepeat.Distance(
                 prefs.getString("$p.repSteps", null)?.split(",")?.mapNotNull { it.trim().toIntOrNull() }?.filter { it > 0 }
                     ?: listOf(500),
             )
-            else -> defaultRepeat(c)
+            else -> if (legacyDu61 && prefs.contains("repeat")) {
+                val seconds = prefs.getInt("repeat", 30)
+                if (seconds > 0) VoiceRepeat.Time(seconds) else VoiceRepeat.Once
+            } else {
+                VoiceRepeat.Distance(listOf(500))
+            }
         }
         return VoiceCategorySettings(enabled, distance, repeat)
     }
@@ -189,12 +186,6 @@ internal class WarningVoiceSettings(context: Context) {
         }
         e.apply()
     }
-
-    /** Дистанция по умолчанию: за 2 км (решение владельца). */
-    private fun defaultDistance(c: VoiceCategory) = 2000
-
-    /** Повтор по умолчанию: один повтор за 500 м. */
-    private fun defaultRepeat(c: VoiceCategory): VoiceRepeat = VoiceRepeat.Distance(listOf(500))
 }
 
 /**
@@ -202,7 +193,7 @@ internal class WarningVoiceSettings(context: Context) {
  * работает на любом устройстве без TTS-движка и Google-сервисов), произвольные тексты (note, «хвосты») и полное отсутствие
  * фрагментов - фолбэк в системный TextToSpeech (русский), которого может и не быть. Сообщения идут через очередь с приоритетами
  * ([WarningSpeechQueue]): заход на место ограничения, затем лежащее впереди, затем выход всем составом, затем «больше
- * предупреждений нет»; говорящееся сейчас не обрывается. Освобождается через [shutdown].
+ * предупреждений нет». Воспроизведение и очередь управляются на главном потоке. Освобождается через [shutdown].
  */
 internal class WarningVoice(context: Context, private val settings: WarningVoiceSettings) {
     private val appContext = context.applicationContext
@@ -211,9 +202,14 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     private val queue = WarningSpeechQueue()
     private var speaking = false
     private val handler = Handler(Looper.getMainLooper())
+    private val playbackCallbacks = Any()
+    private var playingClip: Pair<SoundPool, Int>? = null
+    private var utteranceNumber = 0L
+    private var activeUtteranceId: String? = null
+    private var closed = false
 
-    /** soundId -> длительность, мс; загрузка ассетов идёт в фоне, [clipsReady] - все загружены. */
-    private val clips = HashMap<String, Pair<Int, Int>>()
+    /** Ключ фрагмента → soundId и длительность (мс). */
+    private var clips = emptyMap<String, Pair<Int, Int>>()
     private var soundPool: SoundPool? = null
     private var clipsReady = false
     private var loadedPack: String? = null
@@ -221,15 +217,16 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
 
     init {
         tts = TextToSpeech(appContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
+            handler.post {
+                if (closed || status != TextToSpeech.SUCCESS) return@post
                 ttsReady = true
                 apply()
                 runCatching {
                     tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) = Unit
-                        override fun onDone(utteranceId: String?) = finished()
+                        override fun onDone(utteranceId: String?) = finishUtterance(utteranceId)
                         @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) = finished()
+                        override fun onError(utteranceId: String?) = finishUtterance(utteranceId)
                     })
                 }
             }
@@ -259,16 +256,21 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
                     val afd = appContext.assets.openFd("${WarnPhrases.ASSET_DIR}/$pack/$key.ogg")
                     val durationMs = audioDurationMs(afd)
                     val id = pool.load(afd, 1)
-                    synchronized(newClips) { newClips[key] = id to durationMs }
+                    newClips[key] = id to durationMs
                 }.onFailure { failed++ }
             }
-            synchronized(clips) { clips.clear(); clips.putAll(newClips) }
-            val old = soundPool
-            soundPool = pool
-            runCatching { old?.release() }
-            clipsReady = newClips.isNotEmpty() && failed == 0
-            loadedPack = pack
-            packLoading = false
+            handler.post {
+                if (closed) {
+                    pool.release()
+                    return@post
+                }
+                clips = newClips
+                soundPool?.release()
+                soundPool = pool
+                clipsReady = newClips.isNotEmpty() && failed == 0
+                loadedPack = pack
+                packLoading = false
+            }
         }.start()
     }
 
@@ -303,9 +305,9 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
 
     /** Поставить сообщение в очередь с приоритетом; если сейчас тишина - начать говорить. */
     fun speak(phrase: WarnPhrase, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD) {
-        if (!settings.enabled) return
+        if (closed || !settings.enabled) return
         ensurePack() // голос сменили в настройках — перезагружаем фрагменты
-        synchronized(queue) { queue.add(phrase, priority) }
+        queue.add(phrase, priority)
         speakNext()
     }
 
@@ -313,38 +315,45 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     fun speak(text: String, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD) =
         speak(WarnPhrases.text(text), priority)
 
+    private fun finishUtterance(utteranceId: String?) {
+        handler.post {
+            if (utteranceId != null && activeUtteranceId == utteranceId) {
+                activeUtteranceId = null
+                finished()
+            }
+        }
+    }
+
     /** Фраза закончилась (или не удалась): говорить следующую по приоритету. */
     private fun finished() {
-        synchronized(queue) { speaking = false }
+        speaking = false
         speakNext()
     }
 
     private fun speakNext() {
-        val phrase = synchronized(queue) {
-            if (speaking) return
-            queue.poll().also { speaking = it != null }
-        } ?: return
+        if (speaking) return
+        val phrase = queue.poll() ?: return
+        speaking = true
         // Фрагменты: на устройстве без ассетов (clips пуст) фраза всё равно дойдёт до TTS по тексту.
         if (phrase.keys.isNotEmpty() && clipsReady) { playKeys(phrase) } else { speakFallback(phrase) }
     }
 
     /** Последовательное проигрывание фрагментов; затем [WarnPhrase.tail] (если есть) - в TTS. */
     private fun playKeys(phrase: WarnPhrase) {
-        var offsetMs = 0L
-        for (key in phrase.keys) {
-            val clip = synchronized(clips) { clips[key] }
-            if (clip == null) { // не загрузился - всю фразу в TTS, чтобы не молчать
-                handler.post { speakFallback(phrase) }
-                return
-            }
-            val (id, durationMs) = clip
-            handler.postDelayed({ runCatching { soundPool?.play(id, 1f, 1f, 1, 0, 1f) } }, offsetMs)
-            offsetMs += durationMs.coerceAtLeast(0) + GAP_MS
+        val pool = soundPool ?: return speakFallback(phrase)
+        val phraseClips = phrase.keys.map { clips[it] ?: return speakFallback(phrase) }
+        var playAtMs = SystemClock.uptimeMillis()
+        for ((id, durationMs) in phraseClips) {
+            handler.postAtTime({
+                val streamId = runCatching { pool.play(id, 1f, 1f, 1, 0, 1f) }.getOrDefault(0)
+                if (streamId != 0) playingClip = pool to streamId
+            }, playbackCallbacks, playAtMs)
+            playAtMs += durationMs.coerceAtLeast(0) + GAP_MS
         }
         val tail = phrase.tail
-        handler.postDelayed({
+        handler.postAtTime({
             if (tail.isNullOrBlank() || !ttsSpeak(tail)) finished() else Unit
-        }, offsetMs)
+        }, playbackCallbacks, playAtMs)
     }
 
     private fun speakFallback(phrase: WarnPhrase) {
@@ -357,23 +366,36 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     /** Говорить TTS; false - движка нет (проигрывание закончено: иначе очередь встала бы навсегда). */
     private fun ttsSpeak(text: String): Boolean {
         if (!ttsReady) return false
-        val ok = runCatching { tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "warning") }.getOrNull()
-        return ok == TextToSpeech.SUCCESS
+        val utteranceId = "warning-${++utteranceNumber}"
+        val status = runCatching { tts?.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId) }.getOrNull()
+        if (status != TextToSpeech.SUCCESS) return false
+        activeUtteranceId = utteranceId
+        return true
     }
 
-    /** Движок не говорит (страховка от потерянного onDone: иначе очередь встала бы навсегда). */
-    private fun ttsIdle(): Boolean = runCatching { tts?.isSpeaking != true }.getOrDefault(true)
+    fun stop() {
+        if (!speaking && queue.isEmpty && playingClip == null) return
+        queue.clear()
+        handler.removeCallbacksAndMessages(playbackCallbacks)
+        playingClip?.let { (pool, streamId) -> runCatching { pool.stop(streamId) } }
+        playingClip = null
+        if (activeUtteranceId != null) {
+            activeUtteranceId = null
+            runCatching { tts?.stop() }
+        }
+        speaking = false
+    }
 
     fun shutdown() {
-        runCatching { tts?.stop(); tts?.shutdown() }
+        closed = true
+        stop()
+        runCatching { tts?.shutdown() }
         tts = null
         ttsReady = false
-        handler.removeCallbacksAndMessages(null)
         runCatching { soundPool?.release() }
         soundPool = null
-        synchronized(clips) { clips.clear() }
+        clips = emptyMap()
         clipsReady = false
-        synchronized(queue) { queue.clear(); speaking = false }
     }
 
     companion object {

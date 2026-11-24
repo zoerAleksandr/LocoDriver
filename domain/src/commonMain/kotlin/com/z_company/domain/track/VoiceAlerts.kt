@@ -34,52 +34,60 @@ data class VoiceCategorySettings(
 )
 
 /**
- * Состояние повторов одного объекта (переезда/пробы/смены скорости): при каких остатках расстояния и когда говорить.
- * Чистая логика: [shouldSpeak] получает оставшееся расстояние (м, впереди > 0) и время (мс); [spokenAt] — когда говорили.
+ * Состояние повторов одного объекта: [shouldSpeak] получает оставшееся расстояние и время последнего GPS-фикса.
  */
 class VoiceRepeatState(private val settings: VoiceCategorySettings) {
+    private val steps = (settings.repeat as? VoiceRepeat.Distance)?.steps.orEmpty()
+        .filter { it in 1 until settings.distanceM }.distinct().sortedDescending()
     private var spoken = false
     private var lastSpokenMs = 0L
-    private var spokenSteps = 0
+    private var passedSteps = 0
 
     /**
-     * Надо ли говорить сейчас. [nowMs] — монотонное время, [dM] — расстояние до объекта по ходу (null — позади/не определено).
+     * Надо ли говорить сейчас. [nowMs] — время фикса в мс, [dM] — расстояние до объекта по ходу (null — позади/не определено).
      * Смена объекта — новый [VoiceRepeatState].
      */
     fun shouldSpeak(nowMs: Long, dM: Double?): Boolean {
-        if (dM == null || dM < -50.0) return false
+        if (dM == null || !dM.isFinite() || dM < 0.0) return false
         // Объект ушёл за пределы зоны предупреждения — состояние сбрасывается (войдём заново — скажем сначала).
         if (dM > settings.distanceM * 1.15) { reset(); return false }
         if (dM > settings.distanceM) return false
         val answer = when (val r = settings.repeat) {
             VoiceRepeat.Once -> !spoken
-            is VoiceRepeat.Time -> when {
-                !spoken || r.intervalSec <= 0 -> true
-                nowMs - lastSpokenMs >= r.intervalSec * 1000L -> true
-                else -> false
-            }
+            is VoiceRepeat.Time -> !spoken ||
+                (r.intervalSec > 0 && nowMs - lastSpokenMs >= r.intervalSec * 1000L)
             is VoiceRepeat.Distance -> {
-                val steps = r.steps.filter { it > 0 }.sortedDescending()
-                when {
-                    !spoken -> { spokenSteps = 1; true }
-                    spokenSteps <= steps.size && dM <= steps[spokenSteps - 1] -> { spokenSteps++; true }
-                    else -> false
+                val nextStep = steps.getOrNull(passedSteps)
+                val due = !spoken || (nextStep != null && dM <= nextStep)
+                if (due) {
+                    // Учитываем пороги, уже достигнутые или названные в текущей фразе после округления.
+                    val announcedDistanceM = minOf(dM, TrackWarnings.roundedMeters(dM).toDouble())
+                    while (passedSteps < steps.size && announcedDistanceM <= steps[passedSteps]) passedSteps++
                 }
+                due
             }
         }
-        if (answer && !spoken) spoken = true
-        if (answer) lastSpokenMs = nowMs
+        if (answer) {
+            spoken = true
+            lastSpokenMs = nowMs
+        }
         return answer
     }
 
-    /** Объект остался позади или пропал из поля зрения — состояние сбрасывается. */
-    fun reset() { spoken = false; lastSpokenMs = 0L; spokenSteps = 0 }
+    /** Начать новый подход к объекту. */
+    fun reset() { spoken = false; lastSpokenMs = 0L; passedSteps = 0 }
 }
 
 /**
  * Тормозные пробы и константные скорости — решения, что озвучивать при отправлении со станции. Чистые функции.
  */
 object VoiceTriggers {
+
+    /** Нижняя граница движения для оповещений и верхняя граница стоянки для пробы при отправлении. */
+    const val MOVEMENT_SPEED_KMH = 5.0
+
+    fun canAnnounce(speedKmh: Double?): Boolean =
+        speedKmh != null && speedKmh.isFinite() && speedKmh >= MOVEMENT_SPEED_KMH
 
     /**
      * Порог стоянки, после которого при отправлении объявляется проба: [passenger] — 20 минут, остальные — 30. Миллисекунды.

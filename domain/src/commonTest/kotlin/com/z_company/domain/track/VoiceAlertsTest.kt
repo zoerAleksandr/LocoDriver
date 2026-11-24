@@ -31,10 +31,10 @@ class VoiceAlertsTest {
         assertTrue(s.shouldSpeak(60_500, 800.0))
     }
 
-    @Test fun timeZeroSpeaksEveryTick() {
+    @Test fun timeZeroSpeaksOnlyOnce() {
         val s = VoiceRepeatState(cat(1500, VoiceRepeat.Time(0)))
         assertTrue(s.shouldSpeak(0, 1400.0))
-        assertTrue(s.shouldSpeak(1, 1300.0))
+        assertFalse(s.shouldSpeak(60_000, 1300.0))
     }
 
     // --- Distance steps ---
@@ -46,6 +46,40 @@ class VoiceAlertsTest {
         assertFalse(s.shouldSpeak(300, 400.0))
         assertTrue(s.shouldSpeak(400, 200.0))  // шаг 2
         assertFalse(s.shouldSpeak(500, 150.0))
+    }
+
+    @Test fun nearbyObjectAtStartupSkipsAlreadyReachedSteps() {
+        val s = VoiceRepeatState(cat(1500, VoiceRepeat.Distance(listOf(1000, 500, 200))))
+        assertTrue(s.shouldSpeak(0, 350.0))
+        assertFalse(s.shouldSpeak(1000, 350.0))
+        assertFalse(s.shouldSpeak(2000, 300.0))
+        assertTrue(s.shouldSpeak(3000, 200.0))
+        assertFalse(s.shouldSpeak(4000, 190.0))
+    }
+
+    @Test fun oneFixCrossingSeveralStepsGivesOneRepeat() {
+        val s = VoiceRepeatState(cat(1500, VoiceRepeat.Distance(listOf(1000, 500, 200))))
+        assertTrue(s.shouldSpeak(0, 1400.0))
+        assertTrue(s.shouldSpeak(1000, 450.0))
+        assertFalse(s.shouldSpeak(2000, 400.0))
+        assertTrue(s.shouldSpeak(3000, 190.0))
+        assertFalse(s.shouldSpeak(4000, 100.0))
+    }
+
+    @Test fun initialPhraseCanAlreadyNameTheNextDistanceStep() {
+        val s = VoiceRepeatState(cat(1500, VoiceRepeat.Distance(listOf(500, 200))))
+        assertTrue(s.shouldSpeak(0, 510.0))
+        assertFalse(s.shouldSpeak(1000, 500.0))
+        assertTrue(s.shouldSpeak(2000, 190.0))
+    }
+
+    @Test fun alertsRequireKnownMovementSpeed() {
+        assertFalse(VoiceTriggers.canAnnounce(null))
+        assertFalse(VoiceTriggers.canAnnounce(Double.NaN))
+        assertFalse(VoiceTriggers.canAnnounce(0.0))
+        assertFalse(VoiceTriggers.canAnnounce(4.9))
+        assertTrue(VoiceTriggers.canAnnounce(5.0))
+        assertTrue(VoiceTriggers.canAnnounce(40.0))
     }
 
     @Test fun distanceResetsWhenOutOfZone() {

@@ -143,7 +143,16 @@ class LiveProfile(val section: SectionProfile, val reversed: Boolean) {
 
     /** Фикс из GPS; возвращает обновлённое положение (или прежнее, если фикс отброшен фильтрами). */
     fun onFix(timeMs: Long, lat: Double, lon: Double, speedKmh: Double?, accuracyM: Float?): LivePosition? {
-        val r = tracker.onFix(timeMs, lat, lon, speedKmh, accuracyM)
+        return applyFix(tracker.onFix(timeMs, lat, lon, speedKmh, accuracyM))
+    }
+
+    /** Как [onFix], с вычислением геометрической проекции вне диспетчера вызывающего кода. */
+    suspend fun onFixInBackground(timeMs: Long, lat: Double, lon: Double, speedKmh: Double?, accuracyM: Float?): LivePosition? {
+        val result = tracker.onFixInBackground(timeMs, lat, lon, speedKmh, accuracyM) ?: return last
+        return applyFix(result)
+    }
+
+    private fun applyFix(r: AxisTracker.FixResult): LivePosition? {
         val km = r.displayKmM?.div(1000.0) ?: r.kmM?.div(1000.0)
         if (km == null) {
             last = last?.copy(locked = tracker.isLocked)

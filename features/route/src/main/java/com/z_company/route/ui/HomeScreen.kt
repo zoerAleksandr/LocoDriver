@@ -481,6 +481,9 @@ fun HomeScreen(
             onOpenConsentSettings = { onConsentSettings() },
             onDismiss = { showBareMap = false },
             title = "Карта",
+            profileWorkPeriod = currentRoute?.basicData?.let {
+                com.z_company.route.component.servicephase.ProfileWorkPeriod(it.id, it.timeEndWork)
+            },
         )
     }
     var copyRouteId by remember { mutableStateOf<String?>(null) }

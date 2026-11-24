@@ -12,12 +12,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +34,7 @@ import com.z_company.domain.track.TrackWarnings
 import com.z_company.domain.track.WarningType
 import com.z_company.domain.util.generateId
 import com.z_company.route.component.separateSheetFromScroll
+import kotlinx.coroutines.launch
 
 /**
  * Единая форма добавления/правки ДУ-61: одна и та же из любого места (профиль пути, карта, раздел «Поезд»). Шторка: вид, станция или
@@ -53,7 +56,7 @@ internal fun RestrictionFormSheet(
     hint: String? = null,
     trackOptions: RestrictionTrackOptions? = null,
     checkingTracks: Boolean = false,
-    onSave: (TrackWarning) -> String?,
+    onSave: suspend (TrackWarning) -> String?,
     onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -70,6 +73,8 @@ internal fun RestrictionFormSheet(
     var endPk by remember { mutableStateOf(TextFieldValue(ep)) }
     var note by remember { mutableStateOf(TextFieldValue(existing?.note ?: "")) }
     var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var trackLabel by remember(existing?.id, place, trackOptions) {
         mutableStateOf(if (existing != null) existing.trackLabel else trackOptions?.defaultLabel)
     }
@@ -77,7 +82,7 @@ internal fun RestrictionFormSheet(
     val noEnd = endKm.text.isBlank()
 
     fun save() {
-        if (checkingTracks) return
+        if (checkingTracks || saving) return
         if (existing == null && trackOptions != null && trackLabel !in trackOptions.labels) {
             error = "Выберите путь."
             return
@@ -107,14 +112,23 @@ internal fun RestrictionFormSheet(
             type = type, speedKmh = if (type == WarningType.SPEED) speedV else null,
             note = note.text.trim(), place = placeText.text.trim(), trackLabel = trackLabel,
         )
-        error = onSave(w)
+        saving = true
+        scope.launch {
+            try {
+                error = onSave(w)
+            } finally {
+                saving = false
+            }
+        }
     }
 
     FollowDeviceOrientation()
     val scroll = rememberScrollState()
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        onDismissRequest = { if (!saving) onDismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = {
+            it != SheetValue.Hidden || !saving
+        }),
         containerColor = Pst.bg,
     ) {
         Column(
@@ -158,10 +172,10 @@ internal fun RestrictionFormSheet(
             PstTextField(note, { note = it; error = null }, if (type == WarningType.OTHER) "Примечание" else "Примечание (необязательно)", singleLine = false)
             error?.let { Text(it, style = Pst.sans.copy(fontSize = 13.sp, lineHeight = 17.sp), color = Pst.danger) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                if (existing != null && onDelete != null) PstButton("Удалить", onDelete, kind = PstButtonKind.DANGER, height = 44.dp, fontSize = 14)
-                PstButton("Отмена", onDismiss, kind = PstButtonKind.TEXT, height = 44.dp, fontSize = 14)
+                if (existing != null && onDelete != null) PstButton("Удалить", onDelete, kind = PstButtonKind.DANGER, enabled = !saving, height = 44.dp, fontSize = 14)
+                PstButton("Отмена", onDismiss, kind = PstButtonKind.TEXT, enabled = !saving, height = 44.dp, fontSize = 14)
                 PstButton(
-                    "Сохранить", { save() }, kind = PstButtonKind.FILLED, enabled = !checkingTracks, height = 44.dp, fontSize = 14,
+                    "Сохранить", { save() }, kind = PstButtonKind.FILLED, enabled = !checkingTracks && !saving, height = 44.dp, fontSize = 14,
                 )
             }
         }

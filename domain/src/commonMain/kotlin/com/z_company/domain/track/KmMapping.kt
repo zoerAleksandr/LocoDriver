@@ -1,5 +1,7 @@
 package com.z_company.domain.track
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
@@ -154,21 +156,43 @@ class AxisTracker(private val locator: AxisLocator, private val cfg: Config = Co
     private var glitchCount = 0
     private var offRouteCount = 0
     private var displayKm: Double? = null
+    private var fixRevision = 0L
 
     val isLocked: Boolean get() = locked
 
     fun reset() {
+        fixRevision++
         locked = false; lastVertex = null; lastTimeMs = 0L; glitchCount = 0; offRouteCount = 0; displayKm = null
     }
 
     fun onFix(timeMs: Long, lat: Double, lon: Double, speedKmh: Double?, accuracyM: Float?): FixResult {
-        if (accuracyM != null) {
-            val limit = if (locked) cfg.accuracyAfterLockM else cfg.accuracyBeforeLockM
-            if (accuracyM > limit) {
-                return FixResult(if (locked) Status.COARSE_FIX else Status.WEAK_SIGNAL, displayKmM = displayKm)
-            }
+        fixRevision++
+        return coarseFix(accuracyM) ?: applyFix(timeMs, speedKmh,
+            locator.project(lat, lon, lastVertex, fullSearchAboveM = cfg.offRouteDistanceM))
+    }
+
+    /** Проекция выполняется в фоне, состояние фильтра обновляется на диспетчере вызывающего кода. */
+    internal suspend fun onFixInBackground(
+        timeMs: Long, lat: Double, lon: Double, speedKmh: Double?, accuracyM: Float?,
+    ): FixResult? {
+        val revision = ++fixRevision
+        coarseFix(accuracyM)?.let { return it }
+        val hint = lastVertex
+        val hit = withContext(Dispatchers.Default) {
+            locator.project(lat, lon, hint, fullSearchAboveM = cfg.offRouteDistanceM)
         }
-        val hit = locator.project(lat, lon, lastVertex, fullSearchAboveM = cfg.offRouteDistanceM) ?: return FixResult(Status.WEAK_SIGNAL)
+        return if (revision == fixRevision) applyFix(timeMs, speedKmh, hit) else null
+    }
+
+    private fun coarseFix(accuracyM: Float?): FixResult? {
+        val limit = if (locked) cfg.accuracyAfterLockM else cfg.accuracyBeforeLockM
+        return if (accuracyM != null && accuracyM > limit)
+            FixResult(if (locked) Status.COARSE_FIX else Status.WEAK_SIGNAL, displayKmM = displayKm)
+        else null
+    }
+
+    private fun applyFix(timeMs: Long, speedKmh: Double?, hit: AxisHit?): FixResult {
+        if (hit == null) return FixResult(Status.WEAK_SIGNAL)
         val dtS = if (lastTimeMs > 0L) (timeMs - lastTimeMs) / 1000.0 else 0.0
 
         val onRoute = hit.offsetM <= cfg.offRouteDistanceM

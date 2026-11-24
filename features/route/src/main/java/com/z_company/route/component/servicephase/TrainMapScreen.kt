@@ -184,6 +184,8 @@ private fun speedColorExpression(profile: SpeedProfile): Expression {
     )
 }
 
+private data class ProfileGpsFix(val location: GeoFix, val speedKmh: Double?, val timeMs: Long)
+
 /**
  * Карта поезда (SCREEN_SPECS §6.9): полноэкранная карта на общей подложке карты плеч (цепочка тайлов, ж/д слои).
  * Состояние 1 — пустая карта с текущим местоположением; состояние 3 — если у станции поезда/плеча нет координат,
@@ -231,6 +233,8 @@ internal fun TrainMapScreen(
     profileTrains: List<ProfileTrain> = emptyList(),
     /** С каким поездом открыта карта (из «Поезда» или с Главного - поезд текущего маршрута); null - последний из списка. */
     profileTrainId: String? = null,
+    /** Текущая явка для ручной длины состава на карте с Главного без поезда. */
+    profileWorkPeriod: ProfileWorkPeriod? = null,
     /** Чипы поездов маршрута (карта с Главного); меньше двух - ряда нет. */
     trainChips: List<MapTrainChip> = emptyList(),
     onSelectTrain: (String) -> Unit = {},
@@ -268,7 +272,7 @@ internal fun TrainMapScreen(
         var pickingStation by remember { mutableStateOf(false) }
         var myFix by remember { mutableStateOf<GeoFix?>(null) }
         // Только живые фиксы подписки (не «последнее известное»): профиль пути до первого из них показывает «Поиск спутников».
-        var liveFix by remember { mutableStateOf<GeoFix?>(null) }
+        var profileFix by remember { mutableStateOf<ProfileGpsFix?>(null) }
         val hasRoute = TrainMapRoute.hasRoute(stops)
         var railState by remember { mutableStateOf<ServicePhaseAutoFillViewModel.RailLineResult?>(null) }
         var loadAttempt by remember { mutableStateOf(0) }
@@ -297,8 +301,10 @@ internal fun TrainMapScreen(
         }
         // Профиль пути: живое положение на профиле участка (выбор по местоположению и плечу, SCREEN_SPECS §6.9).
         val profileModel = rememberProfileModel(
-            liveFix, liveSpeed, liveAtMs, stops, profileTrains, profileTrainId,
+            profileFix?.location, profileFix?.speedKmh, profileFix?.timeMs ?: 0L,
+            stops, profileTrains, profileTrainId,
             legEnds = leg?.endNames,
+            workPeriod = profileWorkPeriod,
         )
         profileModel.notice?.let { notice ->
             com.z_company.route.component.AppAlertDialog(
@@ -1055,11 +1061,13 @@ internal fun TrainMapScreen(
                 if (!alive.get()) return@collect
                 val moving = (f.speedKmh ?: 0.0) >= moveThresholdKmh
                 locationDenied = false
-                myFix = GeoFix(f.latitude, f.longitude, f.accuracyM)
-                liveFix = myFix
+                val fix = GeoFix(f.latitude, f.longitude, f.accuracyM)
+                val fixAtMs = System.currentTimeMillis()
+                myFix = fix
+                profileFix = ProfileGpsFix(fix, f.speedKmh, fixAtMs)
                 gnssMonitor.onFix(f.accuracyM)
                 liveSpeed = f.speedKmh
-                liveAtMs = System.currentTimeMillis()
+                liveAtMs = fixAtMs
                 val h = heading.update(f.latitude, f.longitude, f.speedKmh, f.bearing)
                 headingDeg = h
                 val shown = setMe(m, f.latitude, f.longitude, h)
