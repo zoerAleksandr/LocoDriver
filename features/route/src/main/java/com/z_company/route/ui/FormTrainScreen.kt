@@ -1,5 +1,7 @@
 package com.z_company.route.ui
 
+import com.z_company.route.component.servicephase.Pst
+import com.z_company.route.component.servicephase.WarningYellow
 import com.z_company.route.component.HeaderBackTile
 import com.z_company.route.component.HeaderTile
 import com.z_company.route.component.HeaderTextTile
@@ -121,6 +123,7 @@ import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -2421,22 +2424,17 @@ private fun TrainBottomAppBar(
                 )
             }
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                TrainBottomIconButton(
-                    modifier = Modifier.width(48.dp).let { m -> if (restrictionsAnchor != null) m.coachAnchor(restrictionsAnchor) else m },
-                    iconRes = com.z_company.route.R.drawable.ic_restriction_24,
-                    contentDescription = "ДУ-61",
-                    active = false,
+                TrainBottomTextButton(
+                    modifier = Modifier.let { m -> if (restrictionsAnchor != null) m.coachAnchor(restrictionsAnchor) else m },
+                    label = "ДУ-61",
                     badgeCount = restrictionsCount,
                     onClick = onRestrictionsClick,
                 )
             }
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                TrainBottomIconButton(
-                    modifier = Modifier.width(48.dp).let { m -> if (vuAnchor != null) m.coachAnchor(vuAnchor) else m },
-                    iconRes = com.z_company.route.R.drawable.ic_card_brake,
-                    iconContent = { com.z_company.route.component.Vu45Icon(size = 38.dp, tint = MaterialTheme.colorScheme.primary) },
-                    contentDescription = "Справка ВУ-45",
-                    active = false,
+                TrainBottomTextButton(
+                    modifier = Modifier.let { m -> if (vuAnchor != null) m.coachAnchor(vuAnchor) else m },
+                    label = "ВУ-45",
                     onClick = onBrakeCertificateClick,
                 )
             }
@@ -2468,16 +2466,54 @@ private fun TrainBottomIconButton(
     contentDescription: String,
     active: Boolean,
     colored: Boolean = false,
-    iconContent: (@Composable () -> Unit)? = null,
-    badgeCount: Int = 0,
     onClick: () -> Unit,
 ) {
     Box(modifier = modifier.height(48.dp), contentAlignment = Alignment.Center) {
         IconButton(onClick = onClick) {
-            if (iconContent != null) iconContent() else Icon(
+            Icon(
                 painter = painterResource(iconRes),
                 contentDescription = contentDescription,
                 tint = if (colored) Color.Unspecified else MaterialTheme.colorScheme.primary,
+            )
+        }
+        if (active) {
+            Badge(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = (-8).dp, y = 4.dp),
+                containerColor = Color(0xFFf1642e),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrainBottomTextButton(
+    modifier: Modifier,
+    label: String,
+    badgeCount: Int = 0,
+    onClick: () -> Unit,
+) {
+    val hasRestrictions = badgeCount > 0
+    Box(
+        modifier = modifier.padding(horizontal = 2.dp).fillMaxWidth().height(48.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (hasRestrictions) WarningYellow else Pst.bgSubtle)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 2.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                color = if (hasRestrictions) Color(0xFF1B1400) else Pst.text,
+                maxLines = 1,
             )
         }
         if (badgeCount > 0) {
@@ -2488,13 +2524,6 @@ private fun TrainBottomIconButton(
                 containerColor = Color(0xFFf1642e),
                 contentColor = Color.White,
             ) { Text(if (badgeCount > 99) "99+" else badgeCount.toString()) }
-        } else if (active) {
-            Badge(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = (-8).dp, y = 4.dp),
-                containerColor = Color(0xFFf1642e),
-            )
         }
     }
 }

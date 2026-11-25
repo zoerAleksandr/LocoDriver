@@ -1173,11 +1173,10 @@ internal fun ProfileChart(
 /** Жёлтый фон зоны предупреждения (профиль и карта). */
 internal val WarningYellow = Color(0xFFFFD60A)
 
-/** Окно показа полноэкранного профиля в км (пресеты); [ALL] - весь участок. */
+/** Пресеты масштаба полноэкранного профиля в км. */
 internal enum class ProfileScale(val label: String, val spanKm: Double) {
     S6("6 км", 6.0),
     S12("12 км", 12.0),
-    ALL("Весь участок", 0.0),
 }
 
 private enum class ProfileUtilityPanel { TRACKS, WARNINGS, TRAIN_LENGTH, CALIBRATION }
@@ -1298,16 +1297,14 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                     StripButton("Сменить направление", { toggleDirectionKeepingTrain() }) { PstIcon(PstIcons.Swap, 20.dp, Pst.text) }
                 }
                 if (reason == null && live != null) {
-                    val length = live.viewSpanKm
                     ProfileScale.values().forEach { sc ->
-                        val target = if (sc == ProfileScale.ALL) length.toFloat() else sc.spanKm.toFloat()
+                        val target = sc.spanKm.toFloat()
                         val on = abs(spanKm - target) < 0.05f * target.coerceAtLeast(1f)
                         Box(
                             modifier = Modifier
                                 .height(38.dp)
                                 .background(if (on) Pst.accent else Pst.bgSubtle, RoundedCornerShape(12.dp))
-                                .clickable { spanKm = target; follow = sc != ProfileScale.ALL
-                                    if (!follow) manualFrom = live.viewFrom.toFloat() }
+                                .clickable { spanKm = target; follow = true }
                                 .padding(horizontal = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {

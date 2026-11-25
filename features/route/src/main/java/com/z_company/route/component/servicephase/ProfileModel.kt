@@ -60,6 +60,7 @@ import com.z_company.route.autorecord.RestrictionTrackConfirmation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
@@ -532,7 +533,14 @@ internal class ProfileModel(
             val manual = inventoryManual?.takeIf { it.first == base.id }?.second?.takeIf { it in r.labels }
             val selectionInZone = divergence != null && base.inventoryFor(divergence) == r
             val activeLabel = result.choices.firstOrNull { it.id == result.active?.trackId }?.label
-            val selection = resolveTrackInventory(r, reversed, if (directionKnown) parity else null,
+            val directionParity = if (directionKnown && r.sharedProfile && currentDivergence == null && positionKm != null) {
+                when (SignalRules.parity(base.signals, positionKm, if (reversed) -1 else 1)) {
+                    TravelParity.EVEN -> TrainParity.EVEN
+                    TravelParity.ODD -> TrainParity.ODD
+                    null -> null
+                }
+            } else null
+            val selection = resolveTrackInventory(r, reversed, if (directionKnown) directionParity ?: parity else null,
                 manual ?: activeLabel?.takeIf { selectionInZone && it in r.labels }, directionKnown = directionKnown)
             val dedicatedId = divergence?.tracks?.entries?.singleOrNull {
                 it.value.label.isNotBlank() && it.value.label == selection.selected
@@ -1666,9 +1674,22 @@ internal class ProfileModel(
         sections = sections.filter { it.id !in ids } + list
     }
 
+    private var voiceFixTimeout: Job? = null
+
     suspend fun onFix(fix: GeoFix?, speedKmh: Double?, timeMs: Long) {
-        val moving = fix != null && VoiceTriggers.canAnnounce(speedKmh)
-        if (!moving) voice?.stop()
+        voiceFixTimeout?.cancel()
+        voiceFixTimeout = voice?.let { speaker ->
+            val remaining = VOICE_FIX_TIMEOUT_MS - (System.currentTimeMillis() - timeMs)
+            if (fix == null || !VoiceTriggers.canAnnounce(speedKmh) || remaining <= 0) {
+                speaker.stop()
+                null
+            } else {
+                scope.launch {
+                    delay(remaining)
+                    speaker.stop()
+                }
+            }
+        }
         lastFix = fix
         hasFix = fix != null
         if (fix == null) return
@@ -1688,7 +1709,8 @@ internal class ProfileModel(
         if (inventoryUnavailable) return
         refreshAxisRange()
         syncWarnings()
-        announceVoiceAlerts(p, speedKmh, moving, timeMs)
+        val freshSpeed = speedKmh.takeIf { System.currentTimeMillis() - timeMs < VOICE_FIX_TIMEOUT_MS }
+        announceVoiceAlerts(p, freshSpeed, VoiceTriggers.canAnnounce(freshSpeed), timeMs)
         // Участок выбран автоматически, а мы вне его оси - возможно, поезд уехал на другой участок: подберём заново.
         if (manualId == null && activeTrackChoice == null && p?.offRoute == true) autoPick(fix, force = true)
         updateMeasure(fix, p)
@@ -1740,11 +1762,14 @@ internal class ProfileModel(
     }
 
     private fun applyChoice(id: String) {
+        val sameAxis = trackBase()?.id == id
         manualId = id
         manualReversed = null
-        motionReversed = null
         trainFlipped = false
-        resetMotion()
+        if (!sameAxis) {
+            motionReversed = null
+            resetMotion()
+        }
         refreshTrackChoice()
     }
 
@@ -1863,6 +1888,12 @@ internal class ProfileModel(
         // Вид зеркалится сам (reversed): поезд идёт к +x вида, хвост слева - переворачивать хвост ещё раз нельзя (он вернётся на прежнюю сторону оси).
         val target = !(manualReversed ?: reversed)
         val base = trackBase()
+        val fix = lastFix
+        if (base != null && fix != null && inventoryView?.sharedProfile == true && activeTrackChoice == null) {
+            manualReversed = target
+            scope.launch { if (updateTrackChoice(base, fix)) rebuild() }
+            return
+        }
         val selected = inventoryView?.selected
         if (base != null && selected != null) inventoryManual = base.id to selected
         manualReversed = target
@@ -2493,6 +2524,7 @@ internal class ProfileModel(
         /** Граница зоны ограничения дальше этого от линии плеча на ней «не лежит» (м): ось участка редкая, допуск шире, чем у цели. */
         const val ZONE_ON_LINE_M = 400.0
         const val MOTION_KM = 0.3
+        const val VOICE_FIX_TIMEOUT_MS = 3_000L
         const val MAX_STEP_KM = 1.0
         const val NEAR_RELOAD_M = 2_000.0
         const val NEAR_RETRY_MS = 30_000L

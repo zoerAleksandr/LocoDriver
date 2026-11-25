@@ -138,6 +138,9 @@ private fun CategoryCard(settings: WarningVoiceSettings, c: VoiceCategory, tick:
                 else VoiceRepeat.Once)
             save()
         }
+        if (withRepeats) {
+            Text("Повторы звучат только в движении.", style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
+        }
         // Повторы взаимоисключающие: выбор по времени сбрасывает расстояние и наоборот (repeat заменяется целиком).
         SmallCaps2(if (withRepeats) "ПОВТОРИТЬ ПО ВРЕМЕНИ" else "ПО ВРЕМЕНИ (ВЫКЛЮЧЕНО)")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
