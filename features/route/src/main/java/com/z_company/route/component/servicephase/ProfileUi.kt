@@ -1328,9 +1328,10 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                 if (canChooseTrack) {
                     ProfileTrackButton(profileTrackButtonLabel(trackLabel), showTrackPanel) { togglePanel(ProfileUtilityPanel.TRACKS) }
                 }
+                val warningsAheadCount = model.warningsAheadCount
                 val warningsButtonBackground = when {
+                    warningsAheadCount > 0 -> WarningYellow
                     showWarningsPanel -> Pst.accent
-                    model.activeWarnings.isNotEmpty() -> WarningYellow
                     else -> Pst.bgSubtle
                 }
                 Box(
@@ -1345,12 +1346,21 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                         .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("ДУ-61", style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                        color = when {
-                            showWarningsPanel -> Pst.onAccent
-                            warningsButtonBackground == WarningYellow -> Color(0xFF1B1400)
-                            else -> Pst.text
-                        }, maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("ДУ-61", style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                            color = if (warningsButtonBackground == WarningYellow) Color(0xFF1B1400) else if (showWarningsPanel) Pst.onAccent else Pst.text,
+                            maxLines = 1)
+                        if (warningsAheadCount > 0) {
+                            Box(
+                                Modifier.clip(CircleShape).background(Color(0x331B1400)).padding(horizontal = 5.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(warningsAheadCount.toString(),
+                                    style = Pst.sans.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                    color = Color(0xFF1B1400), maxLines = 1)
+                            }
+                        }
+                    }
                 }
                 // «Настройка голоса»: тот же экран, что из настроек карты.
                 val voiceSettings = model.voiceSettings

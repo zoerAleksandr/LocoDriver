@@ -955,6 +955,15 @@ internal class ProfileModel(
             }
         }
 
+    /** Active DU-61 warnings whose entry point is still ahead of the train. */
+    val warningsAheadCount: Int
+        get() {
+            val warnings = activeWarnings.distinctBy { it.warning.id }
+            val p = position?.takeIf { hasFix && it.locked && !it.offRoute } ?: return warnings.size
+            val direction = if (reversed) -1 else 1
+            return warnings.count { com.z_company.domain.track.TrackWarnings.distanceAheadM(it, p.kmAxis, direction) != null }
+        }
+
     private fun resolveWarning(s: SectionProfile, w: TrackWarning): ResolvedWarning? =
         TrackWarnings.resolve(s, w, stopPoints)?.takeIf { TrackWarnings.placementIssue(s, it) == null }
 
