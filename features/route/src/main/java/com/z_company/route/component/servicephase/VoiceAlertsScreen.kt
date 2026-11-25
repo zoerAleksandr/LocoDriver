@@ -36,7 +36,6 @@ import com.z_company.domain.track.VoiceCategory
 import com.z_company.domain.track.VoiceCategorySettings
 import com.z_company.domain.track.VoiceRepeat
 import com.z_company.domain.track.VoiceTriggers
-import com.z_company.domain.track.WarnPhrases
 
 /**
  * «Настройка голоса»: отдельный экран (вертикальное и горизонтальное положение) с настройками по категориям ([VoiceCategory]):
@@ -99,7 +98,7 @@ internal fun VoiceAlertsScreen(onDismiss: () -> Unit) {
                 VoiceCategory.entries.forEach { c -> CategoryCard(settings, c, tick) }
             }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PstButton("Проверить", { testVoice.apply(); testVoice.speak(WarnPhrases.speedLimit(45, 5, 40)) },
+                PstButton("Проверить", testVoice::playPreview,
                     kind = PstButtonKind.TONAL, modifier = Modifier.fillMaxWidth())
                 PstButton("Готово", onDismiss, kind = PstButtonKind.CTA, modifier = Modifier.fillMaxWidth())
             }

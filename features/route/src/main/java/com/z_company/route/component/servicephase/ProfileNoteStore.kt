@@ -52,13 +52,27 @@ internal fun profileNoteSegments(section: SectionProfile): List<ProfileNoteSegme
 internal fun ProfileNoteLocation?.atPicket(km: Int, picket: Int): Boolean =
     this?.railKm?.let(KmMarks::position)?.let { it.km == km && it.picket == picket } == true
 
-internal fun resolveProfileNoteLocation(
+internal sealed interface ProfileNotePlacement {
+    data class Found(val location: ProfileNoteLocation) : ProfileNotePlacement
+    enum class Failure : ProfileNotePlacement { INVALID_COORDINATES, OUTSIDE_SECTION, OUTSIDE_SEGMENT, AMBIGUOUS }
+}
+
+internal fun resolveProfileNotePlacement(
     section: SectionProfile, segment: ProfileNoteSegment?, km: Int, picket: Int, anchor: ProfileNoteLocation?,
-): ProfileNoteLocation? {
-    if (km < 0 || picket !in 1..10) return null
-    if (anchor != null && anchor.atPicket(km, picket) && (segment == null || segment.contains(anchor.axisKm))) return anchor
+): ProfileNotePlacement {
+    if (km < 0 || picket !in 1..10) return ProfileNotePlacement.Failure.INVALID_COORDINATES
+    if (anchor != null && anchor.atPicket(km, picket) && (segment == null || segment.contains(anchor.axisKm))) {
+        return ProfileNotePlacement.Found(anchor)
+    }
     val railKm = TrackWarnings.absKm(km, picket)
-    return noteCandidates(section, railKm, segment).singleOrNull()?.let { ProfileNoteLocation(it, railKm) }
+    val onSection = noteCandidates(section, railKm, null)
+    if (onSection.isEmpty()) return ProfileNotePlacement.Failure.OUTSIDE_SECTION
+    val onSegment = if (segment == null) onSection else onSection.filter(segment::contains)
+    return when (onSegment.size) {
+        0 -> ProfileNotePlacement.Failure.OUTSIDE_SEGMENT
+        1 -> ProfileNotePlacement.Found(ProfileNoteLocation(onSegment.single(), railKm))
+        else -> ProfileNotePlacement.Failure.AMBIGUOUS
+    }
 }
 
 private fun noteCandidates(section: SectionProfile, railKm: Double, segment: ProfileNoteSegment?): List<Double> {

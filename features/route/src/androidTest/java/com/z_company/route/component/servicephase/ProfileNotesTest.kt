@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -74,11 +73,11 @@ class ProfileNotesTest {
         val segments = profileNoteSegments(section)
         assertEquals(listOf("Alpha — Beta", "Beta — Gamma"), segments.map { it.title(reversed = false) })
         assertEquals("Gamma — Beta", segments.last().title(reversed = true))
-        assertNull(resolveProfileNoteLocation(section, null, 144, 3, null))
-        assertEquals(7.2, requireNotNull(resolveProfileNoteLocation(section, segments.last(), 144, 3, null)).axisKm, 1e-6)
+        assertEquals(ProfileNotePlacement.Failure.AMBIGUOUS, resolveProfileNotePlacement(section, null, 144, 3, null))
+        assertEquals(7.2, (resolveProfileNotePlacement(section, segments.last(), 144, 3, null) as ProfileNotePlacement.Found).location.axisKm, 1e-6)
         val anchor = ProfileNoteLocation(2.235, 144.235)
-        assertEquals(anchor, resolveProfileNoteLocation(section, segments.first(), 144, 3, anchor))
-        assertNull(resolveProfileNoteLocation(section, segments.first(), 144, 11, anchor))
+        assertEquals(ProfileNotePlacement.Found(anchor), resolveProfileNotePlacement(section, segments.first(), 144, 3, anchor))
+        assertEquals(ProfileNotePlacement.Failure.INVALID_COORDINATES, resolveProfileNotePlacement(section, segments.first(), 144, 11, anchor))
         val note = ProfileNote("one", section.axisHash, ProfileNoteLocation(7.235, 144.235), segments.last(), "Текст")
         assertEquals(note.location.axisKm, requireNotNull(note.axisKmOn(section, segments)), 1e-6)
         val updated = section("axis-b", 6.0)

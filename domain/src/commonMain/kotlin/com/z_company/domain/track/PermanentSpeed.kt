@@ -19,6 +19,29 @@ data class PermanentSpeedRange(
     }
 }
 
+/**
+ * Builds a speed series for the selected path. On ranges with only one mapped track,
+ * use that track's own limits and keep its intervals bounded by the mapped range.
+ */
+fun permanentSpeedsAlongTrack(
+    ranges: List<PermanentSpeedRange>,
+    inventory: List<SectionTrackInventoryRange>,
+    selectedTrack: String,
+): List<PermanentSpeedRange> {
+    val boundaries = inventory.flatMap { listOf(it.fromKm, it.toKm) }.distinct().sorted()
+    return ranges.flatMap { range ->
+        val points = listOf(range.fromKm) +
+            boundaries.filter { it > range.fromKm && it < range.toKm } + range.toKm
+        points.zipWithNext().mapNotNull { (from, to) ->
+            val mapped = inventory.singleOrNull { from >= it.fromKm && to <= it.toKm }
+            val track = if (mapped == null) selectedTrack
+            else mapped.labels.singleOrNull() ?: selectedTrack.takeIf { it in mapped.labels }
+            range.takeIf { it.track == track && from < to }
+                ?.copy(track = selectedTrack, fromKm = from, toKm = to)
+        }
+    }
+}
+
 /** Returns a value only with complete, unambiguous data for the occupied interval. */
 fun permanentSpeedForOccupiedRange(
     ranges: List<PermanentSpeedRange>, track: String?, category: PermanentSpeedCategory?, fromKm: Double, toKm: Double,

@@ -6,6 +6,7 @@ import com.my.tracker.MyTracker
 import com.my.tracker.MyTrackerConfig.LocationTrackingMode
 import com.z_company.repository.remote_rest.SessionRefresher
 import com.z_company.route.session.SessionExpiredHandler
+import com.z_company.route.component.servicephase.warmWarningVoice
 import com.z_company.core.initSentry
 import com.z_company.core.sendToSentry
 import com.vk.id.VKID
@@ -197,6 +198,7 @@ class StartApp : Application() {
 
     private fun startMainGraphAndWorkers() {
         if (!mainGraphStarted.compareAndSet(false, true)) return
+        warmWarningVoice(this)
         val koinApplication = startKoin {
             androidContext(this@StartApp)
             modules(

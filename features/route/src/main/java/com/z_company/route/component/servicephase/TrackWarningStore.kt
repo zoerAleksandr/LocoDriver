@@ -5,21 +5,18 @@ import com.z_company.domain.track.WarningSpeechQueue
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.content.res.AssetFileDescriptor
-import android.media.AudioAttributes
-import android.media.MediaExtractor
-import android.media.MediaFormat
 import android.media.SoundPool
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
+import android.util.Log
+import android.widget.Toast
 import com.z_company.domain.track.TrackWarning
 import com.z_company.domain.track.VoiceCategory
 import com.z_company.domain.track.VoiceCategorySettings
 import com.z_company.domain.track.VoiceRepeat
-import com.z_company.domain.track.WarnFragmentTexts
 import com.z_company.domain.track.WarnPhrase
 import com.z_company.domain.track.WarnPhrases
 import com.z_company.domain.track.WarningType
@@ -198,6 +195,8 @@ internal class WarningVoiceSettings(context: Context) {
 internal class WarningVoice(context: Context, private val settings: WarningVoiceSettings) {
     private val appContext = context.applicationContext
     private var ttsReady = false
+    private var ttsInitializing = true
+    private var pendingTts: String? = null
     private var tts: TextToSpeech? = null
     private val queue = WarningSpeechQueue()
     private var speaking = false
@@ -207,85 +206,36 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     private var utteranceNumber = 0L
     private var activeUtteranceId: String? = null
     private var closed = false
-
-    /** Ключ фрагмента → soundId и длительность (мс). */
-    private var clips = emptyMap<String, Pair<Int, Int>>()
-    private var soundPool: SoundPool? = null
-    private var clipsReady = false
-    private var loadedPack: String? = null
-    private var packLoading = false
+    private var previewing = false
+    private var playbackGeneration = 0L
+    private var cancelDirectPlayback: (() -> Unit)? = null
 
     init {
         tts = TextToSpeech(appContext) { status ->
             handler.post {
-                if (closed || status != TextToSpeech.SUCCESS) return@post
-                ttsReady = true
-                apply()
-                runCatching {
-                    tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) = Unit
-                        override fun onDone(utteranceId: String?) = finishUtterance(utteranceId)
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) = finishUtterance(utteranceId)
-                    })
+                if (closed) return@post
+                ttsInitializing = false
+                if (status == TextToSpeech.SUCCESS) {
+                    ttsReady = runCatching {
+                        tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) = Unit
+                            override fun onDone(utteranceId: String?) = finishUtterance(utteranceId)
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) = finishUtterance(utteranceId, failed = true)
+                            override fun onError(utteranceId: String?, errorCode: Int) =
+                                finishUtterance(utteranceId, failed = true)
+                        }) == TextToSpeech.SUCCESS
+                    }.getOrDefault(false)
+                    apply()
+                }
+                pendingTts?.let {
+                    pendingTts = null
+                    handler.removeCallbacksAndMessages(playbackCallbacks)
+                    speakWithTts(it)
                 }
             }
         }
-        ensurePack()
     }
-
-    /** Пакет (голос) изменился в настройках — фоново перезагружаем фрагменты, пока играет старый. */
-    private fun ensurePack() {
-        val pack = settings.voicePack
-        if (loadedPack == pack || packLoading) return
-        packLoading = true
-        Thread {
-            val pool = SoundPool.Builder()
-                .setMaxStreams(1)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .build()
-            val newClips = HashMap<String, Pair<Int, Int>>()
-            var failed = 0
-            for (key in WarnFragmentTexts.TEXTS.keys) {
-                runCatching {
-                    val afd = appContext.assets.openFd("${WarnPhrases.ASSET_DIR}/$pack/$key.ogg")
-                    val durationMs = audioDurationMs(afd)
-                    val id = pool.load(afd, 1)
-                    newClips[key] = id to durationMs
-                }.onFailure { failed++ }
-            }
-            handler.post {
-                if (closed) {
-                    pool.release()
-                    return@post
-                }
-                clips = newClips
-                soundPool?.release()
-                soundPool = pool
-                clipsReady = newClips.isNotEmpty() && failed == 0
-                loadedPack = pack
-                packLoading = false
-            }
-        }.start()
-    }
-
-    /** Длительность ogg через MediaExtractor. */
-    private fun audioDurationMs(afd: AssetFileDescriptor): Int = runCatching {
-        val extractor = MediaExtractor()
-        extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-        var us = -1L
-        for (i in 0 until extractor.trackCount) {
-            val format = extractor.getTrackFormat(i)
-            if (format.containsKey(MediaFormat.KEY_DURATION)) us = maxOf(us, format.getLong(MediaFormat.KEY_DURATION))
-        }
-        extractor.release()
-        if (us > 0) (us / 1000).toInt() else 0
-    }.getOrDefault(0)
 
     /** Русские голоса устройства для выбора в настройках (используются только фолбэком). */
     fun voices(): List<Voice> = runCatching {
@@ -306,19 +256,26 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     /** Поставить сообщение в очередь с приоритетом; если сейчас тишина - начать говорить. */
     fun speak(phrase: WarnPhrase, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD) {
         if (closed || !settings.enabled) return
-        ensurePack() // голос сменили в настройках — перезагружаем фрагменты
         queue.add(phrase, priority)
         speakNext()
+    }
+
+    fun playPreview() {
+        if (closed || !settings.enabled) return
+        stopPlayback()
+        previewing = true
+        startPhrase(previewPhrase)
     }
 
     /** Текстовая фраза (фолбэк-путь). */
     fun speak(text: String, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD) =
         speak(WarnPhrases.text(text), priority)
 
-    private fun finishUtterance(utteranceId: String?) {
+    private fun finishUtterance(utteranceId: String?, failed: Boolean = false) {
         handler.post {
             if (utteranceId != null && activeUtteranceId == utteranceId) {
                 activeUtteranceId = null
+                if (failed) Log.w(AUDIO_TAG, "Text to speech playback failed")
                 finished()
             }
         }
@@ -326,56 +283,124 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
 
     /** Фраза закончилась (или не удалась): говорить следующую по приоритету. */
     private fun finished() {
+        handler.removeCallbacksAndMessages(playbackCallbacks)
+        playingClip = null
         speaking = false
+        previewing = false
         speakNext()
     }
 
     private fun speakNext() {
         if (speaking) return
         val phrase = queue.poll() ?: return
-        speaking = true
-        // Фрагменты: на устройстве без ассетов (clips пуст) фраза всё равно дойдёт до TTS по тексту.
-        if (phrase.keys.isNotEmpty() && clipsReady) { playKeys(phrase) } else { speakFallback(phrase) }
+        startPhrase(phrase)
     }
 
-    /** Последовательное проигрывание фрагментов; затем [WarnPhrase.tail] (если есть) - в TTS. */
-    private fun playKeys(phrase: WarnPhrase) {
-        val pool = soundPool ?: return speakFallback(phrase)
-        val phraseClips = phrase.keys.map { clips[it] ?: return speakFallback(phrase) }
-        var playAtMs = SystemClock.uptimeMillis()
-        for ((id, durationMs) in phraseClips) {
-            handler.postAtTime({
-                val streamId = runCatching { pool.play(id, 1f, 1f, 1, 0, 1f) }.getOrDefault(0)
-                if (streamId != 0) playingClip = pool to streamId
-            }, playbackCallbacks, playAtMs)
-            playAtMs += durationMs.coerceAtLeast(0) + GAP_MS
+    private fun startPhrase(phrase: WarnPhrase) {
+        speaking = true
+        if (phrase.keys.isEmpty()) {
+            speakFallback(phrase)
+            return
         }
+        val generation = ++playbackGeneration
+        val pack = settings.voicePack
+        VeraAudio.prepare(appContext, pack, phrase.keys) { audio ->
+            if (closed || generation != playbackGeneration) return@prepare
+            if (audio != null) playKeys(phrase, audio, pack)
+            else playDirect(phrase, pack, from = 0)
+        }
+    }
+
+    /** Планируем следующий фрагмент относительно фактического запуска предыдущего. */
+    private fun playKeys(phrase: WarnPhrase, audio: VeraAudio.Prepared, pack: String) {
+        fun play(index: Int) {
+            if (index == audio.clips.size) {
+                finishRecordedPhrase(phrase)
+                return
+            }
+            val (id, durationMs) = audio.clips[index]
+            val streamId = runCatching { audio.pool.play(id, 1f, 1f, 1, 0, 1f) }.getOrDefault(0)
+            if (streamId == 0) {
+                playDirect(phrase, pack, from = index)
+                return
+            }
+            playingClip = audio.pool to streamId
+            handler.postAtTime({
+                play(index + 1)
+            }, playbackCallbacks, SystemClock.uptimeMillis() + durationMs)
+        }
+        play(0)
+    }
+
+    private fun finishRecordedPhrase(phrase: WarnPhrase) {
         val tail = phrase.tail
-        handler.postAtTime({
-            if (tail.isNullOrBlank() || !ttsSpeak(tail)) finished() else Unit
-        }, playbackCallbacks, playAtMs)
+        if (tail.isNullOrBlank()) finished() else speakWithTts(tail)
+    }
+
+    private fun playDirect(phrase: WarnPhrase, pack: String, from: Int) {
+        Log.w(AUDIO_TAG, "SoundPool unavailable, trying local recording with MediaPlayer")
+        val generation = playbackGeneration
+        cancelDirectPlayback = VeraAudio.playDirect(appContext, pack, phrase.keys.drop(from)) onDone@{ success ->
+            if (closed || generation != playbackGeneration) return@onDone
+            cancelDirectPlayback = null
+            when {
+                success -> finishRecordedPhrase(phrase)
+                previewing -> {
+                    Toast.makeText(appContext, "Не удалось воспроизвести запись Веры", Toast.LENGTH_SHORT).show()
+                    finished()
+                }
+                else -> speakFallback(phrase)
+            }
+        }
     }
 
     private fun speakFallback(phrase: WarnPhrase) {
-        val text = phrase.text
         val tail = phrase.tail
-        val full = if (tail.isNullOrBlank()) text else "$text. $tail"
-        if (!ttsSpeak(full)) finished()
+        speakWithTts(if (tail.isNullOrBlank()) phrase.text else "${phrase.text}. $tail")
     }
 
-    /** Говорить TTS; false - движка нет (проигрывание закончено: иначе очередь встала бы навсегда). */
-    private fun ttsSpeak(text: String): Boolean {
-        if (!ttsReady) return false
+    private fun speakWithTts(text: String) {
+        if (ttsInitializing) {
+            pendingTts = text
+            handler.postAtTime({
+                pendingTts = null
+                Log.w(AUDIO_TAG, "Text to speech initialization timed out")
+                finished()
+            }, playbackCallbacks, SystemClock.uptimeMillis() + TTS_INIT_TIMEOUT_MS)
+            return
+        }
         val utteranceId = "warning-${++utteranceNumber}"
-        val status = runCatching { tts?.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId) }.getOrNull()
-        if (status != TextToSpeech.SUCCESS) return false
+        val status = if (ttsReady) runCatching {
+            tts?.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
+        }.getOrNull() else null
+        if (status != TextToSpeech.SUCCESS) {
+            Log.w(AUDIO_TAG, "Text to speech unavailable")
+            finished()
+            return
+        }
         activeUtteranceId = utteranceId
-        return true
+        handler.postAtTime({
+            if (activeUtteranceId == utteranceId) {
+                activeUtteranceId = null
+                runCatching { tts?.stop() }
+                Log.w(AUDIO_TAG, "Text to speech playback timed out")
+                finished()
+            }
+        }, playbackCallbacks, SystemClock.uptimeMillis() + TTS_PLAYBACK_TIMEOUT_MS)
     }
 
     fun stop() {
+        if (previewing) queue.clear() else stopPlayback()
+    }
+
+    private fun stopPlayback() {
+        ++playbackGeneration
+        previewing = false
         if (!speaking && queue.isEmpty && playingClip == null) return
         queue.clear()
+        pendingTts = null
+        cancelDirectPlayback?.invoke()
+        cancelDirectPlayback = null
         handler.removeCallbacksAndMessages(playbackCallbacks)
         playingClip?.let { (pool, streamId) -> runCatching { pool.stop(streamId) } }
         playingClip = null
@@ -388,18 +413,16 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
 
     fun shutdown() {
         closed = true
-        stop()
+        stopPlayback()
         runCatching { tts?.shutdown() }
         tts = null
         ttsReady = false
-        runCatching { soundPool?.release() }
-        soundPool = null
-        clips = emptyMap()
-        clipsReady = false
     }
 
     companion object {
-        /** Пауза между фрагментами собранной фразы, мс. */
-        private const val GAP_MS = 0L
+        private const val AUDIO_TAG = "WarningVoice"
+        private const val TTS_INIT_TIMEOUT_MS = 4_000L
+        private const val TTS_PLAYBACK_TIMEOUT_MS = 60_000L
+        private val previewPhrase by lazy { WarnPhrases.speedLimit(45, 5, 40) }
     }
 }

@@ -477,7 +477,10 @@ class SectionProfileRepository(
                         return TrackChoiceRules(choices, defaults)
                     }
                     SectionTrackDivergence(divergence.id, divergence.fromKm, divergence.toKm,
-                        tracks.mapValues { (id, profile) -> AlternativeRoute("${d.id}:${divergence.id}:$id:${d.version}", divergence.fromKm, divergence.toKm, profile) },
+                        tracks.mapValues { (id, profile) ->
+                            AlternativeRoute("${d.id}:${divergence.id}:$id:${d.version}", divergence.fromKm, divergence.toKm, profile,
+                                divergence.tracks.firstOrNull { it.id == id }?.label ?: "")
+                        },
                         rules(divergence.forward), rules(divergence.reverse))
                 }.getOrElse { return null }
             },

@@ -420,7 +420,16 @@ object KmGrid {
                 n++
             }
         }
-        return out.sortedBy { it.axisKm }
+        // На стыке шкал последний вычисленный столб может повторить ближайший
+        // размеченный столб с тем же номером. Оставляем размеченную координату.
+        val postMarks = sorted.filter { abs(it.kmAbs - kotlin.math.round(it.kmAbs)) < EPS }
+            .groupBy { kotlin.math.round(it.kmAbs).toLong() }
+        return out.filterNot { tick ->
+            tick.isPost && postMarks[tick.absKm.toLong()].orEmpty().let { sameNumber ->
+                sameNumber.none { abs(it.km - tick.axisKm) < EPS } &&
+                    sameNumber.any { abs(it.km - tick.axisKm) < 0.15 }
+            }
+        }.sortedBy { it.axisKm }
     }
 
     /** Ячейки пикетов между соседними границами; километр и пикет по середине ячейки (пк 1 - первые 100 м после столба). */

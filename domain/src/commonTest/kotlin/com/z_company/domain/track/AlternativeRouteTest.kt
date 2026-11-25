@@ -79,6 +79,34 @@ class AlternativeRouteTest {
         assertEquals(listOf(0.0 to 6.0, 7.0 to 8.5, 9.0 to 11.0), reverse.permanentSpeeds.map { it.fromKm to it.toKm })
     }
 
+    @Test fun empty_branch_inherits_base_speeds_of_same_label_proportionally() {
+        // Модель «основной путь + ответвление»: у ветки нет своих скоростей — действуют скорости пути с тем же
+        // лейблом с базовой оси, перенесённые в зону пропорционально длине между стыками (2.0..4.0 -> 0..3.0).
+        val base = section("base", 10.0, 1.0).copy(permanentSpeeds = listOf(
+            PermanentSpeedRange("1", 0.5, 2.5, 80), PermanentSpeedRange("1", 2.5, 3.5, 60),
+            PermanentSpeedRange("1", 8.0, 10.0, 70), PermanentSpeedRange("2", 0.0, 10.0, 90)))
+        val branch = section("track-1", 3.0, 5.0).copy(
+            axis = SectionAxis("track-1", "track-1", listOf(AxisPoint(0.0, 55.02, 30.02), AxisPoint(3.0, 55.04, 30.04))))
+        val route = AlternativeRoute("d", 2.0, 4.0, branch, label = "1")
+        val composed = assertNotNull(AlternativeRouteComposer.compose(base, route, false))
+        val onFirst = composed.permanentSpeeds.filter { it.track == "1" }
+        assertEquals(listOf(0.5 to 2.0, 2.0 to 2.75, 2.75 to 4.25, 9.0 to 11.0), onFirst.map { it.fromKm to it.toKm })
+        assertEquals(listOf(80, 80, 60, 70), onFirst.map { it.freight })
+        // другой путь в зону не переносится
+        assertTrue(composed.permanentSpeeds.filter { it.track == "2" }.all { it.toKm <= 2.0 + 1e-9 || it.fromKm >= 5.0 - 1e-9 })
+        // вся зона пути 1 непрерывна: «скорость заканчивается» больше не возникает
+        assertEquals(60, permanentSpeedForOccupiedRange(composed.permanentSpeeds, "1", PermanentSpeedCategory.FREIGHT, 2.1, 4.1))
+    }
+
+    @Test fun branch_without_label_keeps_zone_without_inherited_speeds() {
+        val base = section("base", 10.0, 1.0).copy(permanentSpeeds = listOf(PermanentSpeedRange("1", 0.0, 10.0, 80)))
+        val branch = section("track-1", 3.0, 5.0).copy(
+            axis = SectionAxis("track-1", "track-1", listOf(AxisPoint(0.0, 55.02, 30.02), AxisPoint(3.0, 55.04, 30.04))))
+        val composed = assertNotNull(AlternativeRouteComposer.compose(base, AlternativeRoute("d", 2.0, 4.0, branch), false))
+        assertTrue(composed.permanentSpeeds.none { it.fromKm < 5.0 && it.toKm > 2.0 })
+        assertNull(permanentSpeedForOccupiedRange(composed.permanentSpeeds, "1", PermanentSpeedCategory.FREIGHT, 2.5, 3.5))
+    }
+
     @Test fun specified_track_profile_overrides_shared_profile_without_filling_unknowns() {
         val base = section("base", 10.0, 1.0).copy(trackRanges = listOf(
             SectionTrackInventoryRange(0.0, 10.0, listOf("1", "2"), "2", sharedProfile = true)))

@@ -267,6 +267,12 @@ private fun ProfileTrackChoiceChip(
     }
 }
 
+private fun PermanentSpeedCategory.displayLabel(): String = when (this) {
+    PermanentSpeedCategory.FREIGHT -> "Грузовой груженый"
+    PermanentSpeedCategory.FREIGHT_EMPTY -> "Грузовой порожний 18-100"
+    PermanentSpeedCategory.PASSENGER -> "Пассажирский"
+}
+
 /** Permanent speed for the selected category, not an overall operating limit. */
 @Composable
 private fun PermanentSpeedSign(model: ProfileModel, size: Dp, noDataTextWidth: Dp?) {
@@ -274,11 +280,6 @@ private fun PermanentSpeedSign(model: ProfileModel, size: Dp, noDataTextWidth: D
     if (choices.isEmpty() && noDataTextWidth == null) return
     var expanded by remember { mutableStateOf(false) }
     val speed = choices[model.permanentSpeedCategory]
-    val labels = mapOf(
-        com.z_company.domain.track.PermanentSpeedCategory.FREIGHT to "Грузовой",
-        com.z_company.domain.track.PermanentSpeedCategory.FREIGHT_EMPTY to "С порожними вагонами",
-        com.z_company.domain.track.PermanentSpeedCategory.PASSENGER to "Пассажирский",
-    )
     Box {
         val chooseCategory = if (choices.isEmpty()) Modifier else Modifier.clickable(
             onClickLabel = "Выбрать тип поезда и постоянную скорость",
@@ -308,7 +309,7 @@ private fun PermanentSpeedSign(model: ProfileModel, size: Dp, noDataTextWidth: D
         PstSelectionMenu("Тип поезда", expanded && choices.isNotEmpty(), onDismissRequest = { expanded = false }) {
             choices.forEach { (category, value) ->
                 PstSelectionMenuItem(
-                    label = labels.getValue(category),
+                    label = category.displayLabel(),
                     detail = value?.let { "$it км/ч" } ?: "—",
                     selected = category == model.permanentSpeedCategory,
                     onClick = { model.choosePermanentSpeedCategory(category); expanded = false },
@@ -435,6 +436,14 @@ private fun ProfileSpeedPanel(
             SpeedSignsRow(model, normalSize = 44.dp, shrunkSize = 36.dp, futureSignSize = 44.dp,
                 showInlineDistance = false, upcoming = upcoming, showNoDataText = true)
         }
+        if (model.permanentSpeedKmh != null) {
+            Text(
+                model.permanentSpeedCategory.displayLabel(),
+                style = Pst.sans.copy(fontSize = 11.sp, lineHeight = 13.sp),
+                color = Pst.textMuted,
+                textAlign = TextAlign.Center,
+            )
+        }
         if (upcoming != null) {
             HorizontalDivider(color = Pst.border)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -488,14 +497,13 @@ internal fun profileSpeedSpans(ranges: List<PermanentSpeedRange>, category: Perm
 /** Отдельная дорожка-индикатор смены скорости над графиком. */
 @Composable
 private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow, live: LiveProfile) {
-    val ranges = live.section.permanentSpeeds
-    val track = model.inventoryView?.selected ?: return
+    val ranges = model.permanentSpeedSeries
     if (ranges.isEmpty()) return
     val category = model.permanentSpeedCategory
-    var spans by remember(ranges, track) { mutableStateOf<List<ProfileSpeedSpan>?>(null) }
-    LaunchedEffect(ranges, track, category) {
+    var spans by remember(ranges) { mutableStateOf<List<ProfileSpeedSpan>?>(null) }
+    LaunchedEffect(ranges, category) {
         spans = withContext(Dispatchers.Default) {
-            val onTrack = ranges.filter { it.track == track && it.fromKm.isFinite() && it.toKm.isFinite() && it.fromKm < it.toKm }
+            val onTrack = ranges.filter { it.fromKm.isFinite() && it.toKm.isFinite() && it.fromKm < it.toKm }
                 .sortedBy { it.fromKm }
             profileSpeedSpans(onTrack, category)
         }
@@ -1198,6 +1206,8 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
     val train = model.train
     var utilityPanel by rememberSaveable(section?.id, section?.axisHash, train?.id) { mutableStateOf<ProfileUtilityPanel?>(null) }
     fun togglePanel(panel: ProfileUtilityPanel) {
+        if (profileNotes?.busy == true) return
+        profileNotes?.closePanel()
         utilityPanel = if (utilityPanel == panel) null else panel
     }
     val showTrackPanel = utilityPanel == ProfileUtilityPanel.TRACKS
@@ -1205,7 +1215,13 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
     val showTrainLength = utilityPanel == ProfileUtilityPanel.TRAIN_LENGTH
     val showCalibrate = utilityPanel == ProfileUtilityPanel.CALIBRATION
     Dialog(
-        onDismissRequest = { if (utilityPanel != null) utilityPanel = null else onDismiss() },
+        onDismissRequest = {
+            when {
+                profileNotes?.panelOpen == true -> profileNotes.closePanel()
+                utilityPanel != null -> utilityPanel = null
+                else -> onDismiss()
+            }
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         val activity = LocalContext.current.findActivity()
@@ -1226,19 +1242,24 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
             val length = live.viewSpanKm
             val vFrom = live.viewFrom
             val span = spanKm.toDouble().coerceIn(MIN_SPAN_KM.coerceAtMost(length), length)
-            val followKm = model.position?.kmAxis // подписка на положение: окно сдвигается за поездом при каждом новом фиксе
-            if (follow) {
-                if (span >= length) {
-                    ProfileWindow(vFrom, vFrom + length)
-                } else {
-                    // Позади головы - не меньше длины поезда с запасом: поезд виден целиком при любом масштабе.
-                    val room = ((model.trainLengthKm ?: 0.0) + TRAIN_MARGIN_KM).coerceAtMost(span * 0.8)
-                    if (model.trainFlipped) live.window(span - max(span / 6, room), max(span / 6, room))
-                    else live.window(max(span / 6, room), span - max(span / 6, room))
+            val anchor = pendingDirectionAnchor?.takeIf { it.first == live.reversed }
+            val trainX = model.position?.takeIf { !it.offRoute }?.let { live.toView(it.kmAxis) }
+            // Слежение держит общую для всех геометрий позицию головы. Прижим
+            // окна к краю ветки переносил голову вправо и скрывал путь впереди.
+            val room = ((model.trainLengthKm ?: 0.0) + TRAIN_MARGIN_KM).coerceAtMost(span * 0.8)
+            val behind = max(span / 6, room)
+            val followBehind = if (model.trainFlipped) span - behind else behind
+            val fraction = if (follow && span > 0) followBehind / span else anchor?.second?.toDouble()
+            val anchoredFrom = if (fraction != null && trainX != null) {
+                trainX - fraction * span
+            } else null
+            when {
+                anchoredFrom != null -> ProfileWindow(anchoredFrom, anchoredFrom + span)
+                follow -> ProfileWindow(vFrom, vFrom + span)
+                else -> {
+                    val from = manualFrom.toDouble()
+                    ProfileWindow(from, from + span)
                 }
-            } else {
-                val from = manualFrom.toDouble().coerceIn(vFrom, vFrom + (length - span).coerceAtLeast(0.0))
-                ProfileWindow(from, from + span)
             }
         }
         LaunchedEffect(live?.reversed, model.position, pendingDirectionAnchor, spanKm) {
@@ -1249,8 +1270,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
             val length = currentLive.viewSpanKm
             val span = spanKm.toDouble().coerceIn(MIN_SPAN_KM.coerceAtMost(length), length)
             val trainX = currentLive.toView(position.kmAxis)
-            val maxFrom = (currentLive.viewTo - span).coerceAtLeast(currentLive.viewFrom)
-            manualFrom = (trainX - screenFraction * span).coerceIn(currentLive.viewFrom, maxFrom).toFloat()
+            if (!follow) manualFrom = (trainX - screenFraction * span).toFloat()
             pendingDirectionAnchor = null
         }
         fun toggleDirectionKeepingTrain() {
@@ -1286,7 +1306,8 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                             modifier = Modifier
                                 .height(38.dp)
                                 .background(if (on) Pst.accent else Pst.bgSubtle, RoundedCornerShape(12.dp))
-                                .clickable { spanKm = target; follow = sc != ProfileScale.ALL }
+                                .clickable { spanKm = target; follow = sc != ProfileScale.ALL
+                                    if (!follow) manualFrom = live.viewFrom.toFloat() }
                                 .padding(horizontal = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1396,7 +1417,10 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                                 noteMarkers = profileNotes?.markers.orEmpty(),
                                 onOpenNote = profileNotes?.let { notes -> { opened ->
                                     utilityPanel = null
-                                    notes.shown = opened
+                                    if (!notes.busy) {
+                                        notes.closePanel()
+                                        notes.shown = opened
+                                    }
                                 } },
                             )
                         }
@@ -1419,6 +1443,9 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                         }
                     }
                     ProfileMeasurementPanels(model, showDistance, showStopwatch, Modifier.align(Alignment.BottomStart))
+                    profileNotes?.let {
+                        ProfileNotePanel(it, model.reversed, Modifier.align(Alignment.BottomEnd).clipToBounds())
+                    }
                     ProfileTrackPanel(model, showTrackPanel && canChooseTrack, hasTracks, Modifier.align(Alignment.TopEnd))
                     ProfileWarningsPanel(
                         model, showWarningsPanel, onEdit = { showWarnings = true },
@@ -1445,7 +1472,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                 showTrainLength = showTrainLength, onToggleTrainLength = { togglePanel(ProfileUtilityPanel.TRAIN_LENGTH) },
                 onAddNote = profileNotes?.let { notes -> {
                     utilityPanel = null
-                    notes.openEditor()
+                    if (notes.editor != null) notes.closePanel() else notes.openEditor()
                 } },
             ) {
                 ProfileMeasurementButtons(
@@ -1468,7 +1495,6 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
             }
         }
     }
-    profileNotes?.let { ProfileNoteDialogs(it, model.reversed) }
     if (showPicker) SectionPickerDialog(model, onDismiss = { showPicker = false })
     if (showWarnings) WarningsDialog(model, onVoice = { showVoice = true }, onDismiss = { showWarnings = false }, leg = leg)
     if (showVoice) WarningVoiceDialog(model, onDismiss = { showVoice = false })

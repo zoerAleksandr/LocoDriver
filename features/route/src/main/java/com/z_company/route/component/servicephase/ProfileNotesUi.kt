@@ -1,5 +1,12 @@
 package com.z_company.route.component.servicephase
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,14 +15,14 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -24,11 +31,8 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -47,8 +51,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -63,7 +69,6 @@ import com.z_company.domain.util.generateId
 import com.z_company.repository.SecureTokenStorage
 import com.z_company.route.component.AppAlertDialog
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -81,10 +86,21 @@ internal class ProfileNotesState(
 
     var editor by mutableStateOf<Draft?>(null)
     var shown by mutableStateOf<List<ProfileNote>>(emptyList())
+    var busy by mutableStateOf(false)
+    val panelOpen: Boolean get() = editor != null || shown.isNotEmpty()
+
+    fun closePanel() {
+        if (busy) return
+        editor = null
+        shown = emptyList()
+    }
+
     var markers by mutableStateOf<List<ProfileNoteMarker>>(emptyList())
         private set
 
     fun openEditor(axisKm: Double? = null) {
+        if (busy) return
+        shown = emptyList()
         val point = axisKm?.let { ProfileNoteLocation(it, KmMarks.toAbs(section.kmMarks, it)) }
         editor = Draft(generateId(), point, point?.let { segments.firstOrNull { s -> s.contains(point.axisKm) } })
     }
@@ -192,30 +208,38 @@ private fun androidx.compose.foundation.layout.BoxScope.ProfileNoteBadge(tint: C
 }
 
 @Composable
-internal fun ProfileNoteDialogs(state: ProfileNotesState, reversed: Boolean) {
-    state.editor?.let { draft ->
-        androidx.compose.runtime.key(draft.id) {
-            ProfileNoteEditor(state, draft, reversed)
+internal fun ProfileNotePanel(state: ProfileNotesState, reversed: Boolean, modifier: Modifier = Modifier) {
+    AnimatedContent(
+        targetState = state.editor to state.shown,
+        modifier = modifier,
+        contentAlignment = Alignment.BottomEnd,
+        transitionSpec = {
+            (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { it } + fadeOut())
+        },
+        contentKey = { (draft, notes) -> draft?.id ?: if (notes.isEmpty()) "closed" else "viewer" },
+        label = "profileNotePanel",
+    ) { (draft, notes) ->
+        when {
+            draft != null -> ProfileNoteEditor(state, draft, reversed)
+            notes.isNotEmpty() -> ProfileNoteViewer(state, notes, reversed)
         }
     }
-    if (state.shown.isNotEmpty()) ProfileNoteViewer(state, reversed)
 }
 
 @Composable
-private fun ProfileNoteViewer(state: ProfileNotesState, reversed: Boolean) {
-    val notes = state.shown
+private fun ProfileNoteViewer(state: ProfileNotesState, notes: List<ProfileNote>, reversed: Boolean) {
     val single = notes.singleOrNull()
     val scope = rememberCoroutineScope()
     var pendingDelete by remember { mutableStateOf<ProfileNote?>(null) }
-    var deleting by remember { mutableStateOf(false) }
+    val deleting = state.busy
     var deleteFailed by remember { mutableStateOf(false) }
     val deleteButton: @Composable (ProfileNote) -> Unit = { note ->
         PstButton("Удалить", onClick = { pendingDelete = note; deleteFailed = false },
             enabled = !deleting, kind = PstButtonKind.DANGER, height = 40.dp)
     }
-    ProfileNoteSheet(onDismiss = { state.shown = emptyList() }, saving = deleting, actions = {
+    ProfileNotePanelCard(actions = {
         if (single != null) deleteButton(single)
-        PstButton("Закрыть", onClick = { state.shown = emptyList() }, enabled = !deleting,
+        PstButton("Закрыть", onClick = state::closePanel, enabled = !deleting,
             kind = PstButtonKind.TONAL, height = 40.dp)
     }) {
         Text(if (single != null) "Заметка" else "Заметки", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
@@ -240,13 +264,13 @@ private fun ProfileNoteViewer(state: ProfileNotesState, reversed: Boolean) {
             isDestructive = true,
             onConfirm = {
                 pendingDelete = null
-                deleting = true
+                state.busy = true
                 scope.launch {
                     try {
                         if (state.delete(note.id)) state.shown = state.shown.filterNot { it.id == note.id }
                         else deleteFailed = true
                     } finally {
-                        deleting = false
+                        state.busy = false
                     }
                 }
             },
@@ -262,18 +286,22 @@ private fun ProfileNoteEditor(state: ProfileNotesState, draft: ProfileNotesState
     var segment by remember { mutableStateOf(draft.segment) }
     val text = rememberTextFieldState()
     var error by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    val saving = state.busy
     val scope = rememberCoroutineScope()
     val section = state.section
     val hasKilometres = section.kmMarks.isNotEmpty()
     val numeric = KeyboardOptions(keyboardType = KeyboardType.Number)
+    val emptyTextError = "Введите текст заметки."
     LaunchedEffect(text) {
-        snapshotFlow { text.text.toString() }.drop(1).collect { error = null }
+        snapshotFlow { text.text.isNotBlank() }.collect { hasText ->
+            if (hasText && error == emptyTextError) error = null
+        }
     }
 
     fun save() {
+        if (state.busy) return
         val body = text.text.toString()
-        if (body.isBlank()) { error = "Введите текст заметки."; return }
+        if (body.isBlank()) { error = emptyTextError; return }
         val railKm = km.text.trim().toIntOrNull()
         val railPicket = picket.text.trim().toIntOrNull()
         val selected = segment
@@ -281,47 +309,84 @@ private fun ProfileNoteEditor(state: ProfileNotesState, draft: ProfileNotesState
             error = "Введите километр и пикет от 1 до 10."
             return
         }
-        saving = true
+        error = null
+        state.busy = true
         scope.launch {
             try {
-                val location = withContext(Dispatchers.Default) {
-                    if (railKm != null && railPicket != null) resolveProfileNoteLocation(section, selected, railKm, railPicket, draft.location)
-                    else draft.location?.takeIf { selected == null || selected.contains(it.axisKm) }
-                }
-                if (location == null) {
-                    error = if (hasKilometres) "Место не найдено однозначно. Проверьте километраж и перегон или зажмите точку на графике."
-                    else "Зажмите нужную точку на графике, чтобы указать место заметки."
-                    return@launch
+                val location = if (hasKilometres && railKm != null && railPicket != null) {
+                    val placement = withContext(Dispatchers.Default) {
+                        resolveProfileNotePlacement(section, selected, railKm, railPicket, draft.location)
+                    }
+                    when (placement) {
+                        is ProfileNotePlacement.Found -> placement.location
+                        is ProfileNotePlacement.Failure -> {
+                            val coordinate = "$railKm км $railPicket пк"
+                            error = when (placement) {
+                                ProfileNotePlacement.Failure.INVALID_COORDINATES -> "Введите километр и пикет от 1 до 10."
+                                ProfileNotePlacement.Failure.OUTSIDE_SECTION -> "На этом участке нет отметки $coordinate."
+                                ProfileNotePlacement.Failure.OUTSIDE_SEGMENT -> "На выбранном перегоне нет отметки $coordinate. Проверьте километраж или выберите другой перегон."
+                                ProfileNotePlacement.Failure.AMBIGUOUS -> "Отметка $coordinate встречается несколько раз. Уточните перегон или зажмите точку на графике."
+                            }
+                            return@launch
+                        }
+                    }
+                } else {
+                    val anchor = draft.location
+                    if (anchor == null) {
+                        error = "Зажмите точку на графике, чтобы указать место заметки."
+                        return@launch
+                    }
+                    if (selected != null && !selected.contains(anchor.axisKm)) {
+                        error = "Точка на графике вне выбранного перегона. Выберите другой перегон или другую точку."
+                        return@launch
+                    }
+                    anchor
                 }
                 val place = selected ?: state.segments.firstOrNull { it.contains(location.axisKm) }
                 if (state.save(draft, location, place, body)) state.editor = null
                 else error = "Не удалось сохранить заметку. Повторите попытку."
             } finally {
-                saving = false
+                state.busy = false
             }
         }
     }
 
-    ProfileNoteSheet(onDismiss = { state.editor = null }, saving = saving, actions = {
-        PstButton("Отмена", onClick = { state.editor = null }, kind = PstButtonKind.TEXT, enabled = !saving, height = 40.dp)
-        PstButton("Сохранить", onClick = ::save, enabled = !saving && (hasKilometres || draft.location != null), height = 40.dp)
+    val locationFields: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (hasKilometres) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PstTextField(km, { km = it; error = null }, "Километр", Modifier.weight(1f), keyboardOptions = numeric, mono = true, containerColor = Pst.bgSubtle)
+                    PstTextField(picket, { picket = it; error = null }, "Пикет", Modifier.weight(1f), keyboardOptions = numeric, mono = true, containerColor = Pst.bgSubtle)
+                }
+            } else {
+                Text(
+                    if (draft.location == null) "У участка нет километровых отметок. Зажмите нужную точку на графике."
+                    else "У участка нет километровых отметок. Сохранится выбранная точка графика.",
+                    style = Pst.sans.copy(fontSize = 13.sp, lineHeight = 17.sp), color = Pst.textMuted,
+                )
+            }
+            ProfileNoteSegmentSelector(state.segments, segment, reversed) { segment = it; error = null }
+        }
+    }
+
+    ProfileNotePanelCard(modifier = Modifier.widthIn(max = 640.dp), notice = error, actions = {
+        PstButton("Отмена", onClick = state::closePanel, kind = PstButtonKind.TEXT, enabled = !saving, height = 40.dp)
+        PstButton("Сохранить", onClick = ::save, enabled = !saving, height = 40.dp)
     }) {
         Text("Новая заметка", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
-        if (hasKilometres) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PstTextField(km, { km = it; error = null }, "Километр", Modifier.weight(1f), keyboardOptions = numeric, mono = true, containerColor = Pst.bgSubtle)
-                PstTextField(picket, { picket = it; error = null }, "Пикет", Modifier.weight(1f), keyboardOptions = numeric, mono = true, containerColor = Pst.bgSubtle)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth >= 480.dp) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.weight(1f)) { locationFields() }
+                    Box(Modifier.weight(1.2f)) { ProfileNoteTextField(text) }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProfileNoteTextField(text)
+                    locationFields()
+                }
             }
-        } else {
-            Text(
-                if (draft.location == null) "У участка нет километровых отметок. Зажмите нужную точку на графике."
-                else "У участка нет километровых отметок. Сохранится выбранная точка графика.",
-                style = Pst.sans.copy(fontSize = 13.sp, lineHeight = 17.sp), color = Pst.textMuted,
-            )
         }
-        ProfileNoteSegmentSelector(state.segments, segment, reversed) { segment = it; error = null }
-        ProfileNoteTextField(text)
-        error?.let { Text(it, style = Pst.sans.copy(fontSize = 13.sp, lineHeight = 17.sp), color = Pst.danger) }
     }
 }
 
@@ -334,7 +399,7 @@ private fun ProfileNoteTextField(state: TextFieldState) {
         state = state,
         modifier = Modifier.fillMaxWidth(),
         interactionSource = interaction,
-        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 4),
+        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3),
         textStyle = Pst.sans.copy(fontSize = 16.sp, lineHeight = 20.sp, color = Pst.text),
         cursorBrush = SolidColor(Pst.accent),
         decorator = { inner ->
@@ -379,25 +444,33 @@ private fun ProfileNoteSegmentSelector(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProfileNoteSheet(
-    onDismiss: () -> Unit,
+private fun ProfileNotePanelCard(
+    modifier: Modifier = Modifier.widthIn(max = 440.dp),
+    notice: String? = null,
     actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
-    saving: Boolean = false,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = { if (!saving) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !saving }),
-        containerColor = Pst.surface,
-        dragHandle = null,
+    Surface(
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = Pst.surface,
+        border = BorderStroke(1.dp, Pst.border),
+        shadowElevation = 2.dp,
     ) {
-        Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+            if (notice != null) {
+                Text(
+                    notice,
+                    modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                    style = Pst.sans.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                    color = Pst.danger,
+                )
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), content = actions)
         }
     }
