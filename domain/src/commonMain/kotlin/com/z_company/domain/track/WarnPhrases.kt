@@ -17,18 +17,21 @@ object WarnPhrases {
     const val ASSET_DIR = "warnings"
 
     // --- количественные части числа ---
-    private fun cardParts(n: Int): List<String> {
+    private fun cardParts(n: Int, accusative: Boolean = false): List<String> {
         require(n in 1..9999) { "число вне диапазона: $n" }
         val keys = ArrayList<String>()
         var rest = n
         val t = rest / 1000
         rest %= 1000
-        if (t > 0) keys += "card_${t}k"
+        if (t > 0) keys += if (accusative && t == 1) "acc_1k" else "card_${t}k"
         val h = rest / 100
         rest %= 100
         if (h > 0) keys += "card_${h}00"
-        if (rest >= 10) {
-            keys += if (rest < 20) "card_$rest" else "card_${rest / 10 * 10}"
+        if (rest in 10..19) {
+            keys += "card_$rest"
+            rest = 0
+        } else if (rest >= 20) {
+            keys += "card_${rest / 10 * 10}"
             rest %= 10
         }
         if (rest > 0) keys += "card_$rest"
@@ -102,7 +105,9 @@ object WarnPhrases {
     /** «Через N метров» одним куском (шаг 50, 50–3000), иначе сборка из частей. */
     private fun apprKeys(meters: Int): List<String> =
         if (meters % 50 == 0 && meters in 50..3000) listOf("appr_$meters")
-        else listOf("through") + cardParts(meters) + meterWordKey(meters)
+        else listOf("through") + cardParts(meters, accusative = true) + meterWordKey(meters)
+
+    internal fun approachText(meters: Int): String = phrase(apprKeys(meters)).text
 
     /** «N километров в час» одним куском (1–250), иначе сборка из частей. */
     private fun kmhKeys(speed: Int): List<String> =
@@ -171,12 +176,23 @@ object WarnPhrases {
     private fun brakePhrase(head: String, km: Int, pk: Int): WarnPhrase =
         phrase(listOf("warn", head) + "na" + ordinalPrep(km) + "km_prep" + ordinalPrep(pk) + "picket_prep")
 
-    /** «Через N метров — место опробования тормозов» (N — настройка пользователя). */
+    /** «Через N метров проба тормозов» (N — настройка пользователя). */
     fun brakeApproach(meters: Int): WarnPhrase =
         phrase(apprKeys(meters) + "brake_approach_tail")
 
+    fun brakeDepartureAnnouncement(reason: BrakeDepartureAnnouncements.Reason): WarnPhrase = phrase(listOf(
+        when (reason) {
+            BrakeDepartureAnnouncements.Reason.INITIAL -> "brake_depart_announce"
+            BrakeDepartureAnnouncements.Reason.AFTER_SHORT_TEST -> "brake_short_announce"
+        }
+    ))
+
     /** «На этом перегоне постоянная скорость N километров в час». */
     fun constSpeed(speed: Int): WarnPhrase = phrase(listOf("const_speed_head") + kmhKeys(speed))
+
+    fun constSpeedWholeSection(speed: Int): WarnPhrase = text("На всём участке постоянная скорость ${speed} километров в час")
+
+    fun brakeAtPlace(): WarnPhrase = text("Сейчас проба тормозов")
 
     /** «Через N километра изменение постоянной скорости. Было S1, станет S2 километров в час». */
     fun constChange(distKm: Int, old: Int, new: Int): WarnPhrase =

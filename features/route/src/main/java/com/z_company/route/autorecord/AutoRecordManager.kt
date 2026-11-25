@@ -164,6 +164,10 @@ class AutoRecordManager(
     private var watchJob: Job? = null
     private var expiryJob: Job? = null
     private var targetWatchJob: Job? = null
+    @Volatile private var routesForGpsSession: List<com.z_company.domain.entities.route.Route> = emptyList()
+    @Volatile private var workSessionOwnerKey: String? = null
+    private var workSessionExpiryJob: Job? = null
+    private var workSessionExpiryKey: String? = null
 
     /** Был ли у цели на момент первого наблюдения уже записан приход на конечную: тогда по нему не выключаемся. */
     private var terminalBaseline: Pair<String, Boolean>? = null
@@ -183,6 +187,7 @@ class AutoRecordManager(
         scope.launch {
             settingsUseCase.getUserSettingFlow().catch { }.collect { s ->
                 settings = s
+                reconcileWorkSessionGps(routesForGpsSession)
                 val zone = s.displayTimeZone()
                 if (prefs.getString(KEY_TZ, null) != zone) {
                     prefs.edit().putString(KEY_TZ, zone).apply()
@@ -192,6 +197,12 @@ class AutoRecordManager(
                         runCatching { onChanged() }
                     }
                 }
+            }
+        }
+        scope.launch {
+            routeUseCase.getListRoutesAsFlow().catch { }.collect { routes ->
+                routesForGpsSession = routes
+                reconcileWorkSessionGps(routes)
             }
         }
     }
@@ -360,11 +371,12 @@ class AutoRecordManager(
      * тихо возобновляем запись (теперь старт из переднего плана разрешён), без ручного нажатия «АВТО».
      */
     fun onAppForeground() {
+        scope.launch { reconcileWorkSessionGps(routeUseCase.getListRoutes()) }
         val st = _state.value
         if (st.enabled) {
             // Процесс поднялся в фоне (restore() не смог стартовать службу), а приложение уже на экране: старт разрешён —
             // повторяем до истечения таймаута, иначе через 15 с АВТО ушло бы в «прервано» при открытом приложении.
-            if (!GpsRecorder.isRunning.value) {
+            if (!GpsRecorder.isRecording.value) {
                 runCatching { GpsRecorder.start(context, recorderConfig(st.untilMs)) }
                     .onFailure { it.sendToSentry("AutoRecordManager", "foregroundStart") }
             }
@@ -378,6 +390,59 @@ class AutoRecordManager(
         cancelAlerts()
         setState(AutoRecordState(true, until))
         begin(until, resume = true)
+    }
+
+    /** GPS and profile tools follow the active route across screens and while the app is backgrounded. */
+    @Synchronized
+    private fun reconcileWorkSessionGps(routes: List<com.z_company.domain.entities.route.Route>) {
+        val active = routes.findCurrentRoute(nowMs(), settings)
+        val endAt = active?.basicData?.timeEndWork
+        val valid = active != null && com.z_company.domain.track.WorkSessionPolicy.isActive(endAt, nowMs())
+        val nextKey = active?.takeIf { valid }?.let { "${it.basicData.id}:${endAt ?: 0L}" }
+        if (nextKey == workSessionOwnerKey && (nextKey == null || GpsRecorder.isRunning.value)) return
+        if (nextKey == null) {
+            workSessionExpiryJob?.cancel()
+            workSessionExpiryJob = null
+            workSessionExpiryKey?.substringBefore(':')?.let { com.z_company.route.component.servicephase.ProfileSessionStore(context).clear(it) }
+            workSessionExpiryKey = null
+            workSessionOwnerKey?.substringBefore(':')?.takeIf { it != workSessionExpiryKey }
+                ?.let { com.z_company.route.component.servicephase.ProfileSessionStore(context).clear(it) }
+            if (workSessionOwnerKey != null) GpsRecorder.stopWorkSession(context)
+            workSessionOwnerKey = null
+            return
+        }
+        val nextRouteId = active!!.basicData.id
+        if (nextKey != workSessionExpiryKey) {
+            val previousRouteId = workSessionExpiryKey?.substringBefore(':')
+            if (previousRouteId != null && previousRouteId != nextRouteId) {
+                com.z_company.route.component.servicephase.ProfileSessionStore(context).clear(previousRouteId)
+            }
+            workSessionExpiryJob?.cancel()
+            workSessionExpiryKey = nextKey
+            workSessionExpiryJob = endAt?.let { end ->
+                scope.launch {
+                    delay((end - nowMs()).coerceAtLeast(1L))
+                    synchronized(this@AutoRecordManager) {
+                        if (workSessionExpiryKey == nextKey) {
+                            com.z_company.route.component.servicephase.ProfileSessionStore(context).clear(nextRouteId)
+                            if (workSessionOwnerKey == nextKey) GpsRecorder.stopWorkSession(context)
+                            if (workSessionOwnerKey == nextKey) workSessionOwnerKey = null
+                            workSessionExpiryKey = null
+                        }
+                    }
+                }
+            }
+        }
+        if (!GpsPermissions.hasLocation(context)) return
+        val previousRouteId = workSessionOwnerKey?.substringBefore(':')
+        if (previousRouteId != null && previousRouteId != nextRouteId) {
+            com.z_company.route.component.servicephase.ProfileSessionStore(context).clear(previousRouteId)
+        }
+        runCatching { GpsRecorder.startWorkSession(context, endAt) }
+            .onSuccess {
+                workSessionOwnerKey = nextKey
+            }
+            .onFailure { it.sendToSentry("AutoRecordManager", "workSessionGpsStart") }
     }
 
     /**
@@ -395,10 +460,10 @@ class AutoRecordManager(
             return
         }
         if (!_state.value.enabled) restore()
-        if (!GpsRecorder.isRunning.value) {
+        if (!GpsRecorder.isRecording.value) {
             begin(until, resume = true)
             delay(START_TIMEOUT_MS + 5_000L)
-            if (_state.value.enabled && !GpsRecorder.isRunning.value) {
+            if (_state.value.enabled && !GpsRecorder.isRecording.value) {
                 markInterrupted()
                 return
             }
@@ -463,7 +528,7 @@ class AutoRecordManager(
         // Служба остановилась снаружи (кнопка «Выключить» в уведомлении) — выключаемся и мы.
         watchJob = scope.launch {
             var sawRunning = false
-            GpsRecorder.isRunning.collect { running ->
+            GpsRecorder.isRecording.collect { running ->
                 if (running) sawRunning = true
                 else if (sawRunning) {
                     stopInternal(notifyExpired = false, stopService = false)
@@ -473,7 +538,7 @@ class AutoRecordManager(
         expiryJob = scope.launch {
             // Служба не поднялась (например, нельзя стартовать из фона) — не оставляем «включено» без GPS.
             delay(START_TIMEOUT_MS)
-            if (_state.value.enabled && !GpsRecorder.isRunning.value) {
+            if (_state.value.enabled && !GpsRecorder.isRecording.value) {
                 markInterrupted()
                 return@launch
             }

@@ -45,6 +45,7 @@ import com.z_company.domain.track.VoiceTriggers
  */
 @Composable
 internal fun VoiceAlertsScreen(onDismiss: () -> Unit) {
+    FollowDeviceOrientation()
     val context = LocalContext.current
     val settings = remember { WarningVoiceSettings(context) }
     val testVoice = remember { WarningVoice(context, settings) }
@@ -122,6 +123,11 @@ private fun CategoryCard(settings: WarningVoiceSettings, c: VoiceCategory, tick:
         }
         if (!cs.enabled) {
             Text("Выключено — оповещений этой категории не будет.", style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
+            return@Column
+        }
+        if (c == VoiceCategory.BRAKE_TESTS) {
+            Text("Оповещение прозвучит один раз на перегоне с пробой после подходящего отправления.",
+                style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
             return@Column
         }
         SmallCaps2("ЗА СКОЛЬКО ПРЕДУПРЕЖДАТЬ")

@@ -1,7 +1,6 @@
 package com.z_company.route.ui
 
 import com.z_company.route.component.servicephase.Pst
-import com.z_company.route.component.servicephase.WarningYellow
 import com.z_company.route.component.HeaderBackTile
 import com.z_company.route.component.HeaderTile
 import com.z_company.route.component.HeaderTextTile
@@ -415,6 +414,7 @@ fun FormTrainScreen(
                 onDismiss = { showTrainMap = false },
                 profileTrains = viewModel.trainMapTrains(),
                 profileTrainId = viewModel.currentTrain?.trainId,
+                profileWorkPeriod = viewModel.trainMapWorkPeriod(),
                 leg = legContext,
             )
         }
@@ -2495,25 +2495,26 @@ private fun TrainBottomTextButton(
     badgeCount: Int = 0,
     onClick: () -> Unit,
 ) {
-    val hasRestrictions = badgeCount > 0
+    val color = Pst.text
+    val shape = RoundedCornerShape(10.dp)
     Box(
-        modifier = modifier.padding(horizontal = 2.dp).fillMaxWidth().height(48.dp),
+        modifier = modifier.width(44.dp).height(48.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (hasRestrictions) WarningYellow else Pst.bgSubtle)
+                .height(32.dp)
+                .clip(shape)
+                .border(1.dp, color, shape)
                 .clickable(role = Role.Button, onClick = onClick)
                 .padding(horizontal = 2.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
-                style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                color = if (hasRestrictions) Color(0xFF1B1400) else Pst.text,
+                style = Pst.sans.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                color = color,
                 maxLines = 1,
             )
         }

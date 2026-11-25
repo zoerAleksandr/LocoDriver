@@ -85,6 +85,57 @@ fun defaultPermanentSpeedCategory(
 /** A boundary on the chosen physical axis. Null speed is an explicit transition into a gap. */
 data class PermanentSpeedChange(val axisKm: Double, val before: Int?, val after: Int?)
 
+data class FutureSegmentSpeed(val speed: Int, val allFutureSegmentsSame: Boolean)
+
+fun stationsCrossed(previousHeadKm: Double, headKm: Double, direction: Int, stations: List<SectionStation>): List<SectionStation> {
+    if (direction == 0 || !previousHeadKm.isFinite() || !headKm.isFinite() || (headKm - previousHeadKm) * direction <= 1e-9)
+        return emptyList()
+    return stations.filter { station ->
+        station.km.isFinite() && (station.km - previousHeadKm) * direction >= -1e-9 &&
+            (station.km - headKm) * direction <= 1e-9
+    }.sortedBy { (it.km - previousHeadKm) * direction }
+}
+
+/** Speed after a passed station through the next station; also checks every later station interval to the section end. */
+fun futureSegmentSpeed(
+    ranges: List<PermanentSpeedRange>,
+    track: String?,
+    category: PermanentSpeedCategory?,
+    stations: List<SectionStation>,
+    passedStationKm: Double,
+    direction: Int,
+    sectionLengthKm: Double,
+): FutureSegmentSpeed? {
+    if (track.isNullOrBlank() || category == null || direction == 0 || !passedStationKm.isFinite() ||
+        !sectionLengthKm.isFinite() || sectionLengthKm <= 0.0) return null
+
+    val ahead = stations.map { it.km }
+        .filter { it.isFinite() && (it - passedStationKm) * direction > 1e-6 }
+        .sortedWith(if (direction > 0) compareBy { it } else compareByDescending { it })
+    val endKm = if (direction > 0) sectionLengthKm else 0.0
+    val boundaries = (listOf(passedStationKm) + ahead + endKm).distinct()
+    if (boundaries.size < 2) return null
+
+    fun uniformSpeed(a: Double, b: Double): Int? {
+        val low = minOf(a, b)
+        val high = maxOf(a, b)
+        if (high - low <= 1e-9) return null
+        val relevant = ranges.filter { it.track == track && it.toKm > low && it.fromKm < high }
+        val cuts = (listOf(low, high) + relevant.flatMap { listOf(maxOf(low, it.fromKm), minOf(high, it.toKm)) })
+            .distinct().sorted()
+        val speeds = cuts.zipWithNext().map { (from, to) ->
+            if (to - from <= 1e-9) null
+            else permanentSpeedForOccupiedRange(ranges, track, category, from + 1e-8, to - 1e-8)
+        }
+        val values = speeds.filterNotNull()
+        return values.singleOrNull().takeIf { values.size == speeds.size }
+    }
+
+    val segmentSpeeds = boundaries.zipWithNext().map { (from, to) -> uniformSpeed(from, to) }
+    val current = segmentSpeeds.firstOrNull() ?: return null
+    return FutureSegmentSpeed(current, segmentSpeeds.all { it != null && it == current })
+}
+
 fun permanentSpeedChanges(
     ranges: List<PermanentSpeedRange>, track: String?, category: PermanentSpeedCategory?, lengthKm: Double, reversed: Boolean,
 ): List<PermanentSpeedChange> {

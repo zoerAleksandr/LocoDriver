@@ -94,6 +94,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -1352,13 +1353,20 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                         }, maxLines = 1)
                 }
                 // «Настройка голоса»: тот же экран, что из настроек карты.
+                val voiceSettings = model.voiceSettings
+                val voiceEnabled = voiceSettings?.enabled == true &&
+                    com.z_company.domain.track.VoiceCategory.entries.any { voiceSettings.category(it).enabled }
                 Box(
                     modifier = Modifier
                         .size(38.dp)
                         .background(Pst.bgSubtle, RoundedCornerShape(12.dp))
-                        .clickable(onClickLabel = "Настройка голоса") { showVoiceAlerts = true },
+                        .clickable(onClickLabel = "Настройка голоса") { showVoiceAlerts = true }
+                        .semantics { contentDescription = if (voiceEnabled) "Звук оповещений включён" else "Звук оповещений выключен" },
                     contentAlignment = Alignment.Center,
-                ) { PstIcon(PstIcons.Speaker, 20.dp, Pst.text) }
+                ) {
+                    PstIcon(if (voiceEnabled) PstIcons.Speaker else PstIcons.SpeakerOff, 20.dp, Pst.text,
+                        description = if (voiceEnabled) "Звук включён" else "Звук выключен")
+                }
             }
             if (gnss != null) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {

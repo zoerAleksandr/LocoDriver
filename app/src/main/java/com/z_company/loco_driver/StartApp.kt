@@ -211,6 +211,7 @@ class StartApp : Application() {
                 updateModule
             )
         }
+        runCatching { com.z_company.core.gps.GpsRecorder.restoreLatestPoint(this) }
         // Кнопка «АВТО»: после перезапуска процесса возобновить запись, если она была включена.
         runCatching { koinApplication.koin.get<com.z_company.route.autorecord.AutoRecordManager>().restore() }
         // Истёкший bearer-токен ловится на любом запросе (см. SessionExpiredHandler);

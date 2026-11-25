@@ -270,9 +270,11 @@ internal fun TrainMapScreen(
         // Шторку «нет координат» можно закрыть; ручной выбор точки - тап по карте вместо определения по GPS.
         var missingDismissed by remember { mutableStateOf(false) }
         var pickingStation by remember { mutableStateOf(false) }
-        var myFix by remember { mutableStateOf<GeoFix?>(null) }
-        // Только живые фиксы подписки (не «последнее известное»): профиль пути до первого из них показывает «Поиск спутников».
-        var profileFix by remember { mutableStateOf<ProfileGpsFix?>(null) }
+        val cachedGps by GpsRecorder.latestPoint.collectAsState()
+        var myFix by remember { mutableStateOf(cachedGps?.let { GeoFix(it.latitude, it.longitude, it.accuracyM) }) }
+        // Последняя принятая позиция сразу восстанавливается из GPS-сессии; старый фикс не озвучивает предупреждения,
+        // потому что ProfileModel проверяет его возраст. Новый фикс поступает из фоновой службы.
+        var profileFix by remember { mutableStateOf(cachedGps?.let { ProfileGpsFix(GeoFix(it.latitude, it.longitude, it.accuracyM), it.speedKmh, it.timeMs) }) }
         val hasRoute = TrainMapRoute.hasRoute(stops)
         var railState by remember { mutableStateOf<ServicePhaseAutoFillViewModel.RailLineResult?>(null) }
         var loadAttempt by remember { mutableStateOf(0) }
@@ -1054,7 +1056,7 @@ internal fun TrainMapScreen(
         }
         // Живая геолокация: подписка только пока карта открыта (раньше было разовое «последнее известное» — позиция не
         // обновлялась). Обновляет маркер, скорость и, в режиме «следовать» при движении, плавно ведёт камеру.
-        LaunchedEffect(styleReady, permGranted, sensitivity) {
+        LaunchedEffect(styleReady, permGranted, sensitivity, autoRunning) {
             if (!styleReady || !permGranted || viewOnly) return@LaunchedEffect
             DeviceLocation.updates(context, sensitivity = sensitivity, onRejected = { gnssMonitor.onRejected() }).collect { f ->
                 val m = map ?: return@collect
@@ -1064,7 +1066,8 @@ internal fun TrainMapScreen(
                 val fix = GeoFix(f.latitude, f.longitude, f.accuracyM)
                 val fixAtMs = System.currentTimeMillis()
                 myFix = fix
-                profileFix = ProfileGpsFix(fix, f.speedKmh, fixAtMs)
+                // During a lock-screen recording, the foreground GPS service is the reliable source for profile voice alerts.
+                if (!autoRunning) profileFix = ProfileGpsFix(fix, f.speedKmh, fixAtMs)
                 gnssMonitor.onFix(f.accuracyM)
                 liveSpeed = f.speedKmh
                 liveAtMs = fixAtMs
@@ -1111,6 +1114,11 @@ internal fun TrainMapScreen(
                 gnssMonitor.onFix(p.accuracyM)
                 liveSpeed = p.speedKmh
                 liveAtMs = p.timeMs
+                // DeviceLocation updates may be throttled with the display off; use the existing foreground recorder
+                // as the profile's live feed so alerts keep following accepted fixes while the phone is locked.
+                if (!viewOnly) profileModel.onFix(
+                    GeoFix(p.latitude, p.longitude, p.accuracyM), p.speedKmh, p.timeMs,
+                )
             }
         }
         // Зоны без GPS: считаем при включении; пока идёт запись - обновляем раз в минуту.

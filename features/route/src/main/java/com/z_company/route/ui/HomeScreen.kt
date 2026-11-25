@@ -456,6 +456,7 @@ fun HomeScreen(
         HomeTrainMap(
             trainId = id, basicId = mapBasicId,
             routeTrains = currentRoute?.trains.orEmpty(),
+            profileWorkPeriod = currentRoute?.basicData?.let { com.z_company.route.component.servicephase.ProfileWorkPeriod(it.id, it.timeEndWork) },
             onSelectTrain = { t -> mapBasicId = t.basicId; mapTrainId = t.trainId },
             onConsentSettings = onConsentSettings,
             onDismiss = { mapTrainId = null },

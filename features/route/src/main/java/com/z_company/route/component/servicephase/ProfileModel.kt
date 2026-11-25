@@ -119,6 +119,79 @@ internal class OfferDeclineStore(context: android.content.Context) {
     fun add(key: String) { prefs.edit().putBoolean(key, true).apply() }
 }
 
+/** Инструменты профиля переживают закрытие карты только внутри текущего рабочего маршрута. */
+internal class ProfileSessionStore(context: android.content.Context) {
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences("profile_session", android.content.Context.MODE_PRIVATE)
+
+    fun restore(routeId: String): ProfileSessionSnapshot? {
+        if (prefs.getString("route_id", null) != routeId) return null
+        val started = prefs.getLong("measure_time", 0L)
+        val sameBoot = prefs.getInt("stopwatch_boot", bootCount()) == bootCount()
+        val stopwatchStart = prefs.getLong("stopwatch_start", 0L).takeIf { sameBoot && it > 0L }
+        val stoppedElapsed = prefs.getLong("stopwatch_stopped", -1L).takeIf { sameBoot && it >= 0L }
+        if (started <= 0L && stopwatchStart == null && stoppedElapsed == null) return null
+        return ProfileSessionSnapshot(
+            measure = if (started > 0L) {
+                val sectionId = prefs.getString("measure_section", null)
+                val axis = prefs.getLong("measure_axis", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }?.let(java.lang.Double::longBitsToDouble)
+                val fix = GeoFix(
+                    java.lang.Double.longBitsToDouble(prefs.getLong("measure_lat", 0L)),
+                    java.lang.Double.longBitsToDouble(prefs.getLong("measure_lon", 0L)),
+                    prefs.getFloat("measure_accuracy", -1f).takeIf { it >= 0f },
+                )
+                PersistedMeasure(sectionId, axis, fix, prefs.getDoubleCompat("measure_m", 0.0), prefs.getBoolean("measure_approx", true), prefs.getBoolean("measure_stopped", false))
+            } else null,
+            stopwatchStartMs = stopwatchStart,
+            stopwatchStoppedMs = stoppedElapsed,
+        )
+    }
+
+    fun saveMeasure(routeId: String, measure: PersistedMeasure?) {
+        val e = prefs.edit().putString("route_id", routeId)
+        if (measure == null) {
+            listOf("measure_time", "measure_section", "measure_axis", "measure_lat", "measure_lon", "measure_accuracy", "measure_m", "measure_approx", "measure_stopped").forEach(e::remove)
+        } else {
+            e.putLong("measure_time", System.currentTimeMillis())
+                .putString("measure_section", measure.sectionId)
+                .putLong("measure_axis", measure.axisKm?.let(java.lang.Double::doubleToRawLongBits) ?: Long.MIN_VALUE)
+                .putLong("measure_lat", java.lang.Double.doubleToRawLongBits(measure.fix.latitude))
+                .putLong("measure_lon", java.lang.Double.doubleToRawLongBits(measure.fix.longitude))
+                .putFloat("measure_accuracy", measure.fix.accuracyMeters ?: -1f)
+                .putLong("measure_m", java.lang.Double.doubleToRawLongBits(measure.meters))
+                .putBoolean("measure_approx", measure.approximate)
+                .putBoolean("measure_stopped", measure.stopped)
+        }
+        e.apply()
+    }
+
+    fun saveStopwatch(routeId: String, startedAtMs: Long?, stoppedMs: Long?) {
+        prefs.edit().putString("route_id", routeId)
+            .putLong("stopwatch_start", startedAtMs ?: 0L)
+            .putLong("stopwatch_stopped", stoppedMs ?: -1L)
+            .putInt("stopwatch_boot", bootCount())
+            .apply()
+    }
+
+    fun clear(routeId: String) {
+        if (prefs.getString("route_id", null) == routeId) prefs.edit().clear().apply()
+    }
+
+    private fun android.content.SharedPreferences.getDoubleCompat(name: String, default: Double) =
+        java.lang.Double.longBitsToDouble(getLong(name, java.lang.Double.doubleToRawLongBits(default)))
+
+    private fun bootCount(): Int = runCatching {
+        android.provider.Settings.Global.getInt(app.contentResolver, android.provider.Settings.Global.BOOT_COUNT)
+    }.getOrDefault(-1)
+}
+
+internal data class PersistedMeasure(
+    val sectionId: String?, val axisKm: Double?, val fix: GeoFix, val meters: Double, val approximate: Boolean, val stopped: Boolean,
+)
+internal data class ProfileSessionSnapshot(
+    val measure: PersistedMeasure?, val stopwatchStartMs: Long?, val stopwatchStoppedMs: Long?,
+)
+
 /** Строка списка выбора участка. */
 internal class SectionRow(val summary: SectionSummary, val distanceM: Double?, val fitsLeg: Boolean?)
 
@@ -168,6 +241,8 @@ internal class ProfileModel(
     private val declineStore: OfferDeclineStore? = null,
     /** Справочник серий: для сохранения длины локомотива из диалога профиля; null - сохранение недоступно. */
     private val locoSeries: com.z_company.domain.repositories.LocomotiveSeriesRepository? = null,
+    private val onMeasureTrainLengthPassed: () -> Unit = {},
+    private val sessionStore: ProfileSessionStore? = null,
 ) {
     /** Не вошёл в аккаунт: участки отдаются только вошедшему (25.10.2026), кэш прежнего аккаунта не показываем. */
     var needLogin by mutableStateOf(false)
@@ -202,13 +277,51 @@ internal class ProfileModel(
         get() = workPeriod?.takeIf { it.endAtMs == null || nowMs() < it.endAtMs }?.routeId
 
     suspend fun followWorkPeriod(period: ProfileWorkPeriod?) {
+        val oldPeriod = workPeriod
         workPeriod = period
+        if (period?.routeId != oldPeriod?.routeId) {
+            oldPeriod?.routeId?.let { sessionStore?.clear(it) }
+            measureFrom = null
+            measuredM = null
+            measureStopped = false
+            stopwatchStartedAtMs = null
+            stopwatchStoppedMs = null
+            period?.routeId?.let { routeId -> sessionStore?.restore(routeId)?.let(::restoreSession) }
+        }
         val endAt = period?.endAtMs ?: return
         while (nowMs() < endAt) {
             delay((endAt - nowMs()).coerceIn(1L, 60_000L))
         }
         workPeriod = null
+        sessionStore?.clear(period.routeId)
+        measureFrom = null
+        measuredM = null
+        measureStopped = false
+        stopwatchStartedAtMs = null
+        stopwatchStoppedMs = null
         if (standaloneLength?.workRouteId == period.routeId) saveStandaloneLength(null)
+    }
+
+    private fun restoreSession(snapshot: ProfileSessionSnapshot) {
+        snapshot.measure?.let { measure ->
+            measureFrom = MeasureStart(measure.sectionId, measure.axisKm, measure.fix)
+            measuredM = measure.meters
+            measureApprox = measure.approximate
+            measureStopped = measure.stopped
+        }
+        stopwatchStartedAtMs = snapshot.stopwatchStartMs
+        stopwatchStoppedMs = snapshot.stopwatchStoppedMs
+    }
+
+    private fun persistMeasure() {
+        val routeId = activeWorkRouteId ?: return
+        val from = measureFrom
+        sessionStore?.saveMeasure(routeId, from?.let { PersistedMeasure(it.sectionId, it.axisKm, it.fix, measuredM ?: 0.0, measureApprox, measureStopped) })
+    }
+
+    private fun persistStopwatch() {
+        val routeId = activeWorkRouteId ?: return
+        sessionStore?.saveStopwatch(routeId, stopwatchStartedAtMs, stopwatchStoppedMs)
     }
 
     private var manualSpeedCategory by mutableStateOf<Pair<String, com.z_company.domain.track.PermanentSpeedCategory>?>(null)
@@ -674,6 +787,7 @@ internal class ProfileModel(
     }
     private val passes = com.z_company.domain.track.WarningPassTracker()
     private var passDir = 0
+    private var passTrainId: String? = null
 
     private val voiceStates = HashMap<String, Pair<VoiceCategorySettings, VoiceRepeatState>>()
 
@@ -688,13 +802,13 @@ internal class ProfileModel(
     private fun voiceCategory(category: VoiceCategory): VoiceCategorySettings? =
         voiceSettings?.category(category)?.takeIf { it.enabled }
 
-    // Стоянка (для пробы тормозов при отправлении): с какого фикса стоим и у какой станции (км оси); ключ уже сказанной пробы.
-    private var dwellStartMs = 0L
-    private var dwellStationKm = Double.NaN
-    private var brakeDepartKey = ""
+    private var brakeAnnouncements = com.z_company.domain.track.BrakeDepartureAnnouncements()
+    private var brakeTrainId: String? = null
+    private val brakePassages = com.z_company.domain.track.BrakeTestPassageAnnouncements()
 
-    // Проследование станции (для константной скорости): были на станции, ключ уже сказанной вставки.
-    private var wasAtStation = false
+    // Ось головы и направление для обнаружения фактического пересечения линии станции.
+    private var previousSpeedHeadKm: Double? = null
+    private var speedPassageKey = ""
     private var constSpokenKey = ""
 
     /** Ключ записи истории: участок + направление + плечо (первая и последняя станции плеча); читается история всех ключей участка. */
@@ -886,11 +1000,9 @@ internal class ProfileModel(
             historySectionId = s.id
             passes.reset()
             voiceStates.clear()
-            brakeDepartKey = ""
             constSpokenKey = ""
-            dwellStartMs = 0L
-            dwellStationKm = Double.NaN
-            wasAtStation = false
+            previousSpeedHeadKm = null
+            speedPassageKey = ""
             scope.launch { reloadWarningHistory() }
         }
         if (train != null) {
@@ -1210,18 +1322,21 @@ internal class ProfileModel(
     /** Озвучка ДУ-61 на подходе, при заходе и выходе. */
     private fun announceWarnings(v: WarningVoice, p: LivePosition, dir: Int, nowMs: Long) {
         val settings = voiceCategory(VoiceCategory.DU61) ?: return
-        if (dir != passDir) { passDir = dir; passes.reset() }
-        var progressed = false
-        activeWarnings.forEach { r ->
-            // Заход головы и (у ограничения скорости) выход всей длиной поезда; вход в зону озвучивается один раз.
-            // Порядок речи задаёт очередь голоса: заход, затем впереди лежащее, затем выход, затем «больше предупреждений нет».
-            passes.update(r, p.kmAxis, dir, trainLengthKm).forEach { e ->
-                progressed = true
-                when (e) {
-                    com.z_company.domain.track.WarningEvent.ENTER -> v.speak(r.warning.spokenEnterPhrase(), com.z_company.domain.track.WarningSpeechPriority.ENTER)
-                    com.z_company.domain.track.WarningEvent.EXIT -> r.warning.spokenExitPhrase()?.let { v.speak(it, com.z_company.domain.track.WarningSpeechPriority.EXIT) }
-                }
+        if (dir != passDir || passTrainId != train?.id) {
+            if (passDir != 0) v.stop()
+            passDir = dir
+            passTrainId = train?.id
+            passes.reset()
+        }
+        val warnings = activeWarnings
+        val events = passes.updateAll(warnings, p.kmAxis, dir, trainLengthKm)
+        events.passages.forEach { (warning, event) ->
+            when (event) {
+                com.z_company.domain.track.WarningEvent.ENTER -> v.speak(warning.spokenEnterPhrase(), com.z_company.domain.track.WarningSpeechPriority.ENTER)
+                com.z_company.domain.track.WarningEvent.EXIT -> warning.spokenExitPhrase()?.let { v.speak(it, com.z_company.domain.track.WarningSpeechPriority.EXIT) }
             }
+        }
+        warnings.forEach { r ->
             val key = warningVoiceKey(r.warning.id)
             val distanceM = TrackWarnings.distanceAheadM(r, p.kmAxis, dir)
             if (distanceM == null) {
@@ -1231,7 +1346,7 @@ internal class ProfileModel(
             }
         }
         // Последнее предупреждение проследовано (в этом такте что-то закончилось и больше впереди ничего нет): один раз сообщаем.
-        if (progressed && activeWarnings.isNotEmpty() && activeWarnings.all { passes.isDone(it.warning.id) }) {
+        if (events.noMore) {
             v.speak(com.z_company.domain.track.WarnPhrases.duNoMore(), com.z_company.domain.track.WarningSpeechPriority.NO_MORE)
         }
     }
@@ -1264,106 +1379,45 @@ internal class ProfileModel(
         val dir = if (reversed) -1 else 1
         if (moving) {
             announceWarnings(v, p, dir, nowMs)
+            if (voiceCategory(VoiceCategory.DU61) != null) v.resume()
             announceCrossings(v, s, p, dir, nowMs)
-            announceBrakeTests(v, s, p, dir, nowMs)
         }
         announceBrakeDeparture(v, s, p, dir, speedKmh, nowMs)
+        announceBrakeAtPlace(v, s, p, dir, moving)
         announcePermanentSpeed(v, s, p, dir, moving, nowMs)
     }
 
-    /** «Через N метров место опробования тормозов» — по настройкам категории «Места опробования тормозов». */
-    private fun announceBrakeTests(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, nowMs: Long) {
-        val settings = voiceCategory(VoiceCategory.BRAKE_TESTS) ?: return
-        val test = com.z_company.domain.track.VoiceTriggers.brakeTestAhead(s.brakeTests, p.kmAxis, dir) ?: return
-        val dM = com.z_company.domain.track.VoiceTriggers.brakeTestDistanceM(test, p.kmAxis, dir)
-        val st = voiceState("brake|${s.id}|${test.km}|$dir", settings)
-        if (st.shouldSpeak(nowMs, dM)) {
-            v.speak(com.z_company.domain.track.VoiceTriggers.brakeApproachPhrase(TrackWarnings.roundedMeters(dM)),
-                com.z_company.domain.track.WarningSpeechPriority.AHEAD)
+    private fun announceBrakeAtPlace(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, moving: Boolean) {
+        val enabled = voiceCategory(VoiceCategory.BRAKE_TESTS) != null
+        val crossed = brakePassages.update("${s.id}|${train?.id}", p.kmAxis, dir, moving, s.brakeTests)
+        if (enabled) crossed.forEach {
+            v.speak(com.z_company.domain.track.WarnPhrases.brakeAtPlace(),
+                com.z_company.domain.track.WarningSpeechPriority.ENTER)
         }
     }
 
-    /**
-     * Проба при отправлении. Стоянка — только записанные времена станции из «Поезда» (авто за 1–2 минуты или вручную);
-     * GPS-замер стоянки НИКОГДА не подставляется в решение (решение владельца: ошибочный фолбэк опаснее тишины).
-     * Правила: **начальная станция плеча** (первая в списке «Поезда») — проба объявляется всегда при отправлении;
-     * **промежуточные** — только если стоянка (отправление − прибытие) превысила лимит (20 мин пассажирский / 30 мин
-     * остальные). Место ищется **на перегоне, в который выехали**: нет пробы на этом перегоне — молчим, но цепочка
-     * отправления живёт, и когда поезд войдёт в следующий перегон с местом опробования — там объявим.
-     */
     private fun announceBrakeDeparture(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, speedKmh: Double?, nowMs: Long) {
-        if (voiceCategory(VoiceCategory.BRAKE_TESTS) == null || s.brakeTests.isEmpty()) {
-            dwellStartMs = 0L
-            return
+        val currentTrain = train
+        if (brakeTrainId != currentTrain?.id) {
+            brakeTrainId = currentTrain?.id
+            brakeAnnouncements = com.z_company.domain.track.BrakeDepartureAnnouncements()
         }
-        val speed = speedKmh?.takeIf { it.isFinite() } ?: return
-        if (speed < VoiceTriggers.MOVEMENT_SPEED_KMH) {
-            // Новая стоянка: сбрасываем и старую цепочку отправления (у новой стоянки свои правила).
-            if (dwellStartMs == 0L) {
-                dwellStartMs = nowMs
-                dwellStationKm = s.stations.minByOrNull { kotlin.math.abs(it.km - p.kmAxis) }?.km ?: Double.NaN
-                pendingDepartStation = null
-                brakeDepartKey = ""
-            }
-            return
-        }
-        // Момент отправления: скорость вошла в 10–20 км/ч после стоянки — начинаем цепочку (место ищем по мере хода).
-        if (dwellStartMs != 0L) {
-            if (speed < 10.0) return
-            val stationKm = dwellStationKm
-            dwellStartMs = 0L
-            dwellStationKm = Double.NaN
-            if (speed <= 20.0) {
-                val stationName = s.stations.firstOrNull { it.km == stationKm }?.name
-                if (stationName != null) {
-                    pendingDepartStation = stationName
-                    pendingDepartAtMs = nowMs
-                    pendingEligible = null
-                }
-            }
-            return
-        }
-        // Цепочка отправления активна: ждём записанных времён (или убеждаемся в начальной станции), ищем перегон с пробой.
-        val pending = pendingDepartStation ?: return
-        if (pendingEligible == null) {
-            if (nowMs - pendingDepartAtMs > 10 * 60_000L) { pendingDepartStation = null; return } // времена так и не записались
-            val trainStations = train?.stations.orEmpty()
-            val recorded = trainStations.firstOrNull { com.z_company.domain.track.SectionPicker.sameStation(it.name, pending) }
-            if (recorded == null) return // станции нет в «Поезде» (плечо не выбрано?) — ждём, вдруг подтянется
-            val firstStation = trainStations.minByOrNull { it.orderIndex }
-                ?.let { com.z_company.domain.track.SectionPicker.sameStation(it.name, recorded.name) } == true
-            pendingEligible = if (firstStation) true else {
-                val a = recorded.timeArrival
-                val d = recorded.timeDeparture
-                if (a == null || d == null) return // ждём записи времён (автофиксация с опозданием)
-                val passenger = com.z_company.domain.track.PermanentSpeedCategory.PASSENGER == permanentSpeedCategory
-                d - a >= com.z_company.domain.track.VoiceTriggers.dwellThresholdMs(passenger)
-            }
-            if (pendingEligible == false) { pendingDepartStation = null; return } // стоянка не превысила лимит — тишина
-        }
-        // Перегон, в котором поезд находится сейчас: станции оси позади и впереди по ходу; проба должна лежать на нём.
-        val stKm = s.stations.map { it.km }.sorted()
-        val behind = stKm.filter { if (dir >= 0) it <= p.kmAxis + 1e-9 else it >= p.kmAxis - 1e-9 }
-            .let { if (dir >= 0) it.maxOrNull() else it.minOrNull() }
-        val ahead = stKm.filter { if (dir >= 0) it > p.kmAxis - 1e-9 else it < p.kmAxis + 1e-9 }
-            .let { if (dir >= 0) it.minOrNull() else it.maxOrNull() }
-        val test = com.z_company.domain.track.VoiceTriggers.brakeTestAhead(s.brakeTests, p.kmAxis, dir, ahead)
-            ?.takeIf { t -> behind == null || (t.km - behind) * dir > 1e-9 } ?: return // на этом перегоне пробы нет — ждём следующего
-        val key = "${s.id}|${test.km}|$dir"
-        if (key == brakeDepartKey) return
-        brakeDepartKey = key
-        pendingDepartStation = null
-        pendingEligible = null
-        val abs = com.z_company.domain.track.KmMarks.toAbs(s.kmMarks, test.km) ?: return
-        val (km, pk) = TrackWarnings.split(abs)
-        val phrase = com.z_company.domain.track.WarnPhrases.brakeDeparture(test.railKm ?: km, test.picket ?: pk)
-        v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.ENTER)
+        if (voiceCategory(VoiceCategory.BRAKE_TESTS) == null || currentTrain == null) return
+        val initial = currentTrain.stations.minByOrNull { it.orderIndex }
+        val passenger = permanentSpeedCategory == com.z_company.domain.track.PermanentSpeedCategory.PASSENGER
+        val knownDirection = manualReversed != null || motionReversed != null || LegMatch.reversed(s, stopNames) != null
+        val reason = brakeAnnouncements.update(
+            p.kmAxis, if (knownDirection) dir else 0, speedKmh, nowMs, stationsOnProfile(s), s.brakeTests, passenger,
+        ) { station ->
+            val recorded = currentTrain.stations.firstOrNull { SectionPicker.sameStation(it.name, station) }
+                ?: return@update null
+            com.z_company.domain.track.BrakeDepartureAnnouncements.StationTimes(
+                recorded == initial, recorded.timeArrival, recorded.timeDeparture,
+            )
+        } ?: return
+        v.speak(com.z_company.domain.track.WarnPhrases.brakeDepartureAnnouncement(reason),
+            com.z_company.domain.track.WarningSpeechPriority.ENTER)
     }
-
-    /** Цепочка отправления: станция, с которой ушли; момент; решение «объявлять» (null — ещё не решено: ждём времена). */
-    private var pendingDepartStation: String? = null
-    private var pendingDepartAtMs = 0L
-    private var pendingEligible: Boolean? = null
 
     /**
      * Константная скорость: после проследования станции — «На этом перегоне постоянная скорость…» (одинаковая на весь перегон)
@@ -1371,17 +1425,18 @@ internal class ProfileModel(
      */
     private fun announcePermanentSpeed(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, moving: Boolean, nowMs: Long) {
         val settings = voiceCategory(VoiceCategory.PERMANENT_SPEED)
-        if (settings == null) { wasAtStation = false; return }
-        // Проследование станции: были «на станции» (в 300 м от точки станции) и ушли.
-        val near = s.stations.minByOrNull { kotlin.math.abs(it.km - p.kmAxis) }
-        val atStation = near != null && kotlin.math.abs(near.km - p.kmAxis) < 0.3
-        val departed = wasAtStation && !atStation
-        wasAtStation = atStation
-        if (!moving) return
-        if (departed) {
-            val key = "${s.id}|${near?.km}|$dir"
+        val passageKey = "${s.id}|$dir|${train?.id}"
+        val previous = previousSpeedHeadKm.takeIf { speedPassageKey == passageKey }
+        speedPassageKey = passageKey
+        previousSpeedHeadKm = p.kmAxis
+        if (settings == null || !moving || previous == null || (p.kmAxis - previous) * dir <= 1e-9) return
+        val passedStation = com.z_company.domain.track.stationsCrossed(
+            previous, p.kmAxis, dir, stationsOnProfile(s),
+        ).lastOrNull()
+        if (passedStation != null) {
+            val key = "${s.id}|${passedStation.km}|$dir"
             if (key != constSpokenKey) {
-                val phrase = constSpeedIntroPhrase(s)
+                val phrase = constSpeedIntroPhrase(s, passedStation)
                 if (phrase != null) {
                     constSpokenKey = key
                     v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD)
@@ -1403,21 +1458,24 @@ internal class ProfileModel(
     }
 
     /** Вставка константной скорости для перегона, на который только что отправились; null - данных нет. */
-    private fun constSpeedIntroPhrase(s: SectionProfile): com.z_company.domain.track.WarnPhrase? {
-        val speed = permanentSpeedKmh ?: return null
-        val changes = permanentSpeedChanges
-        if (changes.isEmpty()) return com.z_company.domain.track.WarnPhrases.constSpeed(speed)
-        val ch = changes.first()
-        val before = ch.before ?: return com.z_company.domain.track.WarnPhrases.constSpeed(speed)
-        val after = ch.after ?: return null // после границы данных нет — подходящей фразы нет
-        val abs = com.z_company.domain.track.KmMarks.toAbs(s.kmMarks, ch.axisKm) ?: return null
-        val (km, pk) = TrackWarnings.split(abs)
-        return com.z_company.domain.track.WarnPhrases.constZone(km, pk, before, after)
+    private fun constSpeedIntroPhrase(
+        s: SectionProfile,
+        passedStation: com.z_company.domain.track.SectionStation,
+    ): com.z_company.domain.track.WarnPhrase? {
+        val selectedTrack = inventoryView?.selected ?: return null
+        val future = com.z_company.domain.track.futureSegmentSpeed(
+            permanentSpeedSeries, selectedTrack, permanentSpeedCategory, stationsOnProfile(s),
+            passedStation.km, if (reversed) -1 else 1, s.lengthKm,
+        ) ?: return null
+        return if (future.allFutureSegmentsSame)
+            com.z_company.domain.track.WarnPhrases.constSpeedWholeSection(future.speed)
+        else com.z_company.domain.track.WarnPhrases.constSpeed(future.speed)
     }
 
     /** Начало замера пройденного расстояния: точка, где нажали «Старт». При наличии привязки запоминается положение на оси. */
     private class MeasureStart(val sectionId: String?, val axisKm: Double?, val fix: GeoFix)
     private var measureFrom by mutableStateOf<MeasureStart?>(null)
+    private var measureCompletionHapticSent = false
 
     /** Замер остановлен кнопкой «Стоп»: число заморожено до «Сброс». */
     var measureStopped by mutableStateOf(false)
@@ -1449,11 +1507,13 @@ internal class ProfileModel(
         measuredM = 0.0
         measureApprox = p == null
         measureStopped = false
+        measureCompletionHapticSent = false
+        persistMeasure()
     }
 
     /** «Стоп»: перестать считать, число остаётся на экране. */
     fun stopMeasure() {
-        if (measureFrom != null) measureStopped = true
+        if (measureFrom != null) { measureStopped = true; persistMeasure() }
     }
 
     /** «Сброс»: убрать замер; следующий - «Старт». */
@@ -1462,6 +1522,8 @@ internal class ProfileModel(
         measuredM = null
         measureApprox = false
         measureStopped = false
+        measureCompletionHapticSent = false
+        persistMeasure()
     }
 
     private suspend fun updateMeasure(fix: GeoFix, p: LivePosition?) {
@@ -1480,6 +1542,12 @@ internal class ProfileModel(
         if (measureFrom === from && !measureStopped) {
             measuredM = distance
             measureApprox = startKm == null || currentKm == null
+            if (SystemClock.elapsedRealtime() % 5_000L < 1_100L) persistMeasure()
+            val trainLength = trainLengthM(train)?.toDouble()
+            if (!measureCompletionHapticSent && trainLength != null && distance >= trainLength) {
+                measureCompletionHapticSent = true
+                onMeasureTrainLengthPassed()
+            }
         }
     }
 
@@ -1505,17 +1573,20 @@ internal class ProfileModel(
     fun startStopwatch() {
         stopwatchStoppedMs = null
         stopwatchStartedAtMs = SystemClock.elapsedRealtime()
+        persistStopwatch()
     }
 
     fun stopStopwatch() {
         val startedAt = stopwatchStartedAtMs ?: return
         stopwatchStoppedMs = SystemClock.elapsedRealtime() - startedAt
         stopwatchStartedAtMs = null
+        persistStopwatch()
     }
 
     fun resetStopwatch() {
         stopwatchStartedAtMs = null
         stopwatchStoppedMs = null
+        persistStopwatch()
     }
 
     val section: SectionProfile? get() = live?.section
@@ -1685,12 +1756,12 @@ internal class ProfileModel(
         voiceFixTimeout = voice?.let { speaker ->
             val remaining = VOICE_FIX_TIMEOUT_MS - (System.currentTimeMillis() - timeMs)
             if (fix == null || !VoiceTriggers.canAnnounce(speedKmh) || remaining <= 0) {
-                speaker.stop()
+                speaker.stop(preserveCompletion = true)
                 null
             } else {
                 scope.launch {
                     delay(remaining)
-                    speaker.stop()
+                    speaker.stop(preserveCompletion = true)
                 }
             }
         }
@@ -2563,7 +2634,19 @@ internal fun rememberProfileModel(
     val certificates: com.z_company.domain.brake.storage.BrakeCertificateUseCase = koinInject()
     val locoSeries: com.z_company.domain.repositories.LocomotiveSeriesRepository = koinInject()
     val model = remember {
-        ProfileModel(repo, ProfileCalibrationStore(context), scope, railLookup, TrackWarningStore(context), voice, voiceSettings, journal, lengthStore = TrainLengthStore(context), declineStore = OfferDeclineStore(context), locoSeries = locoSeries)
+        ProfileModel(
+            repo, ProfileCalibrationStore(context), scope, railLookup, TrackWarningStore(context), voice, voiceSettings, journal,
+            lengthStore = TrainLengthStore(context), declineStore = OfferDeclineStore(context), locoSeries = locoSeries,
+            sessionStore = ProfileSessionStore(context),
+            onMeasureTrainLengthPassed = {
+                val vibrator = context.getSystemService(android.os.Vibrator::class.java)
+                if (vibrator != null) {
+                    if (android.os.Build.VERSION.SDK_INT >= 26) vibrator.vibrate(
+                        android.os.VibrationEffect.createOneShot(70, android.os.VibrationEffect.DEFAULT_AMPLITUDE),
+                    ) else @Suppress("DEPRECATION") vibrator.vibrate(70)
+                }
+            },
+        )
     }
     model.stopNames = remember(stops) { stops.map { it.name }.filter { it.isNotBlank() } }
     model.stopPoints = stops

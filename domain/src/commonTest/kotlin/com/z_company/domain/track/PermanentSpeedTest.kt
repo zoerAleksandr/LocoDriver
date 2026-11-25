@@ -30,6 +30,32 @@ class PermanentSpeedTest {
         assertNull(permanentSpeedForOccupiedRange(ranges + ranges[0], "3", PermanentSpeedCategory.FREIGHT, 0.1, 0.2))
         assertEquals(60, permanentSpeedForOccupiedRange(ranges, "3", PermanentSpeedCategory.FREIGHT, 1.0, 1.0))
     }
+
+    @Test fun `future station segments report next speed and whether all remain equal`() {
+        val stations = listOf(SectionStation(0.0, "A"), SectionStation(1.0, "B"), SectionStation(2.0, "C"), SectionStation(3.0, "D"))
+        val equal = listOf(PermanentSpeedRange("3", 0.0, 3.0, freight = 80))
+        assertEquals(FutureSegmentSpeed(80, true), futureSegmentSpeed(equal, "3", PermanentSpeedCategory.FREIGHT, stations, 0.0, 1, 3.0))
+        val different = listOf(
+            PermanentSpeedRange("3", 0.0, 1.0, freight = 80),
+            PermanentSpeedRange("3", 1.0, 2.0, freight = 60),
+            PermanentSpeedRange("3", 2.0, 3.0, freight = 80),
+        )
+        assertEquals(FutureSegmentSpeed(80, false), futureSegmentSpeed(different, "3", PermanentSpeedCategory.FREIGHT, stations, 0.0, 1, 3.0))
+        assertEquals(FutureSegmentSpeed(80, false), futureSegmentSpeed(different, "3", PermanentSpeedCategory.FREIGHT, stations, 3.0, -1, 3.0))
+        val changesInsidePeregon = listOf(
+            PermanentSpeedRange("3", 0.0, 0.5, freight = 80),
+            PermanentSpeedRange("3", 0.5, 1.0, freight = 60),
+            PermanentSpeedRange("3", 1.0, 3.0, freight = 80),
+        )
+        assertNull(futureSegmentSpeed(changesInsidePeregon, "3", PermanentSpeedCategory.FREIGHT, stations, 0.0, 1, 3.0))
+    }
+
+    @Test fun `station crossing uses the axis and follows travel direction`() {
+        val stations = listOf(SectionStation(1.0, "B"), SectionStation(2.0, "C"))
+        assertEquals(listOf("B", "C"), stationsCrossed(0.9, 2.1, 1, stations).map { it.name })
+        assertEquals(listOf("C"), stationsCrossed(2.1, 1.9, -1, stations).map { it.name })
+        assertEquals(emptyList(), stationsCrossed(1.0, 1.0, 1, stations))
+    }
 }
 
 class PermanentSpeedCategoryTest {

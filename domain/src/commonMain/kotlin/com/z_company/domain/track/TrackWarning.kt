@@ -67,7 +67,9 @@ data class TrackWarning(
         WarningType.SPEED -> WarnPhrases.duAhead(WarnPhrases.Kind.SPEED, meters, speedKmh)
         WarningType.PANTOGRAPH -> withNoteSuffix(WarnPhrases.duAhead(WarnPhrases.Kind.PANTOGRAPH, meters))
         WarningType.POWER_OFF -> withNoteSuffix(WarnPhrases.duAhead(WarnPhrases.Kind.POWER_OFF, meters))
-        WarningType.OTHER -> WarnPhrases.text(spoken(meters))
+        WarningType.OTHER -> WarnPhrases.text(
+            if (meters in 1..9999) "${WarnPhrases.approachText(meters)} $instruction" else spoken(meters)
+        )
     }
 
     /**
@@ -220,6 +222,15 @@ class WarningPassTracker {
     /** Предупреждение проследовано (заход для видов без выхода, выход всем составом - у ограничения скорости) или осталось позади. */
     fun isDone(id: String): Boolean = states[id] == State.DONE
 
+    data class Events(val passages: List<Pair<TrackWarning, WarningEvent>>, val noMore: Boolean)
+
+    fun updateAll(zones: List<ResolvedWarning>, headKm: Double, dir: Int, lengthKm: Double?): Events {
+        val passages = zones.flatMap { zone ->
+            update(zone, headKm, dir, lengthKm).map { zone.warning to it }
+        }
+        return Events(passages, passages.isNotEmpty() && zones.all { isDone(it.warning.id) })
+    }
+
     /**
      * [headKm] - голова на оси участка, [dir] = +1 к росту км оси, [lengthKm] - длина поезда (null - 0, выход по голове).
      * События возвращаются в порядке ENTER, EXIT.
@@ -231,7 +242,10 @@ class WarningPassTracker {
         val out = ArrayList<WarningEvent>(2)
         var st = states[id]
         if (st == null) {
-            if (head == Side.AFTER) { states[id] = State.DONE; return out }
+            if (head == Side.AFTER) {
+                states[id] = if (speed && !tailClear(r, headKm, dir, lengthKm ?: 0.0)) State.INSIDE else State.DONE
+                return out
+            }
             st = State.BEFORE
         }
         if (st == State.BEFORE && head != Side.BEFORE) {
@@ -260,6 +274,8 @@ class WarningPassTracker {
 /** Приоритеты голосовых сообщений ДУ-61: меньше число - раньше. */
 enum class WarningSpeechPriority { ENTER, AHEAD, EXIT, NO_MORE }
 
+data class WarningSpeech(val phrase: WarnPhrase, val priority: WarningSpeechPriority)
+
 /** Фраза, когда последнее предупреждение проследовано. */
 const val WARNING_SPEECH_NO_MORE = "Больше предупреждений нет"
 
@@ -280,10 +296,15 @@ class WarningSpeechQueue {
     }
 
     /** Следующее сообщение или null. */
-    fun poll(): WarnPhrase? {
+    fun poll(): WarningSpeech? {
         val next = items.minWithOrNull(compareBy<Item> { it.priority.ordinal }.thenBy { it.seq }) ?: return null
         items.remove(next)
-        return next.phrase
+        return WarningSpeech(next.phrase, next.priority)
+    }
+
+    fun retainCompletion(playing: WarningSpeech?) {
+        items.removeAll { it.priority < WarningSpeechPriority.EXIT }
+        if (playing != null && playing.priority >= WarningSpeechPriority.EXIT) add(playing.phrase, playing.priority)
     }
 
     fun clear() = items.clear()

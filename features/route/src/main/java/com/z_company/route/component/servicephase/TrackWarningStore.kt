@@ -2,6 +2,7 @@ package com.z_company.route.component.servicephase
 
 import com.z_company.domain.track.WarningSpeechPriority
 import com.z_company.domain.track.WarningSpeechQueue
+import com.z_company.domain.track.WarningSpeech
 
 import android.content.Context
 import android.content.SharedPreferences
@@ -199,6 +200,7 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     private var pendingTts: String? = null
     private var tts: TextToSpeech? = null
     private val queue = WarningSpeechQueue()
+    private var playing: WarningSpeech? = null
     private var speaking = false
     private val handler = Handler(Looper.getMainLooper())
     private val playbackCallbacks = Any()
@@ -286,14 +288,16 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
         handler.removeCallbacksAndMessages(playbackCallbacks)
         playingClip = null
         speaking = false
+        playing = null
         previewing = false
         speakNext()
     }
 
     private fun speakNext() {
         if (speaking) return
-        val phrase = queue.poll() ?: return
-        startPhrase(phrase)
+        val next = queue.poll() ?: return
+        playing = next
+        startPhrase(next.phrase)
     }
 
     private fun startPhrase(phrase: WarnPhrase) {
@@ -389,15 +393,22 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
         }, playbackCallbacks, SystemClock.uptimeMillis() + TTS_PLAYBACK_TIMEOUT_MS)
     }
 
-    fun stop() {
-        if (previewing) queue.clear() else stopPlayback()
+    fun resume() {
+        if (!closed && settings.enabled && !previewing) speakNext()
     }
 
-    private fun stopPlayback() {
+    fun stop(preserveCompletion: Boolean = false) {
+        if (previewing) {
+            if (preserveCompletion) queue.retainCompletion(null) else queue.clear()
+        } else stopPlayback(preserveCompletion)
+    }
+
+    private fun stopPlayback(preserveCompletion: Boolean = false) {
         ++playbackGeneration
         previewing = false
-        if (!speaking && queue.isEmpty && playingClip == null) return
-        queue.clear()
+        if (preserveCompletion) queue.retainCompletion(playing) else queue.clear()
+        playing = null
+        if (!speaking && playingClip == null) return
         pendingTts = null
         cancelDirectPlayback?.invoke()
         cancelDirectPlayback = null

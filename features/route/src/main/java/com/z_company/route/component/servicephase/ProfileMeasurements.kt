@@ -198,7 +198,7 @@ private fun DistanceMeasureCard(model: ProfileModel) {
                 onReset = model::resetMeasure,
             )
         }
-        DistanceScale((metres / scaleMetres).coerceIn(0.0, 1.0).toFloat())
+        DistanceScale((metres / scaleMetres).coerceIn(0.0, 1.0).toFloat(), if (cleared) Pst.success else Pst.accent)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("0 м", style = hintStyle, color = Pst.textMuted)
             Text(if (trainMetres != null) "Поезд ${trainMetres.roundToInt()} м" else measureText(scaleMetres),
@@ -209,10 +209,9 @@ private fun DistanceMeasureCard(model: ProfileModel) {
 }
 
 @Composable
-private fun DistanceScale(progress: Float) {
+private fun DistanceScale(progress: Float, fill: Color) {
     val track = Pst.border
     val tick = Pst.borderStrong
-    val fill = Pst.accent
     Canvas(Modifier.fillMaxWidth().height(16.dp)) {
         val start = 1.dp.toPx()
         val end = size.width - start

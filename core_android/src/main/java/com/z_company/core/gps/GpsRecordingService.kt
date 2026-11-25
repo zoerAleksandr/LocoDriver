@@ -50,6 +50,7 @@ class GpsRecordingService : Service() {
     private var gnssCallback: GnssStatus.Callback? = null
     private val qualityEvaluator = GnssQualityEvaluator()
     private val qualityHandler = Handler(Looper.getMainLooper())
+    private var workSessionExpiry: Runnable? = null
     private var qualityStartedMs = 0L
     private var lastFixElapsedMs: Long? = null
     private var lastFixAccuracyM: Float? = null
@@ -68,6 +69,7 @@ class GpsRecordingService : Service() {
     private val diag = GpsFixDiagnostics()
     private var networkIgnored = 0
     private var tickCount = 0
+    private var lastPointSavedAtMs = 0L
     private val qualityTick = object : Runnable {
         override fun run() {
             publishQuality()
@@ -157,22 +159,45 @@ class GpsRecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                shutdown()
-                return START_NOT_STICKY
-            }
-            ACTION_START -> savePrefs(intent)
-        }
-        // intent == null — системный перезапуск после убийства процесса: берём сохранённое.
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (intent == null && !prefs.getBoolean(KEY_ACTIVE, false)) {
-            stopSelf()
+        when (intent?.action) {
+            ACTION_STOP -> updateOwners(prefs, recording = false)
+            ACTION_STOP_PROFILE_VOICE -> updateOwners(prefs, profileVoice = false)
+            ACTION_STOP_WORK_SESSION -> updateOwners(prefs, workSession = false)
+            ACTION_START -> {
+                savePrefs(intent, profileVoice = false)
+                updateOwners(prefs, recording = true)
+            }
+            ACTION_START_PROFILE_VOICE -> {
+                savePrefs(intent, profileVoice = true)
+                updateOwners(prefs, profileVoice = true)
+            }
+            ACTION_START_WORK_SESSION -> {
+                prefs.edit().putLong(KEY_WORK_SESSION_END_AT, intent.getLongExtra(EXTRA_END_AT_MS, 0L)).apply()
+                updateOwners(prefs, workSession = true)
+            }
+        }
+        var owners = readOwners(prefs)
+        val endAt = prefs.getLong(KEY_WORK_SESSION_END_AT, 0L)
+        if (owners.workSession && endAt > 0L && System.currentTimeMillis() >= endAt) {
+            updateOwners(prefs, workSession = false)
+            owners = readOwners(prefs)
+        }
+        // A sticky restart may restore a real recording, but must not resurrect a profile-only GPS session
+        // after the app process (and its profile screen) has gone away.
+        if (intent == null && owners.workSession && endAt > 0L && System.currentTimeMillis() < endAt) {
+            // A sticky restart is safe while the explicitly bounded work session is still active.
+        } else if (!owners.recording && (intent == null || (!owners.profileVoice && !owners.workSession))) {
+            shutdown()
+            return START_NOT_STICKY
+        }
+        if (!owners.active) {
+            shutdown()
             return START_NOT_STICKY
         }
         try {
             ServiceCompat.startForeground(
-                this, NOTIFICATION_ID, buildNotification(prefs),
+                this, NOTIFICATION_ID, buildNotification(prefs, owners),
                 if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0,
             )
         } catch (e: Exception) {
@@ -184,9 +209,48 @@ class GpsRecordingService : Service() {
             shutdown()
             return START_NOT_STICKY
         }
-        prefs.edit().putBoolean(KEY_ACTIVE, true).apply()
+        GpsRecorder.setRecording(owners.recording)
         GpsRecorder.setRunning(true)
-        return START_STICKY
+        scheduleWorkSessionExpiry(prefs)
+        return if (owners.recording || (owners.workSession && endAt > 0L)) START_STICKY else START_NOT_STICKY
+    }
+
+    private fun scheduleWorkSessionExpiry(prefs: SharedPreferences) {
+        workSessionExpiry?.let(qualityHandler::removeCallbacks)
+        workSessionExpiry = null
+        val endAt = prefs.getLong(KEY_WORK_SESSION_END_AT, 0L)
+        if (!prefs.getBoolean(KEY_WORK_SESSION_ACTIVE, false) || endAt <= 0L) return
+        val task = Runnable {
+            updateOwners(prefs, workSession = false)
+            val owners = readOwners(prefs)
+            if (!owners.active) shutdown() else {
+                runCatching { startForeground(NOTIFICATION_ID, buildNotification(prefs, owners)) }
+            }
+        }
+        workSessionExpiry = task
+        qualityHandler.postDelayed(task, (endAt - System.currentTimeMillis()).coerceAtLeast(1L))
+    }
+
+    private data class Owners(val recording: Boolean, val profileVoice: Boolean, val workSession: Boolean) {
+        val active: Boolean get() = recording || profileVoice || workSession
+    }
+
+    private fun readOwners(prefs: SharedPreferences): Owners = Owners(
+        recording = if (prefs.contains(KEY_RECORDING_ACTIVE)) prefs.getBoolean(KEY_RECORDING_ACTIVE, false)
+            else prefs.getBoolean(KEY_ACTIVE, false),
+        profileVoice = prefs.getBoolean(KEY_PROFILE_VOICE_ACTIVE, false),
+        workSession = prefs.getBoolean(KEY_WORK_SESSION_ACTIVE, false),
+    )
+
+    private fun updateOwners(prefs: SharedPreferences, recording: Boolean? = null, profileVoice: Boolean? = null, workSession: Boolean? = null) {
+        val before = readOwners(prefs)
+        val after = Owners(recording ?: before.recording, profileVoice ?: before.profileVoice, workSession ?: before.workSession)
+        prefs.edit()
+            .putBoolean(KEY_RECORDING_ACTIVE, after.recording)
+            .putBoolean(KEY_PROFILE_VOICE_ACTIVE, after.profileVoice)
+            .putBoolean(KEY_WORK_SESSION_ACTIVE, after.workSession)
+            .putBoolean(KEY_ACTIVE, after.active)
+            .apply()
     }
 
     @SuppressLint("MissingPermission")
@@ -227,9 +291,18 @@ class GpsRecordingService : Service() {
                 if (diag.onAccepted(wallNow, accuracy) != null) saveDiagnostics() // дыра - сразу на диск
                 lastFixElapsedMs = nowElapsed
                 lastFixAccuracyM = accuracy
-                GpsRecorder.emit(
-                    location.toPoint(baroAltitudeM()).copy(latitude = steady.latitude, longitude = steady.longitude, held = steady.held),
-                )
+                val point = location.toPoint(baroAltitudeM()).copy(latitude = steady.latitude, longitude = steady.longitude, held = steady.held)
+                if (wallNow - lastPointSavedAtMs >= 5_000L) {
+                    getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                        .putLong("last_point_time", point.timeMs)
+                        .putLong("last_point_lat", java.lang.Double.doubleToRawLongBits(point.latitude))
+                        .putLong("last_point_lon", java.lang.Double.doubleToRawLongBits(point.longitude))
+                        .putFloat("last_point_speed", point.speedMps ?: -1f)
+                        .putFloat("last_point_accuracy", point.accuracyM ?: -1f)
+                        .apply()
+                    lastPointSavedAtMs = wallNow
+                }
+                GpsRecorder.emit(point)
             }
 
             override fun onProviderEnabled(provider: String) {
@@ -317,7 +390,18 @@ class GpsRecordingService : Service() {
 
     private fun shutdown() {
         removeUpdates()
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ACTIVE, false).apply()
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val hadOwner = readOwners(prefs).active
+        prefs.edit()
+            .putBoolean(KEY_ACTIVE, false)
+            .putBoolean(KEY_RECORDING_ACTIVE, false)
+            .putBoolean(KEY_PROFILE_VOICE_ACTIVE, false)
+            .putBoolean(KEY_WORK_SESSION_ACTIVE, false)
+            .apply()
+        if (!hadOwner) GpsRecorder.clearLatestPoint(this)
+        workSessionExpiry?.let(qualityHandler::removeCallbacks)
+        workSessionExpiry = null
+        GpsRecorder.setRecording(false)
         GpsRecorder.setRunning(false)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -325,25 +409,32 @@ class GpsRecordingService : Service() {
 
     override fun onDestroy() {
         removeUpdates()
+        GpsRecorder.setRecording(false)
+        GpsRecorder.setRunning(false)
         super.onDestroy()
     }
 
-    private fun savePrefs(intent: Intent) {
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(EXTRA_TITLE, intent.getStringExtra(EXTRA_TITLE))
-            .putString(EXTRA_TEXT, intent.getStringExtra(EXTRA_TEXT))
-            .putString(EXTRA_STOP_LABEL, intent.getStringExtra(EXTRA_STOP_LABEL))
-            .putString(EXTRA_CHANNEL, intent.getStringExtra(EXTRA_CHANNEL))
-            .putInt(EXTRA_ICON, intent.getIntExtra(EXTRA_ICON, 0))
-            .apply()
+    private fun savePrefs(intent: Intent, profileVoice: Boolean) {
+        val prefix = if (profileVoice) PROFILE_VOICE_PREFIX else ""
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+            putString(prefix + EXTRA_TITLE, intent.getStringExtra(EXTRA_TITLE))
+            putString(prefix + EXTRA_TEXT, intent.getStringExtra(EXTRA_TEXT))
+            putString(prefix + EXTRA_STOP_LABEL, intent.getStringExtra(EXTRA_STOP_LABEL))
+            putString(prefix + EXTRA_CHANNEL, intent.getStringExtra(EXTRA_CHANNEL))
+            putInt(prefix + EXTRA_ICON, intent.getIntExtra(EXTRA_ICON, 0))
+        }.apply()
     }
 
-    private fun buildNotification(prefs: SharedPreferences): Notification {
-        val channelName = prefs.getString(EXTRA_CHANNEL, null) ?: "Запись GPS"
+    private fun buildNotification(prefs: SharedPreferences, owners: Owners): Notification {
+        val voiceOnly = !owners.recording && owners.profileVoice
+        val workOnly = !owners.recording && !owners.profileVoice && owners.workSession
+        val prefix = if (voiceOnly) PROFILE_VOICE_PREFIX else ""
+        val channelId = if (voiceOnly) PROFILE_VOICE_CHANNEL_ID else CHANNEL_ID
+        val channelName = prefs.getString(prefix + EXTRA_CHANNEL, null) ?: if (voiceOnly) "Голосовые оповещения" else if (workOnly) "GPS на время работы" else "Запись GPS"
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, channelName, NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(channelId, channelName, NotificationManager.IMPORTANCE_LOW),
             )
         }
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let {
@@ -351,19 +442,33 @@ class GpsRecordingService : Service() {
         }
         val stop = PendingIntent.getService(
             this, 1,
-            Intent(this, GpsRecordingService::class.java).setAction(ACTION_STOP),
+            Intent(this, GpsRecordingService::class.java).setAction(when {
+                voiceOnly -> ACTION_STOP_PROFILE_VOICE
+                workOnly -> ACTION_STOP_WORK_SESSION
+                else -> ACTION_STOP
+            }),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val icon = prefs.getInt(EXTRA_ICON, 0).takeIf { it != 0 } ?: android.R.drawable.ic_menu_mylocation
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val icon = prefs.getInt(prefix + EXTRA_ICON, 0).takeIf { it != 0 } ?: android.R.drawable.ic_menu_mylocation
+        val title = prefs.getString(prefix + EXTRA_TITLE, null) ?: if (workOnly) "Машинист" else "GPS работает"
+        val content = prefs.getString(prefix + EXTRA_TEXT, null) ?: if (workOnly) {
+            val endAt = prefs.getLong(KEY_WORK_SESSION_END_AT, 0L)
+            if (endAt > 0L) "Положение доступно до ${java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(endAt))}"
+            else "Положение доступно во время текущей работы"
+        } else null
+        return NotificationCompat.Builder(this, channelId)
             .setSmallIcon(icon)
-            .setContentTitle(prefs.getString(EXTRA_TITLE, null))
-            .setContentText(prefs.getString(EXTRA_TEXT, null))
+            .setContentTitle(title)
+            .setContentText(content)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(open)
-            .addAction(0, prefs.getString(EXTRA_STOP_LABEL, null) ?: "Выключить", stop)
+            .addAction(0, prefs.getString(prefix + EXTRA_STOP_LABEL, null) ?: when {
+                voiceOnly -> "Остановить оповещения"
+                workOnly -> "Остановить GPS"
+                else -> "Выключить"
+            }, stop)
             .build()
     }
 
@@ -390,6 +495,11 @@ class GpsRecordingService : Service() {
     companion object {
         const val ACTION_START = "com.z_company.core.gps.START"
         const val ACTION_STOP = "com.z_company.core.gps.STOP"
+        const val ACTION_START_PROFILE_VOICE = "com.z_company.core.gps.START_PROFILE_VOICE"
+        const val ACTION_STOP_PROFILE_VOICE = "com.z_company.core.gps.STOP_PROFILE_VOICE"
+        const val ACTION_START_WORK_SESSION = "com.z_company.core.gps.START_WORK_SESSION"
+        const val ACTION_STOP_WORK_SESSION = "com.z_company.core.gps.STOP_WORK_SESSION"
+        const val EXTRA_END_AT_MS = "end_at_ms"
         const val EXTRA_TITLE = "title"
         const val EXTRA_TEXT = "text"
         const val EXTRA_STOP_LABEL = "stop_label"
@@ -397,7 +507,13 @@ class GpsRecordingService : Service() {
         const val EXTRA_CHANNEL = "channel"
         private const val PREFS = "gps_recorder"
         private const val KEY_ACTIVE = "active"
+        private const val KEY_RECORDING_ACTIVE = "recording_active"
+        private const val KEY_PROFILE_VOICE_ACTIVE = "profile_voice_active"
+        private const val KEY_WORK_SESSION_ACTIVE = "work_session_active"
+        private const val KEY_WORK_SESSION_END_AT = "work_session_end_at"
+        private const val PROFILE_VOICE_PREFIX = "profile_voice_"
         private const val CHANNEL_ID = "gps_recording"
+        private const val PROFILE_VOICE_CHANNEL_ID = "profile_voice_location"
         private const val NOTIFICATION_ID = 7401
         private const val UPDATE_INTERVAL_MS = 1_000L
 

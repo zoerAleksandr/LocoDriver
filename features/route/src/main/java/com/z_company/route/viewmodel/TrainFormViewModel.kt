@@ -677,6 +677,9 @@ class TrainFormViewModel(
         }
     }
 
+    internal fun trainMapWorkPeriod(): com.z_company.route.component.servicephase.ProfileWorkPeriod? =
+        route.basicData.let { com.z_company.route.component.servicephase.ProfileWorkPeriod(it.id, it.timeEndWork) }
+
     fun trainMapStops(): List<com.z_company.domain.util.TrainMapStop> =
         fullSelectedPhase()?.let { stationDirectory.resolve(it) }?.let(com.z_company.domain.util.TrainMapRoute::stops).orEmpty()
 

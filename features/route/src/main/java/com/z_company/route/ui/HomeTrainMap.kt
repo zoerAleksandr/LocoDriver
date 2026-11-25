@@ -31,6 +31,7 @@ internal fun HomeTrainMap(
     basicId: String,
     /** Поезда текущего маршрута: из них строятся чипы-переключатель (меньше двух - чипов нет). */
     routeTrains: List<com.z_company.domain.entities.route.Train> = emptyList(),
+    profileWorkPeriod: com.z_company.route.component.servicephase.ProfileWorkPeriod? = null,
     onSelectTrain: (com.z_company.domain.entities.route.Train) -> Unit = {},
     onConsentSettings: () -> Unit,
     onDismiss: () -> Unit,
@@ -142,6 +143,7 @@ internal fun HomeTrainMap(
         onDismiss = onDismiss,
         profileTrains = viewModel.trainMapTrains(),
         profileTrainId = viewModel.currentTrain?.trainId,
+        profileWorkPeriod = profileWorkPeriod ?: viewModel.trainMapWorkPeriod(),
         leg = com.z_company.route.component.servicephase.LegContext(
             title = formUiState.selectedServicePhase?.let { "${it.departureStation} — ${it.arrivalStation}" },
             phase = viewModel.fullSelectedPhaseOrNull(),
