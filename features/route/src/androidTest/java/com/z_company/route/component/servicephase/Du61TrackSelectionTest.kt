@@ -39,6 +39,16 @@ import org.junit.runner.RunWith
 class Du61TrackSelectionTest {
 
     @Test
+    fun trainFormFindsInteriorStationsOfLegWithoutCoordinates() = runBlocking {
+        val repo = SectionProfileRepository(FixtureApi(ready = true), MemoryCache())
+        val located = findRestrictionPlaces(repo, "Beta — Gamma", emptyList(), listOf("Alpha", "Delta")).single()
+        assertEquals(SECTION_ID, located.section.id)
+        assertEquals(3.0, located.fromKm, 0.0)
+        assertEquals(6.0, located.toKm, 0.0)
+        assertEquals(false, located.reversed)
+    }
+
+    @Test
     fun mapAndProfileShowOnlySelectedTrackAndSharedWarnings() = withProfile { model ->
         assertEquals("I", model.inventoryView?.selected)
         assertVisible(model, setOf("first-track", "shared"))

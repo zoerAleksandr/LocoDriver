@@ -391,6 +391,7 @@ internal class ProfileModel(
     }
 
     private fun refreshTrackChoice() {
+        if (inventoryView?.selected != null) voice?.stop()
         activeTrackChoice = null
         trackChoiceView = null
         inventoryManual = null
@@ -529,17 +530,13 @@ internal class ProfileModel(
         val choices = if (divergence != null && currentDivergence != null)
             base.trackChoiceRules(divergence, reversed).available(parity)
         else result.choices
+        val previousTrack = inventoryView?.selected
         inventoryView = range?.let { r ->
             val manual = inventoryManual?.takeIf { it.first == base.id }?.second?.takeIf { it in r.labels }
             val selectionInZone = divergence != null && base.inventoryFor(divergence) == r
             val activeLabel = result.choices.firstOrNull { it.id == result.active?.trackId }?.label
-            val directionParity = if (directionKnown && r.sharedProfile && currentDivergence == null && positionKm != null) {
-                when (SignalRules.parity(base.signals, positionKm, if (reversed) -1 else 1)) {
-                    TravelParity.EVEN -> TrainParity.EVEN
-                    TravelParity.ODD -> TrainParity.ODD
-                    null -> null
-                }
-            } else null
+            val directionParity = if (directionKnown && r.sharedProfile && currentDivergence == null && positionKm != null)
+                restrictionDirectionParity(base, positionKm, reversed) else null
             val selection = resolveTrackInventory(r, reversed, if (directionKnown) directionParity ?: parity else null,
                 manual ?: activeLabel?.takeIf { selectionInZone && it in r.labels }, directionKnown = directionKnown)
             val dedicatedId = divergence?.tracks?.entries?.singleOrNull {
@@ -570,6 +567,7 @@ internal class ProfileModel(
             }
             InventoryView(selection.labels, selection.selected, r.baseTrack, r.sharedProfile, r)
         }
+        if (previousTrack != null && previousTrack != inventoryView?.selected) voice?.stop()
         if (range == null) train?.id?.let { RestrictionTrackConfirmation.update(it, base.id, null, nowMs()) }
         if (divergence == null) {
             trackChoiceView = null
@@ -734,8 +732,10 @@ internal class ProfileModel(
 
     fun warningTrackOptions(s: SectionProfile, fromKm: Double, toKm: Double): RestrictionTrackOptions? {
         val direction = warningDirection(s)
+        val parity = direction?.let { restrictionDirectionParity(s, (fromKm + toKm) / 2, it) }
+            ?: restrictionTrainParity(train?.number)
         return RestrictionTracks.options(s.trackRanges, fromKm, toKm, direction ?: reversed,
-            restrictionTrainParity(train?.number), directionKnown = direction != null)
+            parity, directionKnown = direction != null)
     }
 
     private fun warningDirection(s: SectionProfile): Boolean? = if (warningSections().any { it.id == s.id }) {
@@ -745,16 +745,20 @@ internal class ProfileModel(
     private fun visibleTrackWarning(s: SectionProfile, w: TrackWarning): RestrictionTrackZone? {
         val zone = RestrictionTracks.resolve(s, w, stopPoints) ?: return null
         val label = w.trackLabel ?: return zone
-        val current = trackBase()?.id == s.id
+        if (trackBase()?.id != s.id || inventoryUnavailable || inventoryView?.selected != label) return null
         val direction = warningDirection(s)
-        val manual = inventoryManual?.takeIf { current && it.first == s.id }?.second
-        val view = inventoryView.takeIf { current }
+        val manual = inventoryManual?.takeIf { it.first == s.id }?.second
+        val view = inventoryView
         val ranges = RestrictionTracks.rangesAt(s.trackRanges, zone.baseFromKm, zone.baseToKm, direction ?: false)
         if (ranges.isEmpty() || ranges.any { range ->
                 val selected = when {
                     view?.range == range -> view.selected
                     manual != null && manual in range.labels -> manual
-                    direction != null -> resolveTrackInventory(range, direction, restrictionTrainParity(train?.number), directionKnown = true).selected
+                    direction != null -> {
+                        val km = maxOf(range.fromKm, zone.baseFromKm)
+                        val parity = restrictionDirectionParity(s, km, direction) ?: restrictionTrainParity(train?.number)
+                        resolveTrackInventory(range, direction, parity, directionKnown = true).selected
+                    }
                     range.labels.size == 1 -> range.labels.single()
                     else -> null
                 }

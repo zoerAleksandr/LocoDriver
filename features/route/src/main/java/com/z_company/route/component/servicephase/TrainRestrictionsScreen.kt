@@ -64,6 +64,9 @@ import com.z_company.domain.track.RestrictionPass
 import com.z_company.domain.track.RestrictionTracks
 import com.z_company.domain.track.SectionPicker
 import com.z_company.domain.track.SectionProfile
+import com.z_company.domain.track.SignalRules
+import com.z_company.domain.track.TrainParity
+import com.z_company.domain.track.TravelParity
 import com.z_company.domain.track.RestrictionReport
 import com.z_company.domain.track.RestrictionStatus
 import com.z_company.domain.util.TrainMapStop
@@ -481,23 +484,37 @@ private fun RestrictionAddHost(
             produceState(RestrictionPlaceLookup(ready = place == null)) {
                 if (place == null) return@produceState
                 value = withContext(Dispatchers.Default) {
-                    val located = withTimeoutOrNull(RESTRICTION_TRACK_LOOKUP_MS) {
+                    val candidates = withTimeoutOrNull(RESTRICTION_TRACK_LOOKUP_MS) {
                         try {
-                            findRestrictionPlace(profiles, place, stops, listOfNotNull(legFrom, legTo))
+                            findRestrictionPlaces(profiles, place, stops, listOfNotNull(legFrom, legTo))
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
-                            null
+                            emptyList()
                         }
                     }
-                    RestrictionPlaceLookup(located, ready = true)
+                    RestrictionPlaceLookup(candidates.orEmpty(), ready = true)
                 }
             }
         }
-        val located = lookup.place
+        var pickedSectionId by remember(step, stops, legFrom, legTo) { mutableStateOf<String?>(null) }
+        if (lookup.places.size > 1 && pickedSectionId == null) {
+            LegSectionsSheet(
+                title = "Участок для ДУ-61",
+                subtitle = place,
+                sections = lookup.places.map { it.summary },
+                onPick = { pickedSectionId = it.id },
+                onDismiss = onClose,
+            )
+            return
+        }
+        val located = lookup.places.singleOrNull() ?: lookup.places.firstOrNull { it.summary.id == pickedSectionId }
         val trackOptions = located?.let { target ->
+            val parity = target.reversed?.let {
+                restrictionDirectionParity(target.section, (target.fromKm + target.toKm) / 2, it)
+            } ?: restrictionTrainParity(t?.number)
             RestrictionTracks.options(target.section.trackRanges, target.fromKm, target.toKm,
-                target.reversed ?: false, restrictionTrainParity(t?.number), directionKnown = target.reversed != null)
+                target.reversed ?: false, parity, directionKnown = target.reversed != null)
         }
         val owner = located?.section?.takeIf { trackOptions != null }
         RestrictionFormSheet(
@@ -542,34 +559,45 @@ private fun RestrictionAddHost(
     )
 }
 
-private data class LocatedRestrictionPlace(val section: SectionProfile, val fromKm: Double, val toKm: Double, val reversed: Boolean?)
-private data class RestrictionPlaceLookup(val place: LocatedRestrictionPlace? = null, val ready: Boolean = false)
-private const val RESTRICTION_TRACK_LOOKUP_MS = 3_000L
+internal data class LocatedRestrictionPlace(
+    val summary: SectionSummary,
+    val section: SectionProfile,
+    val fromKm: Double,
+    val toKm: Double,
+    val reversed: Boolean?,
+)
+private data class RestrictionPlaceLookup(val places: List<LocatedRestrictionPlace> = emptyList(), val ready: Boolean = false)
+private const val RESTRICTION_TRACK_LOOKUP_MS = 8_000L
 
-private suspend fun findRestrictionPlace(
+internal suspend fun findRestrictionPlaces(
     profiles: SectionProfileRepository, place: String, stops: List<TrainMapStop>, legEnds: List<String>,
-): LocatedRestrictionPlace? {
-    val names = place.split(" — ").takeIf { it.size in 1..2 && it.all(String::isNotBlank) } ?: return null
+): List<LocatedRestrictionPlace> {
+    val names = place.split(" — ").takeIf { it.size in 1..2 && it.all(String::isNotBlank) } ?: return emptyList()
     val points = names.mapNotNull { name -> stops.firstOrNull { SectionPicker.sameStation(it.name, name) } }
     val summaries = profiles.summaries(refresh = false).ifEmpty { profiles.summaries() }.filter { it.hasProfile }
-    val named = summaries.filter { s ->
-        names.all { SectionPicker.sameStation(it, s.fromStation) || SectionPicker.sameStation(it, s.toStation) }
-    }
+    fun matchesEnds(s: SectionSummary, stationNames: List<String>): Boolean =
+        stationNames.all { SectionPicker.sameStation(it, s.fromStation) || SectionPicker.sameStation(it, s.toStation) }
+    val legSections = if (legEnds.size == 2) summaries.filter { matchesEnds(it, legEnds) } else emptyList()
+    val named = summaries.filter { matchesEnds(it, names) }
     val nearby = if (points.size != names.size) emptyList() else summaries.filter { s ->
         points.all { (s.box?.distanceM(it.latitude, it.longitude) ?: Double.MAX_VALUE) <= TrackWarnings.STATION_MAX_OFFSET_M }
     }
     val orderedStops = stops.map { it.name }.ifEmpty { legEnds }
-    val candidates = (named + nearby).distinctBy { it.id }.take(4).mapNotNull { summary ->
+    suspend fun locate(summaries: List<SectionSummary>): List<LocatedRestrictionPlace> = summaries.mapNotNull { summary ->
         val section = profiles.section(summary.id, refresh = false) ?: return@mapNotNull null
         val km = names.map { TrackWarnings.stationKm(section, it, stops) ?: return@mapNotNull null }
         val orderOnAxis = orderedStops.mapNotNull { TrackWarnings.stationKm(section, it, stops) }
         val dir = if (km.size == 2 && km.first() != km.last()) km.first() > km.last()
         else orderOnAxis.takeIf { it.size >= 2 && it.first() != it.last() }?.let { it.first() > it.last() }
-        LocatedRestrictionPlace(section, km.min(), km.max(), dir)
+        LocatedRestrictionPlace(summary, section, km.min(), km.max(), dir)
     }
-    return candidates.singleOrNull() ?: candidates.filter { target ->
+    val onLeg = locate(legSections.take(4))
+    if (onLeg.isNotEmpty()) return onLeg
+    val candidates = locate((named + nearby).distinctBy { it.id }.filterNot { it in legSections }.take(4))
+    val exactPlaces = candidates.filter { target ->
         names.all { name -> target.section.stations.any { SectionPicker.sameStation(name, it.name) } }
-    }.singleOrNull()
+    }
+    return exactPlaces.ifEmpty { candidates }
 }
 
 /** Положение места на плече по ходу движения: станция - её номер среди станций плеча, перегон - между номерами концов; нет на плече - в конец. */
@@ -651,6 +679,13 @@ internal fun restrictionTrainParity(number: String?): com.z_company.domain.track
         com.z_company.domain.track.SignalTrack.EVEN -> com.z_company.domain.track.TrainParity.EVEN
         com.z_company.domain.track.SignalTrack.ODD -> com.z_company.domain.track.TrainParity.ODD
         else -> null
+    }
+
+internal fun restrictionDirectionParity(section: SectionProfile, km: Double, reversed: Boolean): TrainParity? =
+    when (SignalRules.parity(section.signals, km, if (reversed) -1 else 1)) {
+        TravelParity.EVEN -> TrainParity.EVEN
+        TravelParity.ODD -> TrainParity.ODD
+        null -> null
     }
 
 /**
