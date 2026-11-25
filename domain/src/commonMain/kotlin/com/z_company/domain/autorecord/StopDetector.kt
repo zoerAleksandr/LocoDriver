@@ -49,7 +49,7 @@ data class StopDetectionConfig(
      * [RECORDED_SLOW_GAP_MS]: запись прореживает стоянку до точки раз в 60 с, это не потеря сигнала.
      */
     val slowGapMs: Long = maxGapMs,
-    /** Скорость «≈0»: последний отсчёт не выше неё перед ростом скорости — момент реального трогания. */
+    /** Скорость «≈0»: последний отсчёт не выше неё — опорная точка для поиска начала разгона. */
     val restSpeedKmh: Double = 1.0,
     /** Насколько назад по буферу отсчётов можно отодвигать время отправления. */
     val maxRollbackMs: Long = 120_000L,
@@ -82,6 +82,9 @@ class StopDetector(private val config: StopDetectionConfig = StopDetectionConfig
         /** Типичное ускорение при трогании грузового состава, м/с2: оценка времени разгона. */
         const val START_ACCELERATION_MS2 = 0.3
         const val MAX_START_ESTIMATE_MS = 60_000L
+        const val MAX_ACCELERATION_SAMPLE_GAP_MS = 3_000L
+        const val MIN_ACCELERATION_STEPS = 3
+        const val MIN_SPEED_GAIN_KMH = 0.5
     }
 
     private var stopped = false
@@ -123,6 +126,7 @@ class StopDetector(private val config: StopDetectionConfig = StopDetectionConfig
      */
     fun onSignalLost() {
         windowStart = null
+        buffer.clear()
         lastTimeMs = null
         lastSlow = false
     }
@@ -211,9 +215,8 @@ class StopDetector(private val config: StopDetectionConfig = StopDetectionConfig
 
     /**
      * Скорость растёт плавно, поэтому «окно движения» начинается заметно позже реального трогания.
-     * Идём назад по буферу и берём последний отсчёт «≈0» перед ростом; если такого нет (дыра GPS,
-     * ползли дольше [StopDetectionConfig.maxRollbackMs]) — остаёмся на начале окна. Стоянка (arrival)
-     * уже указывает на первый отсчёт ниже порога без последующего роста, откат для неё не нужен.
+     * Идём назад по буферу до последнего отсчёта «≈0». Если он уже лежит на устойчивом участке
+     * разгона, берём начало этого участка. Иначе оставляем опорный отсчёт или начало окна при его отсутствии.
      */
     private fun rollbackToRest(start: MotionSample): MotionSample {
         var prevTime = start.timeMs
@@ -222,10 +225,33 @@ class StopDetector(private val config: StopDetectionConfig = StopDetectionConfig
             if (s.timeMs >= start.timeMs) continue
             if (prevTime - s.timeMs > (if ((s.speedKmh ?: 99.0) < config.stopSpeedKmh) config.slowGapMs else config.maxGapMs)) break
             if (start.timeMs - s.timeMs > config.maxRollbackMs || s.timeMs < stoppedSinceMs) break
-            if ((s.speedKmh ?: continue) <= config.restSpeedKmh) return s
+            if ((s.speedKmh ?: continue) <= config.restSpeedKmh) {
+                return if (prevTime - s.timeMs <= MAX_ACCELERATION_SAMPLE_GAP_MS) {
+                    accelerationStart(i, earliestMs = maxOf(stoppedSinceMs, start.timeMs - config.maxRollbackMs))
+                } else s
+            }
             prevTime = s.timeMs
         }
         return provisionalRest?.takeIf { it.timeMs <= start.timeMs } ?: start
+    }
+
+    /** На стоянке скорость может дрожать. Сдвиг даёт только серия близких отсчётов с устойчивым ростом. */
+    private fun accelerationStart(restIndex: Int, earliestMs: Long): MotionSample {
+        val rest = buffer[restIndex]
+        val restSpeed = rest.speedKmh ?: return rest
+        var first = rest
+        var firstSpeed = restSpeed
+        var steps = 0
+        for (i in restIndex - 1 downTo 0) {
+            val sample = buffer[i]
+            val speed = sample.speedKmh ?: break
+            val gapMs = first.timeMs - sample.timeMs
+            if (sample.timeMs < earliestMs || gapMs !in 1L..MAX_ACCELERATION_SAMPLE_GAP_MS || speed >= firstSpeed) break
+            first = sample
+            firstSpeed = speed
+            steps++
+        }
+        return if (steps >= MIN_ACCELERATION_STEPS && restSpeed - firstSpeed >= MIN_SPEED_GAIN_KMH) first else rest
     }
 
     /** Первый отсчёт уже на ходу (после помехи): момент трогания - назад на время разгона до этой скорости. */

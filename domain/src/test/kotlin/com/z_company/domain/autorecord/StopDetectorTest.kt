@@ -68,19 +68,27 @@ class StopDetectorTest {
     }
 
     @Test
-    fun `smooth acceleration 0 to 30 kmh in 2 min - departure at last rest sample`() {
+    fun `smooth acceleration before the minute boundary saves the earlier minute`() {
         val d = StopDetector()
         assertNotNull(d.feed(0, 90, 0.0)) // arrival at 0
-        var ev: StopEvent? = null
-        // стоим до 120-й, дальше линейный разгон: 0.25 км/ч за секунду (30 км/ч за 120 с)
-        for (s in 91..300) {
-            val v = if (s <= 120) 0.0 else (s - 120) * 0.25
-            d.onSample(sample(s, v))?.let { if (ev == null) ev = it }
+        assertNull(d.feed(91, 118, 0.0))
+        // Трогание на 118-й секунде, затем +0,25 км/ч за секунду. 1 км/ч — уже на 122-й.
+        for (s in 119..168) {
+            assertNull(d.onSample(sample(s, (s - 118) * 0.25)))
         }
-        val e = assertNotNull(ev)
+        val e = assertNotNull(d.onSample(sample(169, 12.75)))
         assertEquals(StopEventType.DEPARTURE, e.type)
-        // скорость ≤ 1 км/ч до 124-й секунды включительно (0.25*4=1.0)
-        assertEquals(t0 + 124_000L, e.timeMs)
+        assertEquals(t0 + 118_000L, e.timeMs)
+        assertEquals(t0 + 60_000L, e.minuteTimeMs)
+    }
+
+    @Test
+    fun `isolated low speed spike on the minute boundary does not move departure earlier`() {
+        val d = StopDetector()
+        assertNotNull(d.feed(0, 119, 0.0))
+        assertNull(d.onSample(sample(120, 0.8)))
+        val e = assertNotNull(d.feed(121, 151, 8.0))
+        assertEquals(t0 + 120_000L, e.timeMs)
         assertEquals(t0 + 120_000L, e.minuteTimeMs)
     }
 
@@ -245,6 +253,15 @@ class StopDetectorTest {
         assertEquals(StopEventType.DEPARTURE, ev.type)
         assertEquals(t0 + 200_000L, ev.timeMs) // откат не уходит через дыру в данных
         assertEquals(false, d.isStopped)
+    }
+
+    @Test
+    fun `departure cannot roll back across explicit signal loss even within the accepted time gap`() {
+        val d = StopDetector()
+        assertNotNull(d.feed(0, 119, 0.0))
+        d.onSignalLost()
+        val e = assertNotNull(d.feed(136, 166, 8.0))
+        assertEquals(t0 + 136_000L, e.timeMs)
     }
 
     @Test
