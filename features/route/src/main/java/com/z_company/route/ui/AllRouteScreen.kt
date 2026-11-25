@@ -1374,8 +1374,11 @@ private fun TurnaroundRestConnector(
             )
             Text(
                 text = if (station.isNotBlank()) "Отдых в ПО · $station" else "Отдых в ПО",
+                modifier = Modifier.weight(1f, fill = false),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             if (durationText.isNotBlank()) {
                 Text(
@@ -1385,6 +1388,8 @@ private fun TurnaroundRestConnector(
                     ),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    softWrap = false,
+                    maxLines = 1,
                 )
             }
         }
