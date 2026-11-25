@@ -103,6 +103,18 @@ fun permanentSpeedChangeDistanceKm(change: PermanentSpeedChange, headKm: Double,
 
 data class FutureSegmentSpeed(val speed: Int, val allFutureSegmentsSame: Boolean)
 
+/** Allows the whole-section speed announcement once per section and travel direction. */
+class WholeSectionSpeedAnnouncementGate {
+    private val announced = mutableSetOf<String>()
+
+    fun shouldAnnounce(sectionId: String, direction: Int): Boolean {
+        if (sectionId.isBlank() || direction == 0) return false
+        return announced.add("$sectionId|$direction")
+    }
+
+    fun reset() = announced.clear()
+}
+
 fun stationsCrossed(previousHeadKm: Double, headKm: Double, direction: Int, stations: List<SectionStation>): List<SectionStation> {
     if (direction == 0 || !previousHeadKm.isFinite() || !headKm.isFinite() || (headKm - previousHeadKm) * direction <= 1e-9)
         return emptyList()

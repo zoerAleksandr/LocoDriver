@@ -827,6 +827,7 @@ internal class ProfileModel(
     private var previousSpeedHeadKm: Double? = null
     private var speedPassageKey = ""
     private var constSpokenKey = ""
+    private val wholeSectionSpeedAnnouncements = com.z_company.domain.track.WholeSectionSpeedAnnouncementGate()
 
     /** Ключ записи истории: участок + направление + плечо (первая и последняя станции плеча); читается история всех ключей участка. */
     private val warningsKey: String?
@@ -1018,6 +1019,7 @@ internal class ProfileModel(
             passes.reset()
             voiceStates.clear()
             constSpokenKey = ""
+            wholeSectionSpeedAnnouncements.reset()
             previousSpeedHeadKm = null
             speedPassageKey = ""
             scope.launch { reloadWarningHistory() }
@@ -1451,12 +1453,19 @@ internal class ProfileModel(
             previous, p.kmAxis, dir, stationsOnProfile(s),
         ).lastOrNull()
         if (passedStation != null) {
-            val key = "${s.id}|${passedStation.km}|$dir"
-            if (key != constSpokenKey) {
-                val phrase = constSpeedIntroPhrase(s, passedStation)
-                if (phrase != null) {
-                    constSpokenKey = key
-                    v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD)
+            val intro = constSpeedIntroPhrase(s, passedStation)
+            if (intro != null) {
+                val (phrase, wholeSection) = intro
+                if (wholeSection) {
+                    if (wholeSectionSpeedAnnouncements.shouldAnnounce(s.id, dir)) {
+                        v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD)
+                    }
+                } else {
+                    val key = "${s.id}|${passedStation.km}|$dir"
+                    if (key != constSpokenKey) {
+                        constSpokenKey = key
+                        v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD)
+                    }
                 }
             }
         }
@@ -1480,15 +1489,16 @@ internal class ProfileModel(
     private fun constSpeedIntroPhrase(
         s: SectionProfile,
         passedStation: com.z_company.domain.track.SectionStation,
-    ): com.z_company.domain.track.WarnPhrase? {
+    ): Pair<com.z_company.domain.track.WarnPhrase, Boolean>? {
         val selectedTrack = inventoryView?.selected ?: return null
         val future = com.z_company.domain.track.futureSegmentSpeed(
             permanentSpeedSeries, selectedTrack, permanentSpeedCategory, stationsOnProfile(s),
             passedStation.km, if (reversed) -1 else 1, s.lengthKm,
         ) ?: return null
-        return if (future.allFutureSegmentsSame)
+        val phrase = if (future.allFutureSegmentsSame)
             com.z_company.domain.track.WarnPhrases.constSpeedWholeSection(future.speed)
         else com.z_company.domain.track.WarnPhrases.constSpeed(future.speed)
+        return phrase to future.allFutureSegmentsSame
     }
 
     /** Начало замера пройденного расстояния: точка, где нажали «Старт». При наличии привязки запоминается положение на оси. */

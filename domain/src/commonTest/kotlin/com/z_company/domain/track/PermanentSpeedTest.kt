@@ -122,4 +122,14 @@ class PermanentSpeedChangeTest {
         assertEquals(0.8, permanentSpeedChangeDistanceKm(down, 9.7, 1, 0.5)!!, 1e-6)
         assertEquals(0.8, permanentSpeedChangeDistanceKm(up, 10.3, -1, 0.5)!!, 1e-6)
     }
+
+    @Test fun wholeSectionSpeedAnnouncementIsOncePerSectionAndDirection() {
+        val gate = WholeSectionSpeedAnnouncementGate()
+        assertEquals(true, gate.shouldAnnounce("section-a", 1))
+        assertEquals(false, gate.shouldAnnounce("section-a", 1))
+        assertEquals(true, gate.shouldAnnounce("section-a", -1))
+        assertEquals(true, gate.shouldAnnounce("section-b", 1))
+        gate.reset()
+        assertEquals(true, gate.shouldAnnounce("section-a", 1))
+    }
 }

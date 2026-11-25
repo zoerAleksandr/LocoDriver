@@ -190,9 +190,11 @@ object WarnPhrases {
     /** «На этом перегоне постоянная скорость N километров в час». */
     fun constSpeed(speed: Int): WarnPhrase = phrase(listOf("const_speed_head") + kmhKeys(speed))
 
-    fun constSpeedWholeSection(speed: Int): WarnPhrase = text("На всём участке постоянная скорость ${speed} километров в час")
+    /** «На всём участке постоянная скорость N километров в час» голосом Веры. */
+    fun constSpeedWholeSection(speed: Int): WarnPhrase = phrase(listOf("const_whole_head") + kmhKeys(speed))
 
-    fun brakeAtPlace(): WarnPhrase = text("Сейчас проба тормозов")
+    /** «Сейчас проба тормозов» голосом Веры. */
+    fun brakeAtPlace(): WarnPhrase = phrase(listOf("brake_at_place"))
 
     /** «Через N километра изменение постоянной скорости. Было S1, станет S2 километров в час». */
     fun constChange(distKm: Int, old: Int, new: Int): WarnPhrase =

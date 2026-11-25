@@ -2228,7 +2228,7 @@ internal fun TrainMapScreen(
                 )
             }
             if (showVoiceSettings) VoiceAlertsScreen(onDismiss = { showVoiceSettings = false })
-            if (showProfileFull) ProfileFullScreen(profileModel, onDismiss = { showProfileFull = false }, leg = leg, gnss = gnssNow, speedKmh = if (!viewOnly && liveFreshTop) liveSpeed else null)
+            if (showProfileFull) ProfileFullScreen(profileModel, onDismiss = { showProfileFull = false }, leg = leg, gnss = gnssNow, speedKmh = if (!viewOnly) speedNow else null)
             WarningOfferDialog(profileModel)
             if (!showProfileFull) WarningEditDialog(profileModel)
 
