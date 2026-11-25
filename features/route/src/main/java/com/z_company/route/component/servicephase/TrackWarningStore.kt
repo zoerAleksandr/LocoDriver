@@ -257,12 +257,20 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
 
     /** Поставить сообщение в очередь с приоритетом; если сейчас тишина - начать говорить. */
     fun speak(phrase: WarnPhrase, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { speak(phrase, priority) }
+            return
+        }
         if (closed || !settings.enabled) return
         queue.add(phrase, priority)
         speakNext()
     }
 
     fun playPreview() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { playPreview() }
+            return
+        }
         if (closed || !settings.enabled) return
         stopPlayback()
         previewing = true
@@ -394,10 +402,18 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     }
 
     fun resume() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { resume() }
+            return
+        }
         if (!closed && settings.enabled && !previewing) speakNext()
     }
 
     fun stop(preserveCompletion: Boolean = false) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { stop(preserveCompletion) }
+            return
+        }
         if (previewing) {
             if (preserveCompletion) queue.retainCompletion(null) else queue.clear()
         } else stopPlayback(preserveCompletion)
@@ -423,6 +439,10 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     }
 
     fun shutdown() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { shutdown() }
+            return
+        }
         closed = true
         stopPlayback()
         runCatching { tts?.shutdown() }

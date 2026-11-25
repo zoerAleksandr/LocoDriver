@@ -204,6 +204,7 @@ val repositoryModule = module {
             tripStore = get(),
             onTripUpload = { com.z_company.loco_driver.track.TripUploadScheduler.enqueue(androidContext()) },
             restrictionRecorder = get(),
+            brakeCertificates = get(),
         )
     }
     // Фоновая запись журнала проследования ограничений: участок только из кэша (без сети), поправка оси - как на профиле.

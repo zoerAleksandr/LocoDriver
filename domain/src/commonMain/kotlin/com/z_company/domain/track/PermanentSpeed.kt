@@ -85,6 +85,22 @@ fun defaultPermanentSpeedCategory(
 /** A boundary on the chosen physical axis. Null speed is an explicit transition into a gap. */
 data class PermanentSpeedChange(val axisKm: Double, val before: Int?, val after: Int?)
 
+/** Position where the whole-train permanent speed becomes effective: just beyond the tail, in travel direction. */
+fun trainSpeedEvaluationKm(headKm: Double, lengthKm: Double?, direction: Int): Double? {
+    if (!headKm.isFinite() || direction == 0) return null
+    val length = lengthKm?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    val tailKm = headKm - direction * length
+    return tailKm + direction * 1e-8
+}
+
+/** Every permanent-speed change takes effect after the tail clears the boundary. */
+fun permanentSpeedChangeDistanceKm(change: PermanentSpeedChange, headKm: Double, direction: Int, trainLengthKm: Double?): Double? {
+    if (!headKm.isFinite() || !change.axisKm.isFinite() || direction == 0) return null
+    val distanceToBoundary = (change.axisKm - headKm) * direction
+    val consistLength = trainLengthKm?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    return distanceToBoundary + if (change.before != change.after) consistLength else 0.0
+}
+
 data class FutureSegmentSpeed(val speed: Int, val allFutureSegmentsSame: Boolean)
 
 fun stationsCrossed(previousHeadKm: Double, headKm: Double, direction: Int, stations: List<SectionStation>): List<SectionStation> {

@@ -324,6 +324,8 @@ internal class ProfileModel(
         sessionStore?.saveStopwatch(routeId, stopwatchStartedAtMs, stopwatchStoppedMs)
     }
 
+    internal fun shutdownVoice() { voice?.shutdown() }
+
     private var manualSpeedCategory by mutableStateOf<Pair<String, com.z_company.domain.track.PermanentSpeedCategory>?>(null)
     private var speedCertificate by mutableStateOf<Pair<String, com.z_company.domain.brake.BrakeCertificateData?>?>(null)
     // Без поезда категория хранится под пустым ключом (просмотр профиля); дефолт - грузовой.
@@ -354,10 +356,13 @@ internal class ProfileModel(
             if (profile.section.permanentSpeeds.isEmpty()) return emptyMap()
             val track = inventoryView?.selected
             val km = position?.takeIf { !it.offRoute }?.kmAxis
+            val effectiveKm = km?.let {
+                com.z_company.domain.track.trainSpeedEvaluationKm(it, trainLengthKm, if (reversed) -1 else 1)
+            }
             return com.z_company.domain.track.PermanentSpeedCategory.entries.associateWith { category ->
-                if (track == null || km == null) null
+                if (track == null || effectiveKm == null) null
                 else com.z_company.domain.track.permanentSpeedForOccupiedRange(
-                    permanentSpeedSeries, track, category, km, km)
+                    permanentSpeedSeries, track, category, effectiveKm, effectiveKm)
             }
         }
 
@@ -367,8 +372,16 @@ internal class ProfileModel(
         val position = position?.takeIf { !it.offRoute } ?: return null
         if (permanentSpeedKmh == null) return null
         val here = profile.toView(position.kmAxis)
+        val direction = if (profile.reversed) -1 else 1
+        val lengthKm = trainLengthKm
         return permanentSpeedChanges
-            .map { it to (profile.toView(it.axisKm) - here) }
+            .mapNotNull { change ->
+                val distanceKm = com.z_company.domain.track.permanentSpeedChangeDistanceKm(
+                    change, position.kmAxis, direction, lengthKm,
+                ) ?: return@mapNotNull null
+                val effectiveAxisKm = position.kmAxis + direction * distanceKm
+                change.copy(axisKm = effectiveAxisKm) to distanceKm
+            }
             .firstOrNull { (change, distance) ->
                 distance > 1e-6 && profile.toView(change.axisKm) >= window.fromX && profile.toView(change.axisKm) <= window.toX
             }
@@ -391,9 +404,13 @@ internal class ProfileModel(
         get() {
             val profile = live ?: return null
             val position = position?.takeIf { !it.offRoute } ?: return null
-            val here = profile.toView(position.kmAxis)
-            return permanentSpeedChanges.map { it to (profile.toView(it.axisKm) - here) }
-                .firstOrNull { it.second > 0.000001 && profile.toView(it.first.axisKm) <= profile.viewTo }
+            val direction = if (profile.reversed) -1 else 1
+            return permanentSpeedChanges.mapNotNull { change ->
+                val distance = com.z_company.domain.track.permanentSpeedChangeDistanceKm(
+                    change, position.kmAxis, direction, trainLengthKm,
+                ) ?: return@mapNotNull null
+                change.copy(axisKm = position.kmAxis + direction * distance) to distance
+            }.firstOrNull { it.second > 0.000001 && profile.toView(it.first.axisKm) <= profile.viewTo }
         }
 
     private val lengthStorageMutex = Mutex()
@@ -1447,7 +1464,9 @@ internal class ProfileModel(
         permanentSpeedChanges.forEach { ch ->
             val before = ch.before ?: return@forEach
             val after = ch.after ?: return@forEach
-            val dM = (ch.axisKm - p.kmAxis) * dir * 1000.0
+            val distanceKm = com.z_company.domain.track.permanentSpeedChangeDistanceKm(ch, p.kmAxis, dir, trainLengthKm)
+                ?: return@forEach
+            val dM = distanceKm * 1000.0
             val st = voiceState("spd|${s.id}|${ch.axisKm}|$dir", settings)
             if (st.shouldSpeak(nowMs, dM)) {
                 val phrase = if (dM < 1000.0) com.z_company.domain.track.WarnPhrases.constChangeM(TrackWarnings.roundedMeters(dM), before, after)
@@ -2626,36 +2645,47 @@ internal fun rememberProfileModel(
     val repo: SectionProfileRepository = koinInject()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val autoRecordManager: com.z_company.route.autorecord.AutoRecordManager = koinInject()
     val railLookup: com.z_company.domain.util.RailStationLookup = koinInject()
-    val voiceSettings = remember { WarningVoiceSettings(context) }
-    val voice = remember { WarningVoice(context, voiceSettings) }
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { voice.shutdown() } }
     val journal: com.z_company.domain.track.RestrictionJournalStore = koinInject()
     val certificates: com.z_company.domain.brake.storage.BrakeCertificateUseCase = koinInject()
     val locoSeries: com.z_company.domain.repositories.LocomotiveSeriesRepository = koinInject()
-    val model = remember {
-        ProfileModel(
-            repo, ProfileCalibrationStore(context), scope, railLookup, TrackWarningStore(context), voice, voiceSettings, journal,
-            lengthStore = TrainLengthStore(context), declineStore = OfferDeclineStore(context), locoSeries = locoSeries,
-            sessionStore = ProfileSessionStore(context),
-            onMeasureTrainLengthPassed = {
-                val vibrator = context.getSystemService(android.os.Vibrator::class.java)
-                if (vibrator != null) {
-                    if (android.os.Build.VERSION.SDK_INT >= 26) vibrator.vibrate(
-                        android.os.VibrationEffect.createOneShot(70, android.os.VibrationEffect.DEFAULT_AMPLITUDE),
-                    ) else @Suppress("DEPRECATION") vibrator.vibrate(70)
-                }
-            },
-        )
+    val model = remember(workPeriod?.routeId) {
+        autoRecordManager.obtainProfileModel(workPeriod?.routeId, scope) { modelScope ->
+            val voiceSettings = WarningVoiceSettings(context)
+            val voice = WarningVoice(context, voiceSettings)
+            ProfileModel(
+                repo, ProfileCalibrationStore(context), modelScope, railLookup, TrackWarningStore(context), voice, voiceSettings, journal,
+                lengthStore = TrainLengthStore(context), declineStore = OfferDeclineStore(context), locoSeries = locoSeries,
+                sessionStore = ProfileSessionStore(context),
+                onMeasureTrainLengthPassed = {
+                    val vibrator = context.getSystemService(android.os.Vibrator::class.java)
+                    if (vibrator != null) {
+                        if (android.os.Build.VERSION.SDK_INT >= 26) vibrator.vibrate(
+                            android.os.VibrationEffect.createOneShot(70, android.os.VibrationEffect.DEFAULT_AMPLITUDE),
+                        ) else @Suppress("DEPRECATION") vibrator.vibrate(70)
+                    }
+                },
+            )
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(model, workPeriod?.routeId) {
+        onDispose {
+            if (workPeriod == null) model.shutdownVoice()
+            else autoRecordManager.detachProfileVoiceSession(workPeriod.routeId, model)
+        }
     }
     model.stopNames = remember(stops) { stops.map { it.name }.filter { it.isNotBlank() } }
     model.stopPoints = stops
     // Концы плеча по названиям есть даже у плеча без геоданных (координат станций нет - stopNames пуст).
     model.legEnds = remember(legEnds) { legEnds?.takeIf { it.first.isNotBlank() && it.second.isNotBlank() } }
-    LaunchedEffect(model, workPeriod) { model.followWorkPeriod(workPeriod) }
+    LaunchedEffect(model, workPeriod) {
+        if (workPeriod == null) model.followWorkPeriod(null)
+    }
     LaunchedEffect(trains, trainId) { model.initTrains(trains, trainId) }
-    LaunchedEffect(Unit) { model.load() }
+    LaunchedEffect(Unit) { if (workPeriod == null) model.load() }
     LaunchedEffect(model.train?.id) {
+        if (workPeriod != null) return@LaunchedEffect
         val id = model.train?.id ?: return@LaunchedEffect
         while (true) {
             val certificate = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -2667,6 +2697,7 @@ internal fun rememberProfileModel(
     }
     // Журнал поезда меняют и другие экраны (раздел «Поезд», фоновая запись): профиль и карта читают его заново.
     LaunchedEffect(model, model.train?.id) {
+        if (workPeriod != null) return@LaunchedEffect
         while (true) {
             model.refreshJournal()
             kotlinx.coroutines.delay(2_000)
@@ -2677,7 +2708,9 @@ internal fun rememberProfileModel(
     LaunchedEffect(model.loaded, model.stopNames) { model.prefetchLeg() }
     LaunchedEffect(model.section, model.stopPoints) { model.projectLegStations() }
     LaunchedEffect(fix, speedKmh, fixAtMs, model.loaded) {
-        model.onFix(fix, speedKmh, if (fixAtMs > 0) fixAtMs else System.currentTimeMillis())
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            model.onFix(fix, speedKmh, if (fixAtMs > 0) fixAtMs else System.currentTimeMillis())
+        }
     }
     return model
 }

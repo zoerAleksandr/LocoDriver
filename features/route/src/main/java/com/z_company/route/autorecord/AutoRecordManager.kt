@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -135,6 +136,7 @@ class AutoRecordManager(
      * Работает в фоне и без согласия №1 (координаты никуда не пишутся, в журнал идут время, скорость и км/пикет); null - выключено.
      */
     private val restrictionRecorder: RestrictionJournalRecorder? = null,
+    private val brakeCertificates: com.z_company.domain.brake.storage.BrakeCertificateUseCase? = null,
 ) {
     private val _state = MutableStateFlow(AutoRecordState())
     val state: StateFlow<AutoRecordState> = _state.asStateFlow()
@@ -165,9 +167,20 @@ class AutoRecordManager(
     private var expiryJob: Job? = null
     private var targetWatchJob: Job? = null
     @Volatile private var routesForGpsSession: List<com.z_company.domain.entities.route.Route> = emptyList()
-    @Volatile private var workSessionOwnerKey: String? = null
-    private var workSessionExpiryJob: Job? = null
-    private var workSessionExpiryKey: String? = null
+    private val profileSessionLock = Any()
+    private var profileVoiceSession: ProfileVoiceSession? = null
+
+    private class ProfileVoiceSession(
+        val routeId: String,
+        val model: com.z_company.route.component.servicephase.ProfileModel,
+        val sessionScope: CoroutineScope,
+        var endAtMs: Long?,
+        var attachedToMap: Boolean = false,
+        var backgroundStarted: Boolean = false,
+        var gpsOwnerStarted: Boolean = false,
+        var expiryJob: Job? = null,
+        var backgroundJob: Job? = null,
+    )
 
     /** Был ли у цели на момент первого наблюдения уже записан приход на конечную: тогда по нему не выключаемся. */
     private var terminalBaseline: Pair<String, Boolean>? = null
@@ -203,6 +216,18 @@ class AutoRecordManager(
             routeUseCase.getListRoutesAsFlow().catch { }.collect { routes ->
                 routesForGpsSession = routes
                 reconcileWorkSessionGps(routes)
+            }
+        }
+        scope.launch(Dispatchers.Default) {
+            GpsRecorder.points.collect { point ->
+                val session = synchronized(profileSessionLock) {
+                    profileVoiceSession?.takeIf { it.backgroundStarted && !it.attachedToMap }
+                } ?: return@collect
+                session.model.onFix(
+                    com.z_company.domain.util.GeoFix(point.latitude, point.longitude, point.accuracyM),
+                    point.speedKmh,
+                    point.timeMs,
+                )
             }
         }
     }
@@ -392,57 +417,141 @@ class AutoRecordManager(
         begin(until, resume = true)
     }
 
-    /** GPS and profile tools follow the active route across screens and while the app is backgrounded. */
-    @Synchronized
-    private fun reconcileWorkSessionGps(routes: List<com.z_company.domain.entities.route.Route>) {
-        val active = routes.findCurrentRoute(nowMs(), settings)
-        val endAt = active?.basicData?.timeEndWork
-        val valid = active != null && com.z_company.domain.track.WorkSessionPolicy.isActive(endAt, nowMs())
-        val nextKey = active?.takeIf { valid }?.let { "${it.basicData.id}:${endAt ?: 0L}" }
-        if (nextKey == workSessionOwnerKey && (nextKey == null || GpsRecorder.isRunning.value)) return
-        if (nextKey == null) {
-            workSessionExpiryJob?.cancel()
-            workSessionExpiryJob = null
-            workSessionExpiryKey?.substringBefore(':')?.let { com.z_company.route.component.servicephase.ProfileSessionStore(context).clear(it) }
-            workSessionExpiryKey = null
-            workSessionOwnerKey?.substringBefore(':')?.takeIf { it != workSessionExpiryKey }
-                ?.let { com.z_company.route.component.servicephase.ProfileSessionStore(context).clear(it) }
-            if (workSessionOwnerKey != null) GpsRecorder.stopWorkSession(context)
-            workSessionOwnerKey = null
-            return
-        }
-        val nextRouteId = active!!.basicData.id
-        if (nextKey != workSessionExpiryKey) {
-            val previousRouteId = workSessionExpiryKey?.substringBefore(':')
-            if (previousRouteId != null && previousRouteId != nextRouteId) {
-                com.z_company.route.component.servicephase.ProfileSessionStore(context).clear(previousRouteId)
+    /** One ProfileModel instance belongs to a work route, not to the lifetime of the map composition. */
+    internal fun obtainProfileModel(
+        routeId: String?,
+        fallbackScope: CoroutineScope,
+        create: (CoroutineScope) -> com.z_company.route.component.servicephase.ProfileModel,
+    ): com.z_company.route.component.servicephase.ProfileModel {
+        if (routeId.isNullOrBlank()) return create(fallbackScope)
+        synchronized(profileSessionLock) {
+            profileVoiceSession?.takeIf { it.routeId == routeId }?.let { return it.model }
+            profileVoiceSession?.let { old ->
+                old.backgroundJob?.cancel()
+                old.expiryJob?.cancel()
+                old.sessionScope.coroutineContext[Job]?.cancel()
+                old.model.shutdownVoice()
             }
-            workSessionExpiryJob?.cancel()
-            workSessionExpiryKey = nextKey
-            workSessionExpiryJob = endAt?.let { end ->
-                scope.launch {
-                    delay((end - nowMs()).coerceAtLeast(1L))
-                    synchronized(this@AutoRecordManager) {
-                        if (workSessionExpiryKey == nextKey) {
-                            com.z_company.route.component.servicephase.ProfileSessionStore(context).clear(nextRouteId)
-                            if (workSessionOwnerKey == nextKey) GpsRecorder.stopWorkSession(context)
-                            if (workSessionOwnerKey == nextKey) workSessionOwnerKey = null
-                            workSessionExpiryKey = null
+            val sessionJob = kotlinx.coroutines.SupervisorJob(scope.coroutineContext[Job])
+            val sessionScope = CoroutineScope(scope.coroutineContext + sessionJob)
+            val model = create(sessionScope)
+            profileVoiceSession = ProfileVoiceSession(routeId, model, sessionScope, null)
+            return model
+        }
+    }
+
+    /** Start route-scoped GPS and voice when the user first opens a map during the active work route. */
+    internal fun activateProfileVoiceSession(
+        period: com.z_company.route.component.servicephase.ProfileWorkPeriod,
+        model: com.z_company.route.component.servicephase.ProfileModel,
+    ) {
+        if (!com.z_company.domain.track.WorkSessionPolicy.isActive(period.endAtMs, nowMs())) return
+        val session = synchronized(profileSessionLock) {
+            profileVoiceSession?.takeIf { it.routeId == period.routeId && it.model === model }?.apply {
+                attachedToMap = true
+                endAtMs = period.endAtMs
+            }
+        } ?: return
+        scope.launch(Dispatchers.Default) {
+            val route = runCatching { currentRoute() }.getOrNull()
+            if (route?.basicData?.id != period.routeId || !com.z_company.domain.track.WorkSessionPolicy.isActive(period.endAtMs, nowMs())) {
+                detachProfileVoiceSession(period.routeId, model)
+                session.sessionScope.launch {
+                    if (!model.loaded) runCatching { model.load() }
+                    runCatching { model.followWorkPeriod(period) }
+                }
+                return@launch
+            }
+            val needsGpsOwner = GpsPermissions.hasLocation(context) && synchronized(profileSessionLock) {
+                if (profileVoiceSession !== session || session.gpsOwnerStarted) false
+                else { session.gpsOwnerStarted = true; true }
+            }
+            if (needsGpsOwner) {
+                runCatching { GpsRecorder.startWorkSession(context, period.endAtMs) }
+                    .onFailure {
+                        synchronized(profileSessionLock) { if (profileVoiceSession === session) session.gpsOwnerStarted = false }
+                        it.sendToSentry("AutoRecordManager", "profileVoiceGpsStart")
+                    }
+            }
+            scheduleProfileSessionExpiry(session, period)
+            val initialize = synchronized(profileSessionLock) {
+                if (profileVoiceSession !== session || session.backgroundStarted) false
+                else { session.backgroundStarted = true; true }
+            }
+            if (initialize) {
+                session.sessionScope.launch {
+                    runCatching { model.load() }
+                    runCatching { model.followWorkPeriod(period) }
+                }
+                session.backgroundJob = session.sessionScope.launch(Dispatchers.Default) {
+                    while (isActive && synchronized(profileSessionLock) { profileVoiceSession === session }) {
+                        runCatching {
+                            model.ensureLeg()
+                            model.ensureRestrictionLeg()
+                            model.prefetchLeg()
+                            model.projectLegStations()
+                            model.refreshJournal()
+                            val trainId = model.train?.id
+                            if (trainId != null) {
+                                brakeCertificates?.let { certificateUseCase ->
+                                    runCatching { certificateUseCase.loadForTrain(trainId) }
+                                        .onSuccess { model.setSpeedCertificate(trainId, it) }
+                                }
+                            }
                         }
+                        delay(2_000L)
                     }
                 }
             }
         }
-        if (!GpsPermissions.hasLocation(context)) return
-        val previousRouteId = workSessionOwnerKey?.substringBefore(':')
-        if (previousRouteId != null && previousRouteId != nextRouteId) {
-            com.z_company.route.component.servicephase.ProfileSessionStore(context).clear(previousRouteId)
+    }
+
+    internal fun detachProfileVoiceSession(
+        routeId: String?,
+        model: com.z_company.route.component.servicephase.ProfileModel,
+    ) {
+        if (routeId == null) return
+        synchronized(profileSessionLock) {
+            profileVoiceSession?.takeIf { it.routeId == routeId && it.model === model }?.attachedToMap = false
         }
-        runCatching { GpsRecorder.startWorkSession(context, endAt) }
-            .onSuccess {
-                workSessionOwnerKey = nextKey
-            }
-            .onFailure { it.sendToSentry("AutoRecordManager", "workSessionGpsStart") }
+    }
+
+    private fun scheduleProfileSessionExpiry(
+        session: ProfileVoiceSession,
+        period: com.z_company.route.component.servicephase.ProfileWorkPeriod,
+    ) {
+        session.expiryJob?.cancel()
+        val endAt = period.endAtMs ?: return
+        session.expiryJob = session.sessionScope.launch {
+            delay((endAt - nowMs()).coerceAtLeast(1L))
+            stopProfileVoiceSession(period.routeId)
+        }
+    }
+
+    private fun stopProfileVoiceSession(routeId: String) {
+        val old = synchronized(profileSessionLock) {
+            profileVoiceSession?.takeIf { it.routeId == routeId }?.also { profileVoiceSession = null }
+        } ?: return
+        old.backgroundJob?.cancel()
+        old.expiryJob?.cancel()
+        old.sessionScope.coroutineContext[Job]?.cancel()
+        old.model.shutdownVoice()
+        com.z_company.route.component.servicephase.ProfileSessionStore(context).clear(routeId)
+        GpsRecorder.stopWorkSession(context)
+    }
+
+    /** GPS remains owned only while a map-started voice session belongs to the current work route. */
+    @Synchronized
+    private fun reconcileWorkSessionGps(routes: List<com.z_company.domain.entities.route.Route>) {
+        val active = routes.findCurrentRoute(nowMs(), settings)
+        val session = synchronized(profileSessionLock) { profileVoiceSession }
+        if (session != null && (active?.basicData?.id != session.routeId ||
+                !com.z_company.domain.track.WorkSessionPolicy.isActive(active?.basicData?.timeEndWork, nowMs()))) {
+            stopProfileVoiceSession(session.routeId)
+        } else if (session != null && session.gpsOwnerStarted && GpsPermissions.hasLocation(context) && !GpsRecorder.isRunning.value) {
+            runCatching { GpsRecorder.startWorkSession(context, session.endAtMs) }
+                .onFailure { it.sendToSentry("AutoRecordManager", "profileVoiceGpsRestart") }
+        }
     }
 
     /**

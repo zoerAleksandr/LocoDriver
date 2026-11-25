@@ -88,4 +88,38 @@ class PermanentSpeedChangeTest {
         assertEquals(emptyList(), permanentSpeedChanges(speeds, "4", PermanentSpeedCategory.FREIGHT, 3.0, false))
         assertEquals(emptyList(), permanentSpeedChanges(speeds, "3", PermanentSpeedCategory.PASSENGER, 3.0, false))
     }
+
+    @Test fun currentSpeedChangesOnlyAfterTailClearsThePreviousRangeInEitherDirection() {
+        val forwardSpeeds = listOf(
+            PermanentSpeedRange("3", 0.0, 1.0, freight = 80),
+            PermanentSpeedRange("3", 1.0, 2.0, freight = 60),
+            PermanentSpeedRange("3", 2.0, 3.0, freight = 90),
+        )
+        val beforeFirstTailCrossing = trainSpeedEvaluationKm(1.2, 0.5, 1)!!
+        val afterFirstTailCrossing = trainSpeedEvaluationKm(1.5, 0.5, 1)!!
+        assertEquals(80, permanentSpeedForOccupiedRange(forwardSpeeds, "3", PermanentSpeedCategory.FREIGHT, beforeFirstTailCrossing, beforeFirstTailCrossing))
+        assertEquals(60, permanentSpeedForOccupiedRange(forwardSpeeds, "3", PermanentSpeedCategory.FREIGHT, afterFirstTailCrossing, afterFirstTailCrossing))
+
+        val beforeSecondTailCrossing = trainSpeedEvaluationKm(2.2, 0.5, 1)!!
+        val afterSecondTailCrossing = trainSpeedEvaluationKm(2.5, 0.5, 1)!!
+        assertEquals(60, permanentSpeedForOccupiedRange(forwardSpeeds, "3", PermanentSpeedCategory.FREIGHT, beforeSecondTailCrossing, beforeSecondTailCrossing))
+        assertEquals(90, permanentSpeedForOccupiedRange(forwardSpeeds, "3", PermanentSpeedCategory.FREIGHT, afterSecondTailCrossing, afterSecondTailCrossing))
+
+        val reverse = listOf(
+            PermanentSpeedRange("3", 0.0, 1.0, freight = 60),
+            PermanentSpeedRange("3", 1.0, 2.0, freight = 80),
+        )
+        val beforeReverseTailCrossing = trainSpeedEvaluationKm(0.8, 0.5, -1)!!
+        val afterReverseTailCrossing = trainSpeedEvaluationKm(0.5, 0.5, -1)!!
+        assertEquals(80, permanentSpeedForOccupiedRange(reverse, "3", PermanentSpeedCategory.FREIGHT, beforeReverseTailCrossing, beforeReverseTailCrossing))
+        assertEquals(60, permanentSpeedForOccupiedRange(reverse, "3", PermanentSpeedCategory.FREIGHT, afterReverseTailCrossing, afterReverseTailCrossing))
+    }
+
+    @Test fun speedChangeDistanceAlwaysIncludesTrainLength() {
+        val up = PermanentSpeedChange(10.0, 60, 80)
+        val down = PermanentSpeedChange(10.0, 80, 60)
+        assertEquals(0.8, permanentSpeedChangeDistanceKm(up, 9.7, 1, 0.5)!!, 1e-6)
+        assertEquals(0.8, permanentSpeedChangeDistanceKm(down, 9.7, 1, 0.5)!!, 1e-6)
+        assertEquals(0.8, permanentSpeedChangeDistanceKm(up, 10.3, -1, 0.5)!!, 1e-6)
+    }
 }

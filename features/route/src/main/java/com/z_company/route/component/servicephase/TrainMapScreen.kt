@@ -100,6 +100,7 @@ import com.z_company.domain.util.RailRefetch
 import com.z_company.domain.util.MapLabelItem
 import com.z_company.route.viewmodel.TrainFormViewModel
 import com.z_company.repository.remote_rest.tracks.SectionProfileRepository
+import org.koin.compose.koinInject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -308,6 +309,12 @@ internal fun TrainMapScreen(
             legEnds = leg?.endNames,
             workPeriod = profileWorkPeriod,
         )
+        val profileSessionManager: com.z_company.route.autorecord.AutoRecordManager = koinInject()
+        LaunchedEffect(profileModel, profileWorkPeriod, viewOnly) {
+            if (!viewOnly && profileWorkPeriod != null) {
+                profileSessionManager.activateProfileVoiceSession(profileWorkPeriod, profileModel)
+            }
+        }
         profileModel.notice?.let { notice ->
             com.z_company.route.component.AppAlertDialog(
                 onDismissRequest = { profileModel.notice = null },
