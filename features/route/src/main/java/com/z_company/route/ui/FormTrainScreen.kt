@@ -1970,29 +1970,30 @@ fun FormTrainScreen(
                                     }
 
                                     // Справа: play/pause
-                                        OutlinedButton(
-                                            onClick = { askLocation { viewModel.onGoClicked() } },
-                                            shape = com.z_company.route.autorecord.AutoRecordStyle.shape,
-                                            border = BorderStroke(
-                                                width = 1.dp,
-                                                color = if (nextIsDeparture) MaterialTheme.colorScheme.surfaceContainerLow
+                                    OutlinedButton(
+                                        modifier = Modifier.height(com.z_company.route.autorecord.AutoRecordStyle.height),
+                                        onClick = { askLocation { viewModel.onGoClicked() } },
+                                        shape = com.z_company.route.autorecord.AutoRecordStyle.shape,
+                                        border = BorderStroke(
+                                            width = 1.dp,
+                                            color = if (nextIsDeparture) MaterialTheme.colorScheme.surfaceContainerLow
+                                            else MaterialTheme.colorScheme.surfaceContainerHigh
+                                        )
+                                    ) {
+                                        AnimatedContent(targetState = nextIsDeparture) {
+                                            val icon =
+                                                if (it) com.z_company.route.R.drawable.play_arrow_24px
+                                                else com.z_company.route.R.drawable.pause_24px
+                                            Icon(
+                                                painter = painterResource(icon),
+                                                contentDescription = null,
+                                                tint = if (it) MaterialTheme.colorScheme.surfaceContainerLow
                                                 else MaterialTheme.colorScheme.surfaceContainerHigh
                                             )
-                                        ) {
-                                            AnimatedContent(targetState = nextIsDeparture) {
-                                                val icon =
-                                                    if (it) com.z_company.route.R.drawable.play_arrow_24px
-                                                    else com.z_company.route.R.drawable.pause_24px
-                                                Icon(
-                                                    painter = painterResource(icon),
-                                                    contentDescription = null,
-                                                    tint = if (it) MaterialTheme.colorScheme.surfaceContainerLow
-                                                    else MaterialTheme.colorScheme.surfaceContainerHigh
-                                                )
-                                            }
                                         }
                                     }
                                 }
+                            }
 
                             val autoGnss by autoRecordManager.gnssQuality.collectAsState()
                             com.z_company.route.autorecord.AutoGnssNotice(
