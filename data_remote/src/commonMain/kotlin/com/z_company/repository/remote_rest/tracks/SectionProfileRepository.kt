@@ -83,10 +83,12 @@ data class OfflineSectionInfo(val updatedAt: Double, val axisHash: String, val b
 class SectionProfileRepository(
     private val api: AdvisorApi,
     private val cache: SectionProfileCache,
+    private val hasOfflineMap: suspend (String) -> Boolean = { false },
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val lock = Mutex()
     private val memory = HashMap<String, Pair<Double, SectionProfile>>()
+    private val pendingAxisUpdates = HashMap<String, DownloadedProfile>()
     private var index: List<AdvisorSectionSummaryDto>? = null
     private var graphMem: SectionGraph? = null
     private var graphFetchedAt: kotlin.time.TimeMark? = null
@@ -139,27 +141,45 @@ class SectionProfileRepository(
     }
 
     /** Участок целиком; null - нет ни в кэше, ни на сервере, либо у него нет геометрии. */
-    suspend fun section(id: String, refresh: Boolean = true): SectionProfile? = lock.withLock {
+    suspend fun section(id: String, refresh: Boolean = true): SectionProfile? =
+        section(id, refresh, offlineDownload = false)
+
+    private suspend fun section(id: String, refresh: Boolean, offlineDownload: Boolean): SectionProfile? = lock.withLock {
         val summary = loadIndexLocked(refresh).firstOrNull { it.id == id }
         val inMem = memory[id]
-        if (inMem != null && (summary == null || inMem.first == summary.updatedAt)) return inMem.second
+        if (!offlineDownload && inMem != null && (summary == null || inMem.first >= summary.updatedAt)) return inMem.second
         if (summary != null && unusable[id] == summary.updatedAt) return null
         val cached = readCached(id)
-        if (cached != null && (summary == null || cached.first == summary.updatedAt)) {
+        if (cached != null && (summary == null || cached.first >= summary.updatedAt)) {
             memory[id] = cached
             return cached.second
         }
         // Кэш устарел (у списка `updatedAt` новее) или его нет - качаем независимо от [refresh]: список уже обновлён,
         // и дополнения автора участка должны доходить до карты. Сбой сети - остаётся прежний кэш.
-        val fresh = download(id)
+        val downloaded = fetchProfile(id, summary?.updatedAt)
         if (invalidAlternatives.remove(id)) {
             memory.remove(id)
             return null
         }
+        val needsOfflineMap = !offlineDownload && downloaded != null &&
+            downloaded.profile.axisHash != cached?.second?.axisHash &&
+            (cached != null || cache.sizeBytes(id) > 0) && shouldPreserveOfflineProfile(id)
+        val fresh = when {
+            downloaded == null || (summary != null && downloaded.dto.updatedAt < summary.updatedAt) -> null
+            needsOfflineMap -> {
+                pendingAxisUpdates[id] = downloaded
+                null
+            }
+            offlineDownload -> saveProfile(downloaded)
+            else -> runCatching { saveProfile(downloaded) }.getOrElse {
+                downloaded.dto.updatedAt to downloaded.profile
+            }
+        }
+        if (offlineDownload && fresh == null) return null
         val result = fresh ?: cached
         result?.let { memory[id] = it }
         result?.let { (version, profile) ->
-            if (summary != null && version != summary.updatedAt) profile.withoutStalePermanentSpeeds() else profile
+            if (summary != null && version < summary.updatedAt) profile.withoutStalePermanentSpeeds() else profile
         }
     }
 
@@ -167,7 +187,15 @@ class SectionProfileRepository(
     suspend fun cached(id: String): SectionProfile? = lock.withLock {
         val entry = memory[id] ?: readCached(id)?.also { memory[id] = it } ?: return@withLock null
         val summary = loadIndexLocked(false).firstOrNull { it.id == id }
-        if (summary != null && entry.first != summary.updatedAt) entry.second.withoutStalePermanentSpeeds() else entry.second
+        if (summary != null && entry.first < summary.updatedAt) entry.second.withoutStalePermanentSpeeds() else entry.second
+    }
+
+    private suspend fun shouldPreserveOfflineProfile(id: String): Boolean = try {
+        hasOfflineMap(id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        true
     }
 
     /** Keep the usable cached profile, but never expose speeds known to have been superseded. */
@@ -230,17 +258,68 @@ class SectionProfileRepository(
         loadIndex(refresh).mapNotNull { runCatching { section(it.id, refresh = false) }.getOrNull() }
 
     /**
-     * Синхронизация профилей участков (в общей синхронизации приложения): обновить список, перекачать уже сохранённые участки,
-     * изменившиеся на сервере (сравнение `updatedAt` списка с сохранённым), убрать с диска снятые с публикации.
+     * Обновить список и изменившиеся профили. [downloadedIds] указывает участки, выбранные по офлайн-карте;
+     * без него обновляются профили из кэша. Новый профиль сохраняется только после [prepareMap].
      * true - сервер ответил; false - сети нет (кэш не тронут). Сбой одного участка не мешает остальным.
      */
-    suspend fun syncAll(): Boolean {
-        val fresh = runCatching { api.sections() }.getOrNull() ?: return false
+    suspend fun syncAll(
+        downloadedIds: Set<String>? = null,
+        prepareMap: suspend (SectionProfile) -> Boolean = { true },
+        commitMap: suspend (SectionProfile) -> Unit = {},
+    ): Boolean {
+        val fresh = try {
+            withTimeoutOrNull(INDEX_TIMEOUT_MS) { api.sections() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return false
         lock.withLock { storeIndexLocked(fresh) }
-        // Только участки, уже сохранённые на этом телефоне: новые по-прежнему качаются по положению (габарит, квоты сервера).
-        fresh.filter { it.hasGeometry && readCached(it.id) != null }.forEach { runCatching { section(it.id, refresh = false) } }
+        for (summary in fresh) {
+            if (!summary.hasGeometry || (downloadedIds != null && summary.id !in downloadedIds)) continue
+            try {
+                syncProfile(summary, downloadedIds != null, prepareMap, commitMap)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Старый профиль и его карта остаются доступны. Остальные участки можно обновить.
+            }
+        }
         cleanUp()
         return true
+    }
+
+    private suspend fun syncProfile(
+        summary: AdvisorSectionSummaryDto,
+        restoreMissing: Boolean,
+        prepareMap: suspend (SectionProfile) -> Boolean,
+        commitMap: suspend (SectionProfile) -> Unit,
+    ) {
+        val id = summary.id
+        val (downloaded, profile) = lock.withLock {
+            val cached = readCached(id)
+            if (cached != null && cached.first >= summary.updatedAt) return@withLock null to cached.second
+            if ((cached == null && !restoreMissing) || unusable[id] == summary.updatedAt) return
+            val fresh = fetchProfile(id, summary.updatedAt)
+            if (invalidAlternatives.remove(id)) memory.remove(id)
+            if (fresh == null || fresh.dto.updatedAt < summary.updatedAt) return
+            fresh to fresh.profile
+        }
+        if (!prepareMap(profile)) return
+        val saved = lock.withLock {
+            val published = index?.firstOrNull { it.id == id && it.hasGeometry } ?: return@withLock false
+            val version = downloaded?.dto?.updatedAt ?: summary.updatedAt
+            if (published.updatedAt > version || unusable[id] == version) return@withLock false
+            if (downloaded != null) {
+                val current = readCached(id)
+                if (current != null && current.first > downloaded.dto.updatedAt) return@withLock false
+                memory[id] = saveProfile(downloaded)
+            } else if (readCached(id)?.second?.axisHash != profile.axisHash) {
+                return@withLock false
+            }
+            true
+        }
+        if (saved) commitMap(profile)
     }
 
     /**
@@ -277,7 +356,13 @@ class SectionProfileRepository(
             pausedUntil = null
             unusable.remove(id)
         }
-        val profile = runCatching { section(id, refresh = false) }.getOrNull()
+        val profile = try {
+            section(id, refresh = false, offlineDownload = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return OfflineDownloadResult.FAILED
+        }
         return when {
             profile != null -> OfflineDownloadResult.OK
             rateLimited -> OfflineDownloadResult.RATE_LIMITED
@@ -290,6 +375,7 @@ class SectionProfileRepository(
     /** Убрать участок с телефона (освободить место). Список участков не трогается: его можно скачать снова. */
     suspend fun removeOffline(id: String) = lock.withLock {
         memory.remove(id)
+        pendingAxisUpdates.remove(id)
         cache.remove(id)
     }
 
@@ -316,6 +402,8 @@ class SectionProfileRepository(
 
     private fun storeIndexLocked(fresh: List<AdvisorSectionSummaryDto>) {
         index = fresh
+        val versions = fresh.associate { it.id to it.updatedAt }
+        pendingAxisUpdates.entries.removeAll { (id, pending) -> versions[id] != pending.dto.updatedAt }
         indexFetchedAt = kotlin.time.TimeSource.Monotonic.markNow()
         runCatching { cache.saveIndex(json.encodeToString(ListSerializer(AdvisorSectionSummaryDto.serializer()), fresh)) }
     }
@@ -352,7 +440,10 @@ class SectionProfileRepository(
     var deviceRejected: Boolean = false
         private set
 
-    private suspend fun download(id: String): Pair<Double, SectionProfile>? {
+    private data class DownloadedProfile(val dto: AdvisorSectionDto, val profile: SectionProfile)
+
+    private suspend fun fetchProfile(id: String, version: Double?): DownloadedProfile? {
+        pendingAxisUpdates[id]?.takeIf { it.dto.updatedAt == version }?.let { return it }
         // Пауза после 429/отказа устройства: сети не трогаем, остаётся то, что в кэше. Флаги уже выставлены при отказе.
         pausedUntil?.let { if (!it.hasPassedNow()) return null else pausedUntil = null }
         failedUntil[id]?.let { if (!it.hasPassedNow()) return null }
@@ -387,8 +478,14 @@ class SectionProfileRepository(
             return null
         }
         val profile = withContext(Dispatchers.Default) { toProfile(dto) } ?: run { unusable[id] = dto.updatedAt; return null }
-        runCatching { cache.save(id, json.encodeToString(AdvisorSectionDto.serializer(), dto)) }
-        return dto.updatedAt to profile
+        return DownloadedProfile(dto, profile)
+    }
+
+    private fun saveProfile(downloaded: DownloadedProfile): Pair<Double, SectionProfile> {
+        val dto = downloaded.dto
+        cache.save(dto.id, json.encodeToString(AdvisorSectionDto.serializer(), dto))
+        pendingAxisUpdates.remove(dto.id)
+        return dto.updatedAt to downloaded.profile
     }
 
     private fun toProfile(d: AdvisorSectionDto, strictMarks: Boolean = false): SectionProfile? {

@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
@@ -321,8 +322,13 @@ object MapTilePrefetch {
                 data class Candidate(val metadata: PackMetadata, val bytes: Long)
                 val result = ConcurrentHashMap<String, ConcurrentHashMap<String, ConcurrentHashMap<String, Candidate>>>()
                 val left = AtomicInteger(candidates.size)
+                val failed = java.util.concurrent.atomic.AtomicBoolean()
                 fun completeOne() {
                     if (left.decrementAndGet() == 0 && cont.isActive) {
+                        if (failed.get()) {
+                            cont.resumeWithException(OfflineTilePackFailure("Не удалось проверить сохранённые карты"))
+                            return
+                        }
                         cont.resume(result.mapValues { entry ->
                             OfflineTilePacks(entry.value.mapValues { axis ->
                                 axis.value.mapValues { it.value.bytes }
@@ -344,13 +350,16 @@ object MapTilePrefetch {
                             completeOne()
                         }
 
-                        override fun onError(error: String?) = completeOne()
+                        override fun onError(error: String?) {
+                            failed.set(true)
+                            completeOne()
+                        }
                     })
                 }
             }
 
             override fun onError(error: String) {
-                if (cont.isActive) cont.resume(emptyMap())
+                if (cont.isActive) cont.resumeWithException(OfflineTilePackFailure("Не удалось прочитать сохранённые карты"))
             }
         })
     }

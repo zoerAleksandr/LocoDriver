@@ -268,11 +268,18 @@ val repositoryModule = module {
     single {
         // Участки отдаются только вошедшему пользователю: токен берём из защищённого хранилища на каждый запрос.
         bindAdvisorToken(get(), androidContext())
+        val context = androidContext()
         com.z_company.repository.remote_rest.tracks.SectionProfileRepository(
             api = RemoteRestClient.advisorApi,
             cache = get(),
+            hasOfflineMap = { id ->
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    com.z_company.route.util.MapTilePrefetch.downloadedPacks(context).containsKey(id)
+                }
+            },
         )
     }
+    single { com.z_company.route.util.OfflineSectionUpdates(androidContext(), get()) }
     single {
         bindAdvisorToken(get(), androidContext())
         com.z_company.repository.remote_rest.tracks.AltitudeContributor(
@@ -395,7 +402,7 @@ val repositoryModule = module {
             partnerRepository = get(),
             remoteRestApi = get(),
             brakeCertificates = get(),
-            sectionProfiles = get(),
+            refreshOfflineSections = get<com.z_company.route.util.OfflineSectionUpdates>()::requestRefresh,
             clientPlatform = "android",
             clientVersion = BuildConfig.VERSION_NAME,
         )

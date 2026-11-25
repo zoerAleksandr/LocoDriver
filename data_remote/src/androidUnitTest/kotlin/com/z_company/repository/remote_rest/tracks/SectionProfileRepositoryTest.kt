@@ -23,6 +23,7 @@ private class MemProfileCache : SectionProfileCache {
 
 private class ProfileApi : AdvisorApi {
     var updatedAt = 1000.0
+    var axisHash = "h1"
     var offline = false
     var sectionCalls = 0
 
@@ -40,7 +41,7 @@ private class ProfileApi : AdvisorApi {
         val near = if (withBox) listOf(55.0, 37.0, 55.02, 37.0) else null
         val far = if (withBox) listOf(10.0, 10.0, 10.1, 10.0) else null
         return listOf(
-            AdvisorSectionSummaryDto("s1", true, "h1", "А — Б", "А", "Б", 2.0, 1, 2, updatedAt, near),
+            AdvisorSectionSummaryDto("s1", true, axisHash, "А — Б", "А", "Б", 2.0, 1, 2, updatedAt, near),
             AdvisorSectionSummaryDto("s2", true, "h2", "В — Г", "В", "Г", 2.0, 1, 2, updatedAt, far),
         ) + if (withEmptySection) listOf(AdvisorSectionSummaryDto("s3", false, null, "Д — Е", "Д", "Е", 0.0, 0, 1, updatedAt, null)) else emptyList()
     }
@@ -53,7 +54,7 @@ private class ProfileApi : AdvisorApi {
         sectionCalls++
         sectionCallsById[id] = (sectionCallsById[id] ?: 0) + 1
         return AdvisorSectionDto(
-            id = id, axisHash = "h1",
+            id = id, axisHash = axisHash,
             geometry = listOf(AdvisorGeoPointDto(0.0, 55.0, 37.0), AdvisorGeoPointDto(2.0, 55.02, 37.0)),
             name = "А — Б", fromStation = "А", toStation = "Б", lengthKm = 2.0, updatedAt = updatedAt,
             elements = listOf(AdvisorElementDto(0.0, 2.0, 3.0)),
@@ -187,6 +188,65 @@ class SectionProfileRepositoryTest {
 
         api.offline = true
         assertEquals(false, SectionProfileRepository(api, cache).syncAll())
+    }
+
+    @Test
+    fun sync_refreshes_downloaded_profiles_without_touching_automatic_cache() = runBlocking {
+        val api = ProfileApi()
+        val repo = SectionProfileRepository(api, MemProfileCache())
+        repo.section("s1")
+        repo.section("s2")
+
+        api.updatedAt = 3000.0
+        val committed = mutableListOf<String>()
+        assertTrue(repo.syncAll(downloadedIds = setOf("s1"), commitMap = { committed.add(it.id) }))
+        assertEquals(listOf("s1"), committed)
+        assertEquals(3000.0, repo.offlineSections().getValue("s1").updatedAt)
+        assertEquals(1000.0, repo.offlineSections().getValue("s2").updatedAt)
+        assertEquals(1, api.sectionCallsById["s2"])
+    }
+
+    @Test
+    fun sync_repairs_missing_map_even_when_profile_version_is_current() = runBlocking {
+        val api = ProfileApi()
+        val repo = SectionProfileRepository(api, MemProfileCache())
+        assertNotNull(repo.section("s1"))
+        val mapVersions = mutableListOf<String>()
+
+        assertTrue(repo.syncAll(
+            downloadedIds = setOf("s1"),
+            prepareMap = {
+                assertEquals("s1", it.id)
+                assertEquals("h1", it.axisHash)
+                true
+            },
+            commitMap = { mapVersions.add(it.axisHash) },
+        ))
+        assertEquals(listOf("h1"), mapVersions)
+        assertEquals(1, api.sectionCalls)
+    }
+
+    @Test
+    fun sync_keeps_previous_axis_until_its_replacement_map_is_ready() = runBlocking {
+        val api = ProfileApi()
+        val cache = MemProfileCache()
+        val repo = SectionProfileRepository(api, cache, hasOfflineMap = { true })
+        repo.section("s1")
+        api.updatedAt = 3000.0
+        api.axisHash = "new-axis"
+
+        assertTrue(repo.syncAll(downloadedIds = setOf("s1"), prepareMap = {
+            assertEquals("new-axis", it.axisHash)
+            assertEquals("h1", repo.cached("s1")?.axisHash)
+            false
+        }))
+        assertEquals("h1", repo.section("s1")?.axisHash)
+        assertEquals("h1", SectionProfileRepository(api, cache).cached("s1")?.axisHash)
+
+        assertTrue(repo.syncAll(downloadedIds = setOf("s1"), commitMap = {
+            assertEquals("new-axis", repo.cached("s1")?.axisHash)
+        }))
+        assertEquals("new-axis", SectionProfileRepository(api, cache).cached("s1")?.axisHash)
     }
 
     @Test

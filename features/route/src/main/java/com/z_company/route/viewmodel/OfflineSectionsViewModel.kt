@@ -7,15 +7,17 @@ import com.z_company.repository.remote_rest.tracks.OfflineDownloadResult
 import com.z_company.repository.remote_rest.tracks.OfflineSectionInfo
 import com.z_company.repository.remote_rest.tracks.SectionProfileRepository
 import com.z_company.route.util.MapTilePrefetch
+import com.z_company.route.util.OfflineSectionUpdates
 import com.z_company.route.util.OfflineTilePacks
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 enum class OfflineStatus { NOT_DOWNLOADED, READY, OUTDATED, DOWNLOADING }
@@ -55,19 +57,21 @@ data class OfflineSectionsState(
  * участок, у которого есть пак тайлов: профиль без карты (авто-кэш или прерванная загрузка) в «Скачано» не
  * попадает. Дальше экран «Профиль пути» и определение плеча работают по сохранённому без сети. Список участков и
  * метки версий - из того же репозитория, что и карта ([SectionProfileRepository]); скачанное, но устаревшее на
- * сервере помечается и обновляется кнопкой.
+ * сервере помечается и обновляется кнопкой или при общей синхронизации.
  */
 class OfflineSectionsViewModel(
     private val repo: SectionProfileRepository,
     private val app: android.content.Context,
+    updates: OfflineSectionUpdates,
 ) : ViewModel() {
     private val summaries = MutableStateFlow<List<SectionSummary>>(emptyList())
     private val offline = MutableStateFlow<Map<String, OfflineSectionInfo>>(emptyMap())
     /** Полностью скачанные паки: id участка -> хэш оси и размер. */
     private val packs = MutableStateFlow<Map<String, OfflineTilePacks>>(emptyMap())
     private val downloading = MutableStateFlow<Set<String>>(emptySet())
+    private var autoDownloadingId: String? = null
     /** Любое скачивание, обновление или удаление выполняется строго по одному. */
-    private val operationMutex = Mutex()
+    private val operationMutex = updates.operationMutex
     /** Решения по шторке мобильной сети: id участка -> «Скачать» (true) / «Отмена» (false). */
     private val tileDecisions = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     /** Отмена кнопкой в прогрессе - для сообщения «Скачивание отменено» вместо ошибки. */
@@ -75,24 +79,48 @@ class OfflineSectionsViewModel(
     private val _state = MutableStateFlow(OfflineSectionsState())
     val state: StateFlow<OfflineSectionsState> = _state.asStateFlow()
 
-    init { refresh() }
-
-    fun refresh() {
+    init {
         viewModelScope.launch {
-            _state.update { it.copy(loading = true) }
-            val needLogin = com.z_company.repository.remote_rest.RemoteRestClient.advisorBearerToken().isNullOrBlank()
-            if (needLogin) {
-                _state.update { it.copy(loading = false, needLogin = true) }
-                return@launch
+            val initialRefresh = updates.refresh.value
+            autoDownloadingId = initialRefresh.downloadingId
+            refresh(loadRemote = true)
+            var version = initialRefresh.version
+            updates.refresh.collect { update ->
+                autoDownloadingId = update.downloadingId
+                if (version != update.version) {
+                    version = update.version
+                    refresh(loadRemote = false)
+                } else {
+                    publish()
+                }
             }
-            // Сначала то, что на диске (мгновенно, без сети), затем обновление списка.
-            summaries.value = withContext(Dispatchers.Default) { repo.summaries(refresh = false) }
-            offline.value = withContext(Dispatchers.Default) { repo.offlineSections() }
-            packs.value = withContext(Dispatchers.Default) { runCatching { MapTilePrefetch.downloadedPacks(app) }.getOrDefault(emptyMap()) }
+        }
+    }
+
+    private suspend fun refresh(loadRemote: Boolean) {
+        val needLogin = com.z_company.repository.remote_rest.RemoteRestClient.advisorBearerToken().isNullOrBlank()
+        if (needLogin) {
+            _state.update { it.copy(loading = false, needLogin = true) }
+            return
+        }
+        // После фоновой загрузки достаточно перечитать сохранённые данные.
+        summaries.value = withContext(Dispatchers.Default) { repo.summaries(refresh = false) }
+        offline.value = withContext(Dispatchers.Default) { repo.offlineSections() }
+        refreshPacks()
+        if (loadRemote) {
             publish(loading = summaries.value.isEmpty())
-            val fresh = withContext(Dispatchers.Default) { repo.summaries(refresh = true) }
-            if (fresh.isNotEmpty()) summaries.value = fresh
-            publish(loading = false)
+            summaries.value = withContext(Dispatchers.Default) { repo.summaries(refresh = true) }
+        }
+        publish(loading = false)
+    }
+
+    private suspend fun refreshPacks() {
+        try {
+            packs.value = MapTilePrefetch.downloadedPacks(app)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Временная ошибка чтения карты не сбрасывает состояние скачанных участков.
         }
     }
 
@@ -130,17 +158,17 @@ class OfflineSectionsViewModel(
             if (!afterData(id)) return false
             val axisHash = repo.cached(id)?.axisHash ?: return false
             repo.commitOfflineReplace(id)
-            withContext(Dispatchers.Default) { runCatching { MapTilePrefetch.commit(app, id, axisHash) } }
+            runCatching { MapTilePrefetch.commit(app, id, axisHash) }
             committed = true
             offline.value = withContext(Dispatchers.Default) { repo.offlineSections() }
-            packs.value = withContext(Dispatchers.Default) {
-                runCatching { MapTilePrefetch.downloadedPacks(app) }.getOrDefault(packs.value)
-            }
+            refreshPacks()
             return true
         } finally {
             if (!committed) {
-                repo.rollbackOfflineReplace(id)
-                offline.value = withContext(Dispatchers.Default) { repo.offlineSections() }
+                withContext(NonCancellable + Dispatchers.Default) {
+                    repo.rollbackOfflineReplace(id)
+                    offline.value = repo.offlineSections()
+                }
             }
             publish()
         }
@@ -220,7 +248,7 @@ class OfflineSectionsViewModel(
         }
         finished = true
         if (ok) {
-            packs.value = withContext(Dispatchers.Default) { runCatching { MapTilePrefetch.downloadedPacks(app) }.getOrDefault(packs.value) }
+            refreshPacks()
             _state.update { it.copy(tileProgress = null, message = "Участок и обе темы карты сохранены на телефоне") }
         } else {
             val byUser = cancelRequested.remove(section.id)
@@ -278,7 +306,7 @@ class OfflineSectionsViewModel(
             }
             try {
                 withContext(Dispatchers.Default) { repo.removeOffline(id) }
-                withContext(Dispatchers.Default) { runCatching { MapTilePrefetch.delete(app, id) } }
+                runCatching { MapTilePrefetch.delete(app, id) }
                 offline.value = withContext(Dispatchers.Default) { repo.offlineSections() }
                 packs.value = packs.value - id
                 publish()
@@ -319,7 +347,7 @@ class OfflineSectionsViewModel(
             val pack = tiles[s.id]
             val matchingPackBytes = info?.let { pack?.bytesFor(it.axisHash) }
             val status = when {
-                s.id in busyIds -> OfflineStatus.DOWNLOADING
+                s.id in busyIds || s.id == autoDownloadingId -> OfflineStatus.DOWNLOADING
                 info == null -> OfflineStatus.NOT_DOWNLOADED
                 pack == null -> OfflineStatus.NOT_DOWNLOADED
                 matchingPackBytes == null -> OfflineStatus.OUTDATED
@@ -330,11 +358,13 @@ class OfflineSectionsViewModel(
         }
         val q = _state.value.query.trim().lowercase()
         val only = _state.value.onlyDownloaded
+        val savedStatuses = setOf(OfflineStatus.READY, OfflineStatus.OUTDATED)
+        val savedIds = all.filter { it.status in savedStatuses || it.id == autoDownloadingId }.map { it.id }.toSet()
         // Порядок только по названию: скачанный участок не «убегает» из-под пальца в другую часть списка.
         val shown = all
             .filter {
                 (q.isEmpty() || it.title.lowercase().contains(q)) &&
-                    (!only || it.status == OfflineStatus.READY || it.status == OfflineStatus.OUTDATED)
+                    (!only || it.id in savedIds)
             }
             .sortedBy { it.title }
         _state.update {
@@ -342,7 +372,7 @@ class OfflineSectionsViewModel(
                 loading = loading,
                 needLogin = false,
                 items = shown,
-                downloadedCount = all.count { i -> i.status == OfflineStatus.READY || i.status == OfflineStatus.OUTDATED },
+                downloadedCount = savedIds.size,
                 outdatedCount = all.count { i -> i.status == OfflineStatus.OUTDATED },
                 totalBytes = all.sumOf { i -> if (i.status == OfflineStatus.NOT_DOWNLOADED) 0L else i.bytes },
             )
