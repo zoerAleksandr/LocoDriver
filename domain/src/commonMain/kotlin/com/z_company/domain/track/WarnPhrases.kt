@@ -180,12 +180,6 @@ object WarnPhrases {
     fun brakeApproach(meters: Int): WarnPhrase =
         phrase(apprKeys(meters) + "brake_approach_tail")
 
-    fun brakeDepartureAnnouncement(reason: BrakeDepartureAnnouncements.Reason): WarnPhrase = phrase(listOf(
-        when (reason) {
-            BrakeDepartureAnnouncements.Reason.INITIAL -> "brake_depart_announce"
-            BrakeDepartureAnnouncements.Reason.AFTER_SHORT_TEST -> "brake_short_announce"
-        }
-    ))
 
     /** «На этом перегоне постоянная скорость N километров в час». */
     fun constSpeed(speed: Int): WarnPhrase = phrase(listOf("const_speed_head") + kmhKeys(speed))

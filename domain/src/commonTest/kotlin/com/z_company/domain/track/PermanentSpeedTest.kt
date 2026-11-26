@@ -133,3 +133,43 @@ class PermanentSpeedChangeTest {
         assertEquals(true, gate.shouldAnnounce("section-a", 1))
     }
 }
+
+/** Постоянная скорость перегона ждёт выхода всем составом из временного ограничения. */
+class StationSpeedAnnouncementTest {
+    private val andosovo = SectionStation(20.1, "Андосово")
+    private val pilna = SectionStation(31.5, "Пильна")
+
+    @Test fun stationSpeedIsSpokenRightAfterTheStationWithoutARestriction() {
+        val s = StationSpeedAnnouncement()
+        assertEquals(StationSpeedAnnouncement.Decision.Speak(andosovo, afterExit = false), s.update(andosovo, onRestriction = false))
+        assertEquals(StationSpeedAnnouncement.Decision.Nothing, s.update(null, onRestriction = false))
+    }
+
+    @Test fun stationSpeedInsideARestrictionWaitsForTheTailAndIsSpokenOnce() {
+        val s = StationSpeedAnnouncement()
+        // Ось станции прошла головой, поезд ещё на ограничении (в том числе хвостом) - молчим.
+        assertEquals(StationSpeedAnnouncement.Decision.Nothing, s.update(andosovo, onRestriction = true))
+        assertEquals(StationSpeedAnnouncement.Decision.Nothing, s.update(null, onRestriction = true))
+        assertEquals(StationSpeedAnnouncement.Decision.Nothing, s.update(null, onRestriction = true))
+        // Вышли всем составом - говорить сразу после «конец ограничения».
+        assertEquals(StationSpeedAnnouncement.Decision.Speak(andosovo, afterExit = true), s.update(null, onRestriction = false))
+        assertEquals(StationSpeedAnnouncement.Decision.Nothing, s.update(null, onRestriction = false))
+    }
+
+    @Test fun newerStationReplacesTheDeferredOne() {
+        val s = StationSpeedAnnouncement()
+        s.update(andosovo, onRestriction = true)
+        assertEquals(StationSpeedAnnouncement.Decision.Speak(pilna, afterExit = false), s.update(pilna, onRestriction = false))
+        assertEquals(StationSpeedAnnouncement.Decision.Nothing, s.update(null, onRestriction = false))
+        s.update(andosovo, onRestriction = true)
+        assertEquals(StationSpeedAnnouncement.Decision.Nothing, s.update(pilna, onRestriction = true))
+        assertEquals(StationSpeedAnnouncement.Decision.Speak(pilna, afterExit = true), s.update(null, onRestriction = false))
+    }
+
+    @Test fun sectionDirectionOrTrainChangeDropsTheDeferredSpeed() {
+        val s = StationSpeedAnnouncement()
+        s.update(andosovo, onRestriction = true)
+        assertEquals(StationSpeedAnnouncement.Decision.Nothing, s.update(null, onRestriction = false, reset = true))
+        assertEquals(StationSpeedAnnouncement.Decision.Nothing, s.update(null, onRestriction = false))
+    }
+}

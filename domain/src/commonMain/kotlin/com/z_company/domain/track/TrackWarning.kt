@@ -198,6 +198,23 @@ object TrackWarnings {
         return if (d >= 0) d * 1000.0 else null
     }
 
+    /** Голова поезда внутри зоны (не раньше и не после неё). */
+    fun headInsideZone(r: ResolvedWarning, posKm: Double): Boolean = posKm >= r.fromKm - 1e-9 && posKm <= r.toKm + 1e-9
+
+    /**
+     * Поезд находится на действующем ограничении скорости: зона пересекается с занятым им отрезком оси - от головы [headKm] до хвоста
+     * на [lengthKm] позади по ходу ([dir] = +1 к росту км оси; длина не указана - только голова). Касание краями - ещё на ограничении.
+     */
+    fun trainOnSpeedRestriction(zones: List<ResolvedWarning>, headKm: Double, dir: Int, lengthKm: Double?): Boolean {
+        if (!headKm.isFinite() || dir == 0) return false
+        val length = lengthKm?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val front = maxOf(headKm, headKm - dir * length)
+        val back = minOf(headKm, headKm - dir * length)
+        return zones.any { r ->
+            r.warning.type == WarningType.SPEED && minOf(r.fromKm, r.toKm) <= front + 1e-9 && maxOf(r.fromKm, r.toKm) >= back - 1e-9
+        }
+    }
+
     fun roundedMeters(m: Double): Int = ((m / 50.0).roundToInt() * 50).coerceAtLeast(50)
 }
 
@@ -272,39 +289,52 @@ class WarningPassTracker {
 }
 
 /** Приоритеты голосовых сообщений ДУ-61: меньше число - раньше. */
-enum class WarningSpeechPriority { ENTER, AHEAD, EXIT, NO_MORE }
+enum class WarningSpeechPriority {
+    ENTER, AHEAD, EXIT,
+    /** После выхода всем составом, но до «больше предупреждений нет»: постоянная скорость, отложенная ограничением. */
+    AFTER_EXIT,
+    NO_MORE,
+}
 
-data class WarningSpeech(val phrase: WarnPhrase, val priority: WarningSpeechPriority)
+/** [key] - ключ состояния повторов фразы (тот же, что у вызывающего); null - фраза однократная. */
+data class WarningSpeech(val phrase: WarnPhrase, val priority: WarningSpeechPriority, val key: String? = null)
 
 /** Фраза, когда последнее предупреждение проследовано. */
 const val WARNING_SPEECH_NO_MORE = "Больше предупреждений нет"
 
 /**
  * Очередь голосовых сообщений: говорится сперва заход головы на место ограничения, потом лежащее впереди, потом выход всем
- * составом, потом «больше предупреждений нет»; внутри одного приоритета - в порядке поступления. Одинаковое сообщение,
- * уже стоящее в очереди, повторно не добавляется. Не потокобезопасна.
+ * составом, потом отложенная выходом постоянная скорость, потом «больше предупреждений нет»; внутри одного приоритета - в
+ * порядке поступления. Одинаковое сообщение, уже стоящее в очереди, повторно не добавляется. Не потокобезопасна.
  */
 class WarningSpeechQueue {
-    private class Item(val seq: Long, val phrase: WarnPhrase, val priority: WarningSpeechPriority)
+    private class Item(val seq: Long, val phrase: WarnPhrase, val priority: WarningSpeechPriority, val key: String?)
 
     private val items = ArrayList<Item>()
     private var seq = 0L
 
-    fun add(phrase: WarnPhrase, priority: WarningSpeechPriority) {
+    fun add(phrase: WarnPhrase, priority: WarningSpeechPriority, key: String? = null) {
         if (items.any { it.phrase.text == phrase.text && it.priority == priority }) return
-        items += Item(seq++, phrase, priority)
+        items += Item(seq++, phrase, priority, key)
     }
 
     /** Следующее сообщение или null. */
     fun poll(): WarningSpeech? {
         val next = items.minWithOrNull(compareBy<Item> { it.priority.ordinal }.thenBy { it.seq }) ?: return null
         items.remove(next)
-        return WarningSpeech(next.phrase, next.priority)
+        return WarningSpeech(next.phrase, next.priority, next.key)
     }
 
-    fun retainCompletion(playing: WarningSpeech?) {
+    /**
+     * При остановке оставляет сообщения о выходе и позже (они прозвучат с возобновлением движения); [playing] - фраза, оборванная
+     * на середине, она возвращается в очередь. Сброшенные ожидающие возвращаются: они не прозвучали.
+     */
+    fun retainCompletion(playing: WarningSpeech?): List<WarningSpeech> {
+        val dropped = items.filter { it.priority < WarningSpeechPriority.EXIT }
+            .map { WarningSpeech(it.phrase, it.priority, it.key) }
         items.removeAll { it.priority < WarningSpeechPriority.EXIT }
-        if (playing != null && playing.priority >= WarningSpeechPriority.EXIT) add(playing.phrase, playing.priority)
+        if (playing != null && playing.priority >= WarningSpeechPriority.EXIT) add(playing.phrase, playing.priority, playing.key)
+        return dropped
     }
 
     fun clear() = items.clear()

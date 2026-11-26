@@ -126,9 +126,8 @@ private fun CategoryCard(settings: WarningVoiceSettings, c: VoiceCategory, tick:
             return@Column
         }
         if (c == VoiceCategory.BRAKE_TESTS) {
-            Text("Оповещение прозвучит один раз на перегоне с пробой после подходящего отправления.",
+            Text("Дистанция и повторы - для сообщения о приближении к месту пробы; о перегоне и на месте звучит по одному разу.",
                 style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
-            return@Column
         }
         SmallCaps2("ЗА СКОЛЬКО ПРЕДУПРЕЖДАТЬ")
         ChipRow(listOf(500, 1000, 1500, 2000, 3000), selected = cs.distanceM, label = ::distanceLabel) { d ->

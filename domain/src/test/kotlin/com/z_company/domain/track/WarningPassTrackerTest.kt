@@ -149,6 +149,79 @@ class WarningPassTrackerTest {
     }
 
     @Test
+    fun deferred_speed_comes_after_exit_and_before_no_more() {
+        val q = WarningSpeechQueue()
+        q.add(WarnPhrase(emptyList(), WARNING_SPEECH_NO_MORE), WarningSpeechPriority.NO_MORE)
+        q.add(WarnPhrase(emptyList(), "постоянная скорость"), WarningSpeechPriority.AFTER_EXIT)
+        q.add(WarnPhrase(emptyList(), "впереди"), WarningSpeechPriority.AHEAD)
+        q.add(WarnPhrase(emptyList(), "выход"), WarningSpeechPriority.EXIT, key = "du61|w")
+        assertEquals(
+            listOf("впереди", "выход", "постоянная скорость", WARNING_SPEECH_NO_MORE),
+            generateSequence { q.poll() }.map { it.phrase.text }.toList(),
+        )
+    }
+
+    @Test
+    fun queue_keeps_key_and_stop_preserves_deferred_speed() {
+        val q = WarningSpeechQueue()
+        q.add(WarnPhrase(emptyList(), "заход"), WarningSpeechPriority.ENTER, key = "du61|w")
+        assertEquals("du61|w", q.poll()?.key)
+        assertNull(WarningSpeechQueue().poll()?.key)
+
+        val queue = WarningSpeechQueue()
+        queue.add(WarnPhrase(emptyList(), "выход"), WarningSpeechPriority.EXIT, key = "du61|w")
+        val playing = queue.poll()
+        queue.add(WarnPhrase(emptyList(), "впереди"), WarningSpeechPriority.AHEAD)
+        queue.add(WarnPhrase(emptyList(), "постоянная скорость"), WarningSpeechPriority.AFTER_EXIT)
+        val dropped = queue.retainCompletion(playing)
+        assertEquals(listOf("впереди"), dropped.map { it.phrase.text }) // не прозвучали - вернутся на повтор
+        val kept = generateSequence { queue.poll() }.toList()
+        assertEquals(listOf("выход", "постоянная скорость"), kept.map { it.phrase.text })
+        assertEquals("du61|w", kept.first().key) // ключ переживает остановку
+    }
+
+    @Test
+    fun train_is_on_speed_restriction_while_any_part_overlaps_a_speed_zone() {
+        val zones = listOf(speed(10.0, 11.0), speed(20.0, 21.0, WarningType.PANTOGRAPH))
+        // Поезд 800 м, голова в 500 м перед зоной - хвост не дотянулся.
+        assertEquals(false, TrackWarnings.trainOnSpeedRestriction(zones, 9.2, 1, 0.8))
+        // Голова в зоне.
+        assertEquals(true, TrackWarnings.trainOnSpeedRestriction(zones, 10.5, 1, 0.8))
+        // Голова за зоной, хвост ещё внутри (11.5 - 0.8 = 10.7).
+        assertEquals(true, TrackWarnings.trainOnSpeedRestriction(zones, 11.5, 1, 0.8))
+        // Хвост вышел (11.9 - 0.8 = 11.1).
+        assertEquals(false, TrackWarnings.trainOnSpeedRestriction(zones, 11.9, 1, 0.8))
+        // Без длины - только голова; касание краем - ещё на ограничении.
+        assertEquals(false, TrackWarnings.trainOnSpeedRestriction(zones, 11.5, 1, null))
+        assertEquals(true, TrackWarnings.trainOnSpeedRestriction(zones, 11.0, 1, null))
+        assertEquals(true, TrackWarnings.trainOnSpeedRestriction(zones, 11.2, 1, 1.2))    // хвост (10.0) у начала зоны
+        assertEquals(true, TrackWarnings.trainOnSpeedRestriction(zones, 11.21, 1, 1.2))   // хвост (10.01) ещё в зоне
+        assertEquals(false, TrackWarnings.trainOnSpeedRestriction(zones, 12.21, 1, 1.2))  // хвост (11.01) вышел
+        // Опускание токоприёмников ограничением скорости не считается.
+        assertEquals(false, TrackWarnings.trainOnSpeedRestriction(zones.drop(1), 20.5, 1, 0.8))
+    }
+
+    @Test
+    fun train_is_on_speed_restriction_in_reverse_direction() {
+        val zones = listOf(speed(10.0, 11.0))
+        assertEquals(false, TrackWarnings.trainOnSpeedRestriction(zones, 11.1, -1, 0.8))  // голова перед зоной, хвост (11.9) тоже
+        assertEquals(true, TrackWarnings.trainOnSpeedRestriction(zones, 10.9, -1, 0.8))   // голова вошла в зону
+        assertEquals(true, TrackWarnings.trainOnSpeedRestriction(zones, 10.5, -1, 0.8))
+        assertEquals(true, TrackWarnings.trainOnSpeedRestriction(zones, 9.5, -1, 0.8))    // голова за зоной, хвост (10.3) ещё в ней
+        assertEquals(false, TrackWarnings.trainOnSpeedRestriction(zones, 9.1, -1, 0.8))   // хвост вышел (9.9)
+        assertEquals(false, TrackWarnings.trainOnSpeedRestriction(zones, 10.5, 0, 0.8))
+    }
+
+    @Test
+    fun head_is_inside_zone_only_between_its_edges() {
+        val r = speed(10.0, 11.0)
+        assertEquals(false, TrackWarnings.headInsideZone(r, 9.99))
+        assertEquals(true, TrackWarnings.headInsideZone(r, 10.0))
+        assertEquals(true, TrackWarnings.headInsideZone(r, 11.0))
+        assertEquals(false, TrackWarnings.headInsideZone(r, 11.01))
+    }
+
+    @Test
     fun chart_label_is_speed_number_or_text() {
         assertEquals("40", speed(10.0, 11.0).warning.chartLabel)
         assertEquals("опустить токоприёмники", speed(10.0, 11.0, WarningType.PANTOGRAPH).warning.chartLabel)

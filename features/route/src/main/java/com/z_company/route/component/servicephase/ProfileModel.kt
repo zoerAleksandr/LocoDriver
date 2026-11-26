@@ -521,7 +521,7 @@ internal class ProfileModel(
     }
 
     private fun refreshTrackChoice() {
-        if (inventoryView?.selected != null) voice?.stop()
+        if (inventoryView?.selected != null) voice?.stop(replayCutKeyed = true)
         activeTrackChoice = null
         trackChoiceView = null
         inventoryManual = null
@@ -697,7 +697,7 @@ internal class ProfileModel(
             }
             InventoryView(selection.labels, selection.selected, r.baseTrack, r.sharedProfile, r)
         }
-        if (previousTrack != null && previousTrack != inventoryView?.selected) voice?.stop()
+        if (previousTrack != null && previousTrack != inventoryView?.selected) voice?.stop(replayCutKeyed = true)
         if (range == null) train?.id?.let { RestrictionTrackConfirmation.update(it, base.id, null, nowMs()) }
         if (divergence == null) {
             trackChoiceView = null
@@ -819,14 +819,21 @@ internal class ProfileModel(
     private fun voiceCategory(category: VoiceCategory): VoiceCategorySettings? =
         voiceSettings?.category(category)?.takeIf { it.enabled }
 
-    private var brakeAnnouncements = com.z_company.domain.track.BrakeDepartureAnnouncements()
+    /** Оповещения о пробах тормозов: цепочка после отправления, для которого проба нужна ([com.z_company.domain.track.BrakeTestAnnouncements]). */
+    private val brakeTests = com.z_company.domain.track.BrakeTestAnnouncements()
     private var brakeTrainId: String? = null
-    private val brakePassages = com.z_company.domain.track.BrakeTestPassageAnnouncements()
+    private var brakeDirection = 0
+    private var brakeSectionId: String? = null
+    private var brakeTargetKey: String? = null
 
     // Ось головы и направление для обнаружения фактического пересечения линии станции.
     private var previousSpeedHeadKm: Double? = null
     private var speedPassageKey = ""
     private var constSpokenKey = ""
+    /** Постоянная скорость перегона после станции: ждёт выхода всем составом, если станцию прошла только голова на ограничении. */
+    private val stationSpeed = com.z_company.domain.track.StationSpeedAnnouncement()
+    /** Время первого фикса непрерывного движения (для повтора оборванных фраз); null - поезд не в движении. */
+    private var movingSinceMs: Long? = null
     private val wholeSectionSpeedAnnouncements = com.z_company.domain.track.WholeSectionSpeedAnnouncementGate()
 
     /** Ключ записи истории: участок + направление + плечо (первая и последняя станции плеча); читается история всех ключей участка. */
@@ -1351,7 +1358,7 @@ internal class ProfileModel(
     private fun announceWarnings(v: WarningVoice, p: LivePosition, dir: Int, nowMs: Long) {
         val settings = voiceCategory(VoiceCategory.DU61) ?: return
         if (dir != passDir || passTrainId != train?.id) {
-            if (passDir != 0) v.stop()
+            if (passDir != 0) v.stop(replayCutKeyed = true)
             passDir = dir
             passTrainId = train?.id
             passes.reset()
@@ -1359,9 +1366,11 @@ internal class ProfileModel(
         val warnings = activeWarnings
         val events = passes.updateAll(warnings, p.kmAxis, dir, trainLengthKm)
         events.passages.forEach { (warning, event) ->
+            val key = warningVoiceKey(warning.id)
             when (event) {
-                com.z_company.domain.track.WarningEvent.ENTER -> v.speak(warning.spokenEnterPhrase(), com.z_company.domain.track.WarningSpeechPriority.ENTER)
-                com.z_company.domain.track.WarningEvent.EXIT -> warning.spokenExitPhrase()?.let { v.speak(it, com.z_company.domain.track.WarningSpeechPriority.EXIT) }
+                com.z_company.domain.track.WarningEvent.ENTER -> v.speak(warning.spokenEnterPhrase(), com.z_company.domain.track.WarningSpeechPriority.ENTER, key)
+                com.z_company.domain.track.WarningEvent.EXIT -> warning.spokenExitPhrase()
+                    ?.let { v.speak(it, com.z_company.domain.track.WarningSpeechPriority.EXIT, key) }
             }
         }
         warnings.forEach { r ->
@@ -1370,7 +1379,7 @@ internal class ProfileModel(
             if (distanceM == null) {
                 voiceStates.remove(key)
             } else if (voiceState(key, settings).shouldSpeak(nowMs, distanceM)) {
-                v.speak(r.warning.spokenPhrase(TrackWarnings.roundedMeters(distanceM)), com.z_company.domain.track.WarningSpeechPriority.AHEAD)
+                v.speak(r.warning.spokenPhrase(TrackWarnings.roundedMeters(distanceM)), com.z_company.domain.track.WarningSpeechPriority.AHEAD, key)
             }
         }
         // Последнее предупреждение проследовано (в этом такте что-то закончилось и больше впереди ничего нет): один раз сообщаем.
@@ -1394,89 +1403,130 @@ internal class ProfileModel(
             } else if (voiceState(key, settings).shouldSpeak(nowMs, dM)) {
                 val phrase = if (dM < 150.0) com.z_company.domain.track.WarnPhrases.crossing(0)
                 else com.z_company.domain.track.WarnPhrases.crossing(TrackWarnings.roundedMeters(dM))
-                v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD)
+                v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD, key)
             }
         }
     }
 
-    /** Один такт озвучки. На стоянке учитываем положение у станции для следующих объявлений при отправлении. */
-    private fun announceVoiceAlerts(p: LivePosition?, speedKmh: Double?, moving: Boolean, nowMs: Long) {
+    /**
+     * Фразы, оборванные на середине (стоянка, потеря скорости или фикса), повторяются с возобновлением движения: подход к объекту -
+     * с актуальным расстоянием (сброс состояния повторов, дальше говорит обычная логика), заход на ограничение - пока голова ещё в
+     * зоне, однократные - как были.
+     */
+    private fun replayInterrupted(v: WarningVoice, p: LivePosition) {
+        v.drainInterrupted().forEach { s ->
+            val key = s.key
+            when {
+                s.priority == com.z_company.domain.track.WarningSpeechPriority.AHEAD && key != null -> voiceStates[key]?.second?.reset()
+                s.priority == com.z_company.domain.track.WarningSpeechPriority.ENTER && key != null ->
+                    activeWarnings.firstOrNull { warningVoiceKey(it.warning.id) == key }
+                        ?.takeIf { TrackWarnings.headInsideZone(it, p.kmAxis) }
+                        ?.let { v.speak(it.warning.spokenEnterPhrase(), s.priority, key) }
+                else -> v.speak(s.phrase, s.priority)
+            }
+        }
+    }
+
+    /** Один такт озвучки; на стоянке тоже - так замечаем отправление и завершаем выход всем составом. */
+    private fun announceVoiceAlerts(p: LivePosition?, moving: Boolean, nowMs: Long) {
         val v = voice ?: return
         val s = section ?: return
-        if (voiceSettings?.enabled != true || p == null || p.offRoute || !p.locked) return
+        if (voiceSettings?.enabled != true) {
+            v.drainInterrupted() // озвучка выключена - ждать повтора нечего
+            return
+        }
+        if (p == null || p.offRoute || !p.locked) return
         val dir = if (reversed) -1 else 1
         if (moving) {
+            if (VoiceTriggers.readyToReplay(movingSinceMs, nowMs)) replayInterrupted(v, p)
             announceWarnings(v, p, dir, nowMs)
             if (voiceCategory(VoiceCategory.DU61) != null) v.resume()
             announceCrossings(v, s, p, dir, nowMs)
         }
-        announceBrakeDeparture(v, s, p, dir, speedKmh, nowMs)
-        announceBrakeAtPlace(v, s, p, dir, moving)
+        announceBrakeTests(v, s, p, dir, moving, nowMs)
         announcePermanentSpeed(v, s, p, dir, moving, nowMs)
     }
 
-    private fun announceBrakeAtPlace(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, moving: Boolean) {
-        val enabled = voiceCategory(VoiceCategory.BRAKE_TESTS) != null
-        val crossed = brakePassages.update("${s.id}|${train?.id}", p.kmAxis, dir, moving, s.brakeTests)
-        if (enabled) crossed.forEach {
-            v.speak(com.z_company.domain.track.WarnPhrases.brakeAtPlace(),
-                com.z_company.domain.track.WarningSpeechPriority.ENTER)
+    /**
+     * Пробы тормозов: цепочка «на этом перегоне нужна проба тормозов … N км M пк» → «через … метров проба тормозов» (по дистанции
+     * и повторам категории) → «сейчас проба тормозов». Включается только после отправления, для которого проба нужна.
+     */
+    private fun announceBrakeTests(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, moving: Boolean, nowMs: Long) {
+        val currentTrain = train ?: return
+        val direction = if (manualReversed != null || motionReversed != null || LegMatch.reversed(s, stopNames) != null) dir else 0
+        if (brakeTrainId != currentTrain.id) {
+            brakeTrainId = currentTrain.id
+            brakeDirection = direction
+            brakeSectionId = s.id
+            brakeTests.reset()
+        } else if (direction != 0 && brakeDirection != 0 && brakeDirection != direction) {
+            brakeDirection = direction
+            brakeTests.reset()
+        } else if (direction != 0) brakeDirection = direction
+        if (brakeSectionId != s.id) {
+            brakeSectionId = s.id
+            brakeTests.resetStretch()
         }
-    }
-
-    private fun announceBrakeDeparture(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, speedKmh: Double?, nowMs: Long) {
-        val currentTrain = train
-        if (brakeTrainId != currentTrain?.id) {
-            brakeTrainId = currentTrain?.id
-            brakeAnnouncements = com.z_company.domain.track.BrakeDepartureAnnouncements()
+        val events = brakeTests.update(
+            p.kmAxis, direction, moving, nowMs, stationsOnProfile(s), s.brakeTests,
+            currentTrain.stations.map {
+                com.z_company.domain.track.BrakeTestAnnouncements.StationTimes(it.orderIndex, it.timeArrival, it.timeDeparture)
+            },
+            passenger = permanentSpeedCategory == com.z_company.domain.track.PermanentSpeedCategory.PASSENGER,
+        )
+        val place = brakeTests.target
+        val key = place?.let { "brake|${s.id}|${it.km}|$dir" }
+        if (key != brakeTargetKey) {
+            brakeTargetKey?.let { voiceStates.remove(it) }
+            brakeTargetKey = key
         }
-        if (voiceCategory(VoiceCategory.BRAKE_TESTS) == null || currentTrain == null) return
-        val initial = currentTrain.stations.minByOrNull { it.orderIndex }
-        val passenger = permanentSpeedCategory == com.z_company.domain.track.PermanentSpeedCategory.PASSENGER
-        val knownDirection = manualReversed != null || motionReversed != null || LegMatch.reversed(s, stopNames) != null
-        val reason = brakeAnnouncements.update(
-            p.kmAxis, if (knownDirection) dir else 0, speedKmh, nowMs, stationsOnProfile(s), s.brakeTests, passenger,
-        ) { station ->
-            val recorded = currentTrain.stations.firstOrNull { SectionPicker.sameStation(it.name, station) }
-                ?: return@update null
-            com.z_company.domain.track.BrakeDepartureAnnouncements.StationTimes(
-                recorded == initial, recorded.timeArrival, recorded.timeDeparture,
-            )
-        } ?: return
-        v.speak(com.z_company.domain.track.WarnPhrases.brakeDepartureAnnouncement(reason),
-            com.z_company.domain.track.WarningSpeechPriority.ENTER)
+        val settings = voiceCategory(VoiceCategory.BRAKE_TESTS) ?: return
+        events.forEach { event ->
+            when (event) {
+                is com.z_company.domain.track.BrakeTestAnnouncements.Event.Stretch ->
+                    VoiceTriggers.brakeStretchPhrase(
+                        initial = event.reason == com.z_company.domain.track.BrakeTestAnnouncements.Reason.INITIAL,
+                        test = event.test, kmMarks = s.kmMarks,
+                    )?.let { v.speak(it, com.z_company.domain.track.WarningSpeechPriority.ENTER) }
+                is com.z_company.domain.track.BrakeTestAnnouncements.Event.AtPlace ->
+                    v.speak(com.z_company.domain.track.WarnPhrases.brakeAtPlace(), com.z_company.domain.track.WarningSpeechPriority.ENTER)
+            }
+        }
+        // Подход к месту пробы - по дистанции и повторам категории.
+        if (place == null) return
+        val approachKey = key ?: return
+        val distanceM = (place.km - p.kmAxis) * dir * 1000.0
+        if (voiceState(approachKey, settings).shouldSpeak(nowMs, distanceM)) {
+            v.speak(VoiceTriggers.brakeApproachPhrase(TrackWarnings.roundedMeters(distanceM)),
+                com.z_company.domain.track.WarningSpeechPriority.AHEAD, approachKey)
+        }
     }
 
     /**
      * Константная скорость: после проследования станции — «На этом перегоне постоянная скорость…» (одинаковая на весь перегон)
      * или «…до N километра, M пикета, далее S2» (первая смена); далее по настройкам — предупреждение о приближении к смене.
+     * Если при проследовании станции поезд ещё на временном ограничении скорости, постоянная скорость ждёт выхода из него всем
+     * составом и звучит сразу после «Конец ограничения…».
      */
     private fun announcePermanentSpeed(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, moving: Boolean, nowMs: Long) {
         val settings = voiceCategory(VoiceCategory.PERMANENT_SPEED)
         val passageKey = "${s.id}|$dir|${train?.id}"
         val previous = previousSpeedHeadKm.takeIf { speedPassageKey == passageKey }
+        val passageChanged = speedPassageKey != passageKey
         speedPassageKey = passageKey
         previousSpeedHeadKm = p.kmAxis
         if (settings == null || !moving || previous == null || (p.kmAxis - previous) * dir <= 1e-9) return
         val passedStation = com.z_company.domain.track.stationsCrossed(
             previous, p.kmAxis, dir, stationsOnProfile(s),
         ).lastOrNull()
-        if (passedStation != null) {
-            val intro = constSpeedIntroPhrase(s, passedStation)
-            if (intro != null) {
-                val (phrase, wholeSection) = intro
-                if (wholeSection) {
-                    if (wholeSectionSpeedAnnouncements.shouldAnnounce(s.id, dir)) {
-                        v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD)
-                    }
-                } else {
-                    val key = "${s.id}|${passedStation.km}|$dir"
-                    if (key != constSpokenKey) {
-                        constSpokenKey = key
-                        v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD)
-                    }
-                }
-            }
+        val onRestriction = com.z_company.domain.track.TrackWarnings.trainOnSpeedRestriction(activeWarnings, p.kmAxis, dir, trainLengthKm)
+        when (val decision = stationSpeed.update(passedStation, onRestriction, reset = passageChanged)) {
+            is com.z_company.domain.track.StationSpeedAnnouncement.Decision.Speak -> announceConstSpeedIntro(
+                v, s, decision.station, dir,
+                if (decision.afterExit) com.z_company.domain.track.WarningSpeechPriority.AFTER_EXIT
+                else com.z_company.domain.track.WarningSpeechPriority.AHEAD,
+            )
+            com.z_company.domain.track.StationSpeedAnnouncement.Decision.Nothing -> Unit
         }
         // Предупреждение о смене скорости впереди.
         permanentSpeedChanges.forEach { ch ->
@@ -1485,11 +1535,32 @@ internal class ProfileModel(
             val distanceKm = com.z_company.domain.track.permanentSpeedChangeDistanceKm(ch, p.kmAxis, dir, trainLengthKm)
                 ?: return@forEach
             val dM = distanceKm * 1000.0
-            val st = voiceState("spd|${s.id}|${ch.axisKm}|$dir", settings)
+            val key = "spd|${s.id}|${ch.axisKm}|$dir"
+            val st = voiceState(key, settings)
             if (st.shouldSpeak(nowMs, dM)) {
                 val phrase = if (dM < 1000.0) com.z_company.domain.track.WarnPhrases.constChangeM(TrackWarnings.roundedMeters(dM), before, after)
                 else com.z_company.domain.track.WarnPhrases.constChange((dM / 1000.0).toInt().coerceAtLeast(1), before, after)
-                v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD)
+                v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD, key)
+            }
+        }
+    }
+
+    /** Вставка постоянной скорости перегона, начавшегося после [passedStation]; [priority] - место фразы в очереди. */
+    private fun announceConstSpeedIntro(
+        v: WarningVoice,
+        s: SectionProfile,
+        passedStation: com.z_company.domain.track.SectionStation,
+        dir: Int,
+        priority: com.z_company.domain.track.WarningSpeechPriority,
+    ) {
+        val (phrase, wholeSection) = constSpeedIntroPhrase(s, passedStation) ?: return
+        if (wholeSection) {
+            if (wholeSectionSpeedAnnouncements.shouldAnnounce(s.id, dir)) v.speak(phrase, priority)
+        } else {
+            val key = "${s.id}|${passedStation.km}|$dir"
+            if (key != constSpokenKey) {
+                constSpokenKey = key
+                v.speak(phrase, priority)
             }
         }
     }
@@ -1789,16 +1860,27 @@ internal class ProfileModel(
 
     private var voiceFixTimeout: Job? = null
 
+    /** Поезд идёт по свежему фиксу; попутно запоминает, с какого времени движение непрерывно (для повтора оборванных фраз). */
+    private fun trackMovement(fix: GeoFix?, speedKmh: Double?, timeMs: Long): Boolean {
+        val moving = fix != null && System.currentTimeMillis() - timeMs < VOICE_FIX_TIMEOUT_MS && VoiceTriggers.canAnnounce(speedKmh)
+        movingSinceMs = if (moving) movingSinceMs ?: timeMs else null
+        return moving
+    }
+
     suspend fun onFix(fix: GeoFix?, speedKmh: Double?, timeMs: Long) {
         voiceFixTimeout?.cancel()
+        val moving = trackMovement(fix, speedKmh, timeMs)
         voiceFixTimeout = voice?.let { speaker ->
-            val remaining = VOICE_FIX_TIMEOUT_MS - (System.currentTimeMillis() - timeMs)
-            if (fix == null || !VoiceTriggers.canAnnounce(speedKmh) || remaining <= 0) {
+            if (!moving) {
+                // Стоянка, неизвестная скорость или нет свежего фикса.
                 speaker.stop(preserveCompletion = true)
+                null
+            } else if (VoiceTriggers.keepsSpeakingAcrossFixGap(speedKmh)) {
+                // На ходу поезд не остановится за время паузы фиксов: начатая фраза договаривается, новые не начинаются.
                 null
             } else {
                 scope.launch {
-                    delay(remaining)
+                    delay(VOICE_FIX_TIMEOUT_MS - (System.currentTimeMillis() - timeMs))
                     speaker.stop(preserveCompletion = true)
                 }
             }
@@ -1823,7 +1905,7 @@ internal class ProfileModel(
         refreshAxisRange()
         syncWarnings()
         val freshSpeed = speedKmh.takeIf { System.currentTimeMillis() - timeMs < VOICE_FIX_TIMEOUT_MS }
-        announceVoiceAlerts(p, freshSpeed, VoiceTriggers.canAnnounce(freshSpeed), timeMs)
+        announceVoiceAlerts(p, trackMovement(fix, freshSpeed, timeMs), timeMs)
         // Участок выбран автоматически, а мы вне его оси - возможно, поезд уехал на другой участок: подберём заново.
         if (manualId == null && activeTrackChoice == null && p?.offRoute == true) autoPick(fix, force = true)
         updateMeasure(fix, p)

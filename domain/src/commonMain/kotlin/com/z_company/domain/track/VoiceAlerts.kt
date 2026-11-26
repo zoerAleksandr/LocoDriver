@@ -90,6 +90,24 @@ object VoiceTriggers {
         speedKmh != null && speedKmh.isFinite() && speedKmh >= MOVEMENT_SPEED_KMH
 
     /**
+     * С этой скорости и выше пауза GPS-фиксов до 3 секунд не прерывает начатую фразу: поезд не успеет остановиться даже
+     * экстренным торможением (около 5 секунд с 30 км/ч до 5 км/ч). Медленнее пауза прерывает фразу, как и стоянка.
+     */
+    const val FIX_GAP_KEEPS_SPEAKING_KMH = 30.0
+
+    fun keepsSpeakingAcrossFixGap(lastSpeedKmh: Double?): Boolean =
+        lastSpeedKmh != null && lastSpeedKmh.isFinite() && lastSpeedKmh >= FIX_GAP_KEEPS_SPEAKING_KMH
+
+    /**
+     * Повтор оборванной фразы ждёт уверенного движения: сразу после трогания скорость держится у порога и фраза оборвалась бы
+     * снова. [movingSinceMs] - время первого фикса непрерывного движения, null - поезд не в движении.
+     */
+    const val REPLAY_AFTER_MOVING_MS = 2_000L
+
+    fun readyToReplay(movingSinceMs: Long?, nowMs: Long): Boolean =
+        movingSinceMs != null && nowMs - movingSinceMs >= REPLAY_AFTER_MOVING_MS
+
+    /**
      * Порог стоянки, после которого при отправлении объявляется проба: [passenger] — 20 минут, остальные — 30. Миллисекунды.
      */
     fun dwellThresholdMs(passenger: Boolean): Long = (if (passenger) 20 else 30) * 60_000L
@@ -124,19 +142,16 @@ object VoiceTriggers {
     fun brakeTestDistanceM(t: SectionBrakeTest, fromKm: Double, dir: Int): Double = (t.km - fromKm) * dir * 1000.0
 
     /**
-     * Формулировка пробы при отправлении. [firstStation] — станция первая в списке плеча: проба объявляется всегда,
-     * «после отправления с начальной станции». Промежуточная станция: при стоянке сверх порога (20/30 мин) выполняется
-     * сокращённое опробование — текст «после сокращенного опробования» (решение владельца); стоянка меньше порога —
-     * молчание. Источник времени стоянки — записанные времена станции «Поезда» (авто/вручную).
+     * Фраза на перегоне с местом пробы: «На этом перегоне нужна проба тормозов, после отправления с начальной станции на N
+     * километре, M пикете» ([initial]) или «…после сокращенного опробования…» (после стоянки сверх порога). Километр и пикет -
+     * из места пробы (шкала режимной карты), иначе по отметкам оси участка; отметок нет - фраза не строится.
      */
-    fun brakeDeparturePhrase(firstStation: Boolean, dwellMs: Long, passenger: Boolean, test: SectionBrakeTest, kmMarks: List<KmMark>): WarnPhrase? {
-        if (!firstStation && dwellMs < dwellThresholdMs(passenger)) return null // промежуточная без превышения — молчим
+    fun brakeStretchPhrase(initial: Boolean, test: SectionBrakeTest, kmMarks: List<KmMark>): WarnPhrase? {
         val abs = KmMarks.toAbs(kmMarks, test.km) ?: return null
         val (km, pk) = TrackWarnings.split(abs)
         val railKm = test.railKm ?: km
         val railPk = test.picket ?: pk
-        return if (firstStation) WarnPhrases.brakeDeparture(railKm, railPk)
-        else WarnPhrases.brakeShort(railKm, railPk)
+        return if (initial) WarnPhrases.brakeDeparture(railKm, railPk) else WarnPhrases.brakeShort(railKm, railPk)
     }
 
     /** Фраза подхода к месту опробования: «Через N метров место опробования тормозов» (N из настроек, округление — на вызывающем). */

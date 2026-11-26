@@ -20,10 +20,12 @@ import com.z_company.domain.track.VoiceCategorySettings
 import com.z_company.domain.track.VoiceRepeat
 import com.z_company.domain.track.WarnPhrase
 import com.z_company.domain.track.WarnPhrases
+import com.z_company.domain.track.WarningRepeatGuard
 import com.z_company.domain.track.WarningType
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * Предупреждения по участкам: хранятся на устройстве (SharedPreferences, JSON по ключу «участок + направление + плечо») и на сервер не уходят. Список
@@ -191,7 +193,10 @@ internal class WarningVoiceSettings(context: Context) {
  * работает на любом устройстве без TTS-движка и Google-сервисов), произвольные тексты (note, «хвосты») и полное отсутствие
  * фрагментов - фолбэк в системный TextToSpeech (русский), которого может и не быть. Сообщения идут через очередь с приоритетами
  * ([WarningSpeechQueue]): заход на место ограничения, затем лежащее впереди, затем выход всем составом, затем «больше
- * предупреждений нет». Воспроизведение и очередь управляются на главном потоке. Освобождается через [shutdown].
+ * предупреждений нет». Оборванная на середине фраза не считается прозвучавшей: о выходе и отсутствии предупреждений
+ * очередь помнит сама, остальные выдаются вызывающему через [drainInterrupted] для повтора - один раз: сообщение, которое
+ * обрывалось дважды подряд, больше не запускается, пока не прозвучит целиком ([WarningRepeatGuard]). Воспроизведение и
+ * очередь управляются на главном потоке. Освобождается через [shutdown].
  */
 internal class WarningVoice(context: Context, private val settings: WarningVoiceSettings) {
     private val appContext = context.applicationContext
@@ -200,6 +205,10 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     private var pendingTts: String? = null
     private var tts: TextToSpeech? = null
     private val queue = WarningSpeechQueue()
+    /** Оборванные фразы, не сохранённые в очереди: заполняется на главном потоке, забирается из потока фиксов. */
+    private val interrupted = ConcurrentLinkedQueue<WarningSpeech>()
+    /** Защита от «заикания»: одно и то же сообщение не перезапускается снова и снова (главный поток). */
+    private val repeatGuard = WarningRepeatGuard()
     private var playing: WarningSpeech? = null
     private var speaking = false
     private val handler = Handler(Looper.getMainLooper())
@@ -255,15 +264,22 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
         }
     }
 
-    /** Поставить сообщение в очередь с приоритетом; если сейчас тишина - начать говорить. */
-    fun speak(phrase: WarnPhrase, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD) {
+    /** Поставить сообщение в очередь с приоритетом; если сейчас тишина - начать говорить. [key] - ключ состояния повторов фразы. */
+    fun speak(phrase: WarnPhrase, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD, key: String? = null) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            handler.post { speak(phrase, priority) }
+            handler.post { speak(phrase, priority, key) }
             return
         }
         if (closed || !settings.enabled) return
-        queue.add(phrase, priority)
+        queue.add(phrase, priority, key)
         speakNext()
+    }
+
+    /** Фразы, оборванные остановкой (стоянка, потеря скорости или фикса), в порядке прерывания; после вызова список пуст. */
+    fun drainInterrupted(): List<WarningSpeech> {
+        val out = ArrayList<WarningSpeech>()
+        while (true) out += interrupted.poll() ?: break
+        return out
     }
 
     fun playPreview() {
@@ -274,7 +290,7 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
         if (closed || !settings.enabled) return
         stopPlayback()
         previewing = true
-        startPhrase(previewPhrase)
+        startPhrase(previewPhrase, null)
     }
 
     /** Текстовая фраза (фолбэк-путь). */
@@ -293,6 +309,7 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
 
     /** Фраза закончилась (или не удалась): говорить следующую по приоритету. */
     private fun finished() {
+        playing?.let { repeatGuard.finished(message(it)) }
         handler.removeCallbacksAndMessages(playbackCallbacks)
         playingClip = null
         speaking = false
@@ -303,13 +320,26 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
 
     private fun speakNext() {
         if (speaking) return
-        val next = queue.poll() ?: return
-        playing = next
-        startPhrase(next.phrase)
+        while (true) {
+            val next = queue.poll() ?: return
+            // Одна и та же фраза уже начиналась дважды подряд и обрывалась - больше не начинается ([WarningRepeatGuard]).
+            if (!repeatGuard.allows(message(next), SystemClock.uptimeMillis())) continue
+            playing = next
+            startPhrase(next.phrase, next.key)
+            return
+        }
     }
 
-    private fun startPhrase(phrase: WarnPhrase) {
+    /** Идентичность сообщения: ключ его объекта, у однократной фразы - текст. */
+    private fun message(s: WarningSpeech) = s.key ?: s.phrase.text
+
+    /** Оборванную фразу повторяют, только если это её первый повтор (см. [WarningRepeatGuard]). */
+    private fun mayRepeat(s: WarningSpeech): Boolean = repeatGuard.allows(message(s), SystemClock.uptimeMillis())
+
+    /** [id] - ключ состояния повторов (однократная фраза - без него): по нему считается число незавершённых начал. */
+    private fun startPhrase(phrase: WarnPhrase, id: String?) {
         speaking = true
+        repeatGuard.started(id ?: phrase.text, SystemClock.uptimeMillis())
         if (phrase.keys.isEmpty()) {
             speakFallback(phrase)
             return
@@ -409,21 +439,34 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
         if (!closed && settings.enabled && !previewing) speakNext()
     }
 
-    fun stop(preserveCompletion: Boolean = false) {
+    /**
+     * [preserveCompletion]: сообщения о выходе и «больше предупреждений нет» остаются в очереди до возобновления движения,
+     * остальные ожидающие и начатая фраза выдаются для повтора ([drainInterrupted]) - не более одного. Без него очередь
+     * очищается целиком, но при [replayCutKeyed] оборванная фраза с ключом всё равно выдаётся: после смены пути, направления
+     * или поезда она повторится, если её объект по-прежнему впереди.
+     */
+    fun stop(preserveCompletion: Boolean = false, replayCutKeyed: Boolean = false) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            handler.post { stop(preserveCompletion) }
+            handler.post { stop(preserveCompletion, replayCutKeyed) }
             return
         }
         if (previewing) {
-            if (preserveCompletion) queue.retainCompletion(null) else queue.clear()
-        } else stopPlayback(preserveCompletion)
+            if (preserveCompletion) interrupted.addAll(queue.retainCompletion(null).filter(::mayRepeat)) else queue.clear()
+        } else stopPlayback(preserveCompletion, replayCutKeyed)
     }
 
-    private fun stopPlayback(preserveCompletion: Boolean = false) {
+    private fun stopPlayback(preserveCompletion: Boolean = false, replayCutKeyed: Boolean = false) {
         ++playbackGeneration
         previewing = false
-        if (preserveCompletion) queue.retainCompletion(playing) else queue.clear()
+        val cut = playing
         playing = null
+        if (preserveCompletion) {
+            // Ожидающие фразы тоже не прозвучали.
+            interrupted.addAll(queue.retainCompletion(cut).filter(::mayRepeat))
+        } else {
+            queue.clear()
+            interrupted.clear()
+        }
         if (!speaking && playingClip == null) return
         pendingTts = null
         cancelDirectPlayback?.invoke()
@@ -436,6 +479,10 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
             runCatching { tts?.stop() }
         }
         speaking = false
+        // Начатая фраза оборвана на середине. О выходе и «больше предупреждений нет» очередь уже помнит.
+        if (cut != null && cut.priority < WarningSpeechPriority.EXIT && mayRepeat(cut) &&
+            (preserveCompletion || replayCutKeyed && cut.key != null)
+        ) interrupted.add(cut)
     }
 
     fun shutdown() {

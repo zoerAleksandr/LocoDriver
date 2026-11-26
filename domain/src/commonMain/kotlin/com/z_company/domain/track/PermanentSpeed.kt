@@ -115,6 +115,40 @@ class WholeSectionSpeedAnnouncementGate {
     fun reset() = announced.clear()
 }
 
+/**
+ * Permanent speed of the stretch that starts after a passed station. If only the head has passed the station while the train is
+ * still inside a temporary speed restriction, the phrase waits until the whole train leaves it ([Decision.Speak] with
+ * `afterExit`) and sounds right after "end of restriction".
+ */
+class StationSpeedAnnouncement {
+    sealed class Decision {
+        /** Speak now; [afterExit] - the deferred phrase, the train has just left the restriction. */
+        data class Speak(val station: SectionStation, val afterExit: Boolean) : Decision()
+        data object Nothing : Decision()
+    }
+
+    private var deferred: SectionStation? = null
+
+    /**
+     * [passedStation] - the station axis the head crossed on this tick; [onRestriction] - any part of the train is on an active
+     * speed restriction; [reset] - section, direction or train changed.
+     */
+    fun update(passedStation: SectionStation?, onRestriction: Boolean, reset: Boolean = false): Decision {
+        if (reset) deferred = null
+        if (passedStation != null) {
+            deferred = null
+            return if (onRestriction) {
+                deferred = passedStation
+                Decision.Nothing
+            } else Decision.Speak(passedStation, afterExit = false)
+        }
+        val station = deferred ?: return Decision.Nothing
+        if (onRestriction) return Decision.Nothing
+        deferred = null
+        return Decision.Speak(station, afterExit = true)
+    }
+}
+
 fun stationsCrossed(previousHeadKm: Double, headKm: Double, direction: Int, stations: List<SectionStation>): List<SectionStation> {
     if (direction == 0 || !previousHeadKm.isFinite() || !headKm.isFinite() || (headKm - previousHeadKm) * direction <= 1e-9)
         return emptyList()

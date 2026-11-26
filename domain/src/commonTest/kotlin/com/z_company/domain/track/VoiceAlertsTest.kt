@@ -82,6 +82,45 @@ class VoiceAlertsTest {
         assertTrue(VoiceTriggers.canAnnounce(40.0))
     }
 
+    // --- пауза GPS-фиксов на ходу не обрывает начатую фразу ---
+    @Test fun fixGapKeepsPhraseOnlyAtSpeed() {
+        assertFalse(VoiceTriggers.keepsSpeakingAcrossFixGap(null))
+        assertFalse(VoiceTriggers.keepsSpeakingAcrossFixGap(Double.NaN))
+        assertFalse(VoiceTriggers.keepsSpeakingAcrossFixGap(4.9))
+        assertFalse(VoiceTriggers.keepsSpeakingAcrossFixGap(29.9))
+        assertTrue(VoiceTriggers.keepsSpeakingAcrossFixGap(30.0))
+        assertTrue(VoiceTriggers.keepsSpeakingAcrossFixGap(80.0))
+    }
+
+    // --- повтор оборванной фразы - после уверенного движения ---
+    @Test fun replayWaitsForStableMovement() {
+        assertFalse(VoiceTriggers.readyToReplay(null, 10_000))
+        assertFalse(VoiceTriggers.readyToReplay(0L, 1_999))
+        assertTrue(VoiceTriggers.readyToReplay(0L, 2_000))
+        assertTrue(VoiceTriggers.readyToReplay(0L, 9_999))
+    }
+
+    // --- защита от «заикания»: одна и та же фраза не перезапускается снова и снова ---
+    @Test fun sameMessageIsStartedAtMostTwiceUntilItFinishes() {
+        val g = WarningRepeatGuard()
+        assertTrue(g.allows("m", 0)); g.started("m", 0)              // первое начало
+        assertTrue(g.allows("m", 1_000)); g.started("m", 5_000)      // оборвалась - единственный повтор
+        assertFalse(g.allows("m", 9_000))                            // оборвалась снова - молчим
+        assertFalse(g.allows("m", 30_000))
+        g.finished("m")                                              // другая попытка прозвучала целиком - счёт с нуля
+        assertTrue(g.allows("m", 40_000))
+        assertEquals(0, g.unfinished("m", 40_000))
+    }
+
+    @Test fun repeatBlockExpiresAndDoesNotAffectOtherMessages() {
+        val g = WarningRepeatGuard()
+        g.started("a", 0); g.started("a", 3_000)
+        assertTrue(g.allows("b", 4_000))
+        assertEquals(2, g.unfinished("a", 10_000))
+        assertFalse(g.allows("a", 63_000))                           // 60 с после последнего начала ещё не прошло
+        assertTrue(g.allows("a", 63_001))                            // минута без попыток - можно снова
+    }
+
     @Test fun distanceResetsWhenOutOfZone() {
         val s = VoiceRepeatState(cat(1000, VoiceRepeat.Distance(listOf(500))))
         assertTrue(s.shouldSpeak(0, 900.0))
@@ -131,21 +170,20 @@ class VoiceAlertsTest {
         assertEquals(5.5, VoiceTriggers.brakeTestAhead(listOf(test(5.5, BrakeTestDirection.REVERSE)), 6.0, dir = -1, maxKm = 5.0)?.km)
     }
 
-    // --- формулировка пробы при отправлении: начальная всегда «после отправления с начальной станции»,
-    // промежуточная при превышении стоянки — «после сокращенного опробования» (решение владельца) ---
-    @Test fun departurePhraseRules() {
+    // --- фраза на перегоне с местом пробы: с километром и пикетом ---
+    @Test fun stretchPhraseByReason() {
         val marks = listOf(KmMark(km = 76.0, kmAbs = 76.0, dir = 1, strict = true))
-        val t = test(76.4, BrakeTestDirection.UNASSIGNED)
-        val first = VoiceTriggers.brakeDeparturePhrase(firstStation = true, dwellMs = 0, passenger = false, test = t, kmMarks = marks)
-        assertTrue("после отправления" in first?.text.orEmpty())
-        val exceeded = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 31 * 60_000L, passenger = false, test = t, kmMarks = marks)
-        val short = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 5 * 60_000L, passenger = false, test = t, kmMarks = marks)
-        val passengerShort = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 15 * 60_000L, passenger = true, test = t, kmMarks = marks)
-        val passengerExceeded = VoiceTriggers.brakeDeparturePhrase(firstStation = false, dwellMs = 21 * 60_000L, passenger = true, test = t, kmMarks = marks)
-        assertTrue("сокращенного опробования" in exceeded?.text.orEmpty())
-        assertNull(short)
-        assertNull(passengerShort)   // лимит пассажирского 20 мин: 15 мин — молчим
-        assertTrue("сокращенного опробования" in passengerExceeded?.text.orEmpty())
+        val t = SectionBrakeTest(km = 76.4, direction = BrakeTestDirection.UNASSIGNED)
+        val initial = VoiceTriggers.brakeStretchPhrase(initial = true, test = t, kmMarks = marks)!!
+        assertTrue("после отправления с начальной станции" in initial.text)
+        assertTrue("семьдесят шестом километре" in initial.text && "пятом пикете" in initial.text)
+        val dwell = VoiceTriggers.brakeStretchPhrase(initial = false, test = t, kmMarks = marks)!!
+        assertTrue("сокращенного опробования" in dwell.text)
+        assertTrue("семьдесят шестом километре" in dwell.text)
+        // Километр и пикет места из режимной карты приоритетнее отметок оси.
+        val fromPlace = VoiceTriggers.brakeStretchPhrase(initial = true, test = t.copy(railKm = 541, picket = 3), kmMarks = marks)!!
+        assertTrue("пятьсот сорок первом километре" in fromPlace.text && "третьем пикете" in fromPlace.text)
+        assertNull(VoiceTriggers.brakeStretchPhrase(initial = true, test = t, kmMarks = emptyList()))
     }
 
     // --- порог стоянки ---
