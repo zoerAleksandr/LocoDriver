@@ -19,6 +19,8 @@ import com.z_company.domain.use_cases.ReleaseDayUseCase
 import com.z_company.domain.use_cases.RouteUseCase
 import com.z_company.domain.use_cases.SalarySettingUseCase
 import com.z_company.domain.use_cases.SettingsUseCase
+import com.z_company.domain.entities.route.actualWorkStart
+import com.z_company.domain.entities.route.turnaroundWorkStart
 import com.z_company.domain.entities.route.Route
 import com.z_company.repository.remote_rest.request.ClientInfoRequest
 import io.ktor.client.plugins.ClientRequestException
@@ -793,9 +795,13 @@ class SyncManager(
                         var savedCount = 0
                         for (route in routes) {
                             if (route.basicData.id in localDeletedIds) continue
-                            val orderedRoute = route.preserveSectionOrderFrom(localRoutesById[route.basicData.id])
+                            val local = localRoutesById[route.basicData.id]
+                            val orderedRoute = route.preserveSectionOrderFrom(local)
                             val r = orderedRoute.copy(
-                                basicData = route.basicData.copy(isSynchronized = true)
+                                basicData = route.basicData.copy(
+                                    isSynchronized = true,
+                                    timeStartWorkBeforeArrival = route.downloadedActualStart(local),
+                                )
                             )
                             routeUseCase.saveRouteAfterLoading(r)
                                 .collect { saveResult ->
@@ -1525,6 +1531,7 @@ class SyncManager(
         val orderedServer = server.preserveSectionOrderFrom(local)
         val r = orderedServer.copy(
             basicData = server.basicData.copy(
+                timeStartWorkBeforeArrival = server.downloadedActualStart(local),
                 isSynchronized = true,
                 // Локальный маркер того, что маршрут уже существовал в облаке.
                 // Нужен, чтобы отличить его от нового локального маршрута, если
@@ -1539,6 +1546,15 @@ class SyncManager(
             runCatching { brakeCertificates?.mergeRemote(server.basicData.id, server.brakeCertificates) }
         }
         return saved
+    }
+
+    private fun Route.downloadedActualStart(local: Route?): Long? {
+        if (turnaroundWorkStart == null) return null
+        val sourceId = passengers.firstOrNull { it.isWorkStartByArrival && it.timeArrival != null }?.passengerId
+        val localSourceId = local?.passengers?.firstOrNull { it.isWorkStartByArrival }?.passengerId
+        return basicData.timeStartWorkBeforeArrival
+            ?: local?.basicData?.timeStartWorkBeforeArrival?.takeIf { sourceId == localSourceId }
+            ?: actualWorkStart
     }
 
     /**

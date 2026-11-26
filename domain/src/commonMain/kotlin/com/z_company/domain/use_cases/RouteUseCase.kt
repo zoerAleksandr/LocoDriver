@@ -5,6 +5,7 @@ package com.z_company.domain.use_cases
 import com.z_company.core.ErrorEntity
 import com.z_company.core.ResultState
 import com.z_company.domain.entities.MonthOfYear
+import com.z_company.domain.entities.route.actualWorkStart
 import com.z_company.domain.entities.route.Photo
 import com.z_company.domain.entities.route.OverRestRoutes.adjacentRoutesOfMonth
 import com.z_company.domain.entities.route.OverRestRoutes.previousMonthStartMillis
@@ -290,7 +291,9 @@ class RouteUseCase(
         val normalizedRoute = applyWorkStartByArrival(route)
         val startTime = normalizedRoute.basicData.timeStartWork
         val endTime = normalizedRoute.basicData.timeEndWork
-        if (startTime != null && endTime != null && endTime < startTime) {
+        val actualStart = normalizedRoute.actualWorkStart
+        if (endTime != null && ((startTime != null && endTime < startTime) ||
+                    (actualStart != null && endTime < actualStart))) {
             return flow {
                 emit(
                     ResultState.Error(
@@ -339,9 +342,11 @@ class RouteUseCase(
         val workStart = route.passengers.firstOrNull {
             it.isWorkStartByArrival && it.timeArrival != null
         } ?: return route
-        if (route.basicData.timeStartWork == workStart.workStartTime) return route
         return route.copy(
-            basicData = route.basicData.copy(timeStartWork = workStart.workStartTime)
+            basicData = route.basicData.copy(
+                timeStartWork = workStart.workStartTime,
+                timeStartWorkBeforeArrival = route.actualWorkStart,
+            )
         )
     }
 

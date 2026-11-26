@@ -59,12 +59,12 @@ getByPeriod:
 SELECT * FROM BasicData
 WHERE isDeleted = 0
   AND (
-    (timeStartWork >= :startPeriod AND timeStartWork <= :endPeriod)
+    (COALESCE(timeStartWorkBeforeArrival, timeStartWork) >= :startPeriod AND COALESCE(timeStartWorkBeforeArrival, timeStartWork) <= :endPeriod)
     OR (timeEndWork >= :startPeriod AND timeEndWork <= :endPeriod)
-    OR (timeStartWork <= :startPeriod AND timeEndWork >= :endPeriod)
-    OR (timeStartWork >= :startPeriod AND timeStartWork <= :endPeriod AND timeEndWork IS NULL)
+    OR (COALESCE(timeStartWorkBeforeArrival, timeStartWork) <= :startPeriod AND timeEndWork >= :endPeriod)
+    OR (COALESCE(timeStartWorkBeforeArrival, timeStartWork) >= :startPeriod AND COALESCE(timeStartWorkBeforeArrival, timeStartWork) <= :endPeriod AND timeEndWork IS NULL)
   )
-ORDER BY timeStartWork DESC;
+ORDER BY COALESCE(timeStartWorkBeforeArrival, timeStartWork) DESC;
 
 delete:
 DELETE FROM BasicData WHERE id = :id;

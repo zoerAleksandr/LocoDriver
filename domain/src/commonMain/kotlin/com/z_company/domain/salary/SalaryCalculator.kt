@@ -755,10 +755,8 @@ class SalaryCalculationHelper(
         }
     }
 
-    // Следование пассажиром ВНЕ рабочего времени («явка по прибытию»): оплачивается
-    // отдельно по тарифу (без процентных надбавок), т.к. это проезд, а не работа.
-    // При этом время входит в getWorkTime (месяц/норма/карточка), но НЕ в базу для
-    // денег — база (getTotalWorkTime) вычитает это время обратно.
+    // Проезд до оборота внутри смены оплачивается отдельно по тарифу.
+    // Он входит в отработанное время, но исключён из основной тарифной базы.
     @OptIn(kotlin.time.ExperimentalTime::class)
     fun getMoneyAtPassengerOutsideWorkFlow(): Flow<Double> {
         return flow {
@@ -1406,8 +1404,7 @@ class SalaryCalculationHelper(
             // Переотдых показывается отдельной строкой и является самостоятельным
             // начислением 2/3 тарифа, поэтому обязан входить в общий итог.
             val overRestMoney = getMoneyOverRestFlow().first()
-            // 018L до явки находится вне окна работы и потому не входит в
-            // getBasicMoney(), но остаётся самостоятельной тарифной выплатой.
+            // 018L до оборота идёт отдельной тарифной выплатой.
             val passengerOutsideWorkMoney = getMoneyAtPassengerOutsideWorkFlow().first()
 
             val totalMoney = listOf(
@@ -1787,18 +1784,14 @@ class SalaryCalculationHelper(
         return halfMoney to fullMoney
     }
 
-    // База рабочего времени для ДЕНЕГ: «чистая» работа без проезда пассажиром до явки
-    // (getWorkTime теперь включает этот проезд, поэтому вычитаем его обратно). Так
-    // процентные надбавки и переработка считаются только от фактической работы, а
-    // проезд оплачивается отдельно по тарифу (getMoneyAtPassengerOutsideWorkFlow).
+    // Проезд до оборота вычитается из базы: он оплачивается отдельно по тарифу.
     fun getTotalWorkTime(routes: List<Route> = routeList) = flow {
         val time = routes.getWorkTime(currentMonthOfYear, timeCalculationContext) -
                 routes.getPassengerTimeOutsideWork(currentMonthOfYear, timeCalculationContext)
         emit(time)
     }
 
-    // Полное отработанное время С проездом пассажиром до явки — для ОТОБРАЖЕНИЯ
-    // (экран «Зарплата»), чтобы совпадало с главным экраном и карточкой маршрута.
+    // Полное отработанное время для экрана «Зарплата», включая проезд до оборота.
     fun getTotalWorkTimeWithCommute(routes: List<Route> = allRoutes) = flow {
         emit(routes.getWorkTime(currentMonthOfYear, timeCalculationContext))
     }

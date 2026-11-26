@@ -12,6 +12,8 @@ import com.z_company.domain.entities.MonthOfYear
 import com.z_company.domain.entities.setting.NightTime
 import com.z_company.domain.entities.setting.SalarySetting
 import com.z_company.domain.entities.setting.UserSettings
+import com.z_company.domain.entities.route.actualWorkStart
+import com.z_company.domain.entities.route.turnaroundWorkStart
 import com.z_company.domain.entities.route.BasicData
 import com.z_company.domain.entities.route.Locomotive
 import com.z_company.domain.entities.route.OtherWork
@@ -21,7 +23,7 @@ import com.z_company.domain.entities.route.Route
 import com.z_company.domain.entities.route.reidentifyForImport
 import com.z_company.domain.entities.route.Train
 import com.z_company.domain.entities.route.OverRestRoutes.overRestPayment
-import com.z_company.domain.entities.route.UtilsForEntities.getWorkStartWaitingNightTime
+import com.z_company.domain.entities.route.UtilsForEntities.getShiftNightTime
 import com.z_company.domain.entities.route.UtilsForEntities.getPassengerTime
 import com.z_company.domain.entities.route.UtilsForEntities.getWorkTime
 import com.z_company.domain.entities.route.UtilsForEntities.getPureWorkTime
@@ -706,23 +708,11 @@ class FormViewModel(
 
     private suspend fun getNightTimeInRoute(route: Route) {
         nightTime?.let { time ->
-            val nightMillis = CalculateNightTime.getNightTime(
-                startMillis = route.basicData.timeStartWork,
-                endMillis = route.basicData.timeEndWork,
-                hourStart = time.startNightHour,
-                minuteStart = time.startNightMinute,
-                hourEnd = time.endNightHour,
-                minuteEnd = time.endNightMinute,
-                offsetInMoscow = currentTimeZoneOffset ?: 0L,
-                breakStartMillis = route.basicData.timeStartBreak,
-                breakEndMillis = route.basicData.timeEndBreak
-            ).first()
-            // Ночная часть зазора «прибытие → явка» (ожидание 018M) — как в расчёте денег.
-            val waitingNight = route.getWorkStartWaitingNightTime(
+            val nightMillis = route.getShiftNightTime(
                 time.startNightHour, time.startNightMinute, time.endNightHour, time.endNightMinute,
                 currentTimeZoneOffset ?: 0L,
             )
-            _uiState.update { it.copy(nightTime = nightMillis?.plus(waitingNight)) }
+            _uiState.update { it.copy(nightTime = nightMillis) }
         }
     }
 
@@ -887,6 +877,19 @@ class FormViewModel(
 
     fun setTimeStartWork(time: Long?) {
         val start = time.truncateToMinute()
+        val turnaround = _currentRoute.value?.turnaroundWorkStart
+        if (turnaround != null) {
+            if (start == null) return
+            if (start > turnaround) {
+                snackbarManager.show("Явка на работу позже явки по обороту")
+                return
+            }
+            _currentRoute.update { route ->
+                route?.copy(basicData = route.basicData.copy(timeStartWorkBeforeArrival = start))
+            }
+            changesHave()
+            return
+        }
         _currentRoute.update { route ->
             route?.copy(
                 basicData = route.basicData.copy(
@@ -905,67 +908,20 @@ class FormViewModel(
         }
     }
 
-    /**
-     * Отключить «явку по прибытию»: снять флаг со всех пассажиров, чтобы инвариант в
-     * saveRoute больше не перезаписывал timeStartWork прибытием. Нужно, когда пользователь
-     * решил задать явку вручную прямо на этом экране. Резерв прежней явки очищаем — новую
-     * пользователь выставит сам.
-     */
-    fun disableWorkStartByArrival() {
-        _currentRoute.update { route ->
-            route?.copy(
-                passengers = route.passengers
-                    .map { it.copy(isWorkStartByArrival = false) }
-                    .toMutableList(),
-                basicData = route.basicData.copy(timeStartWorkBeforeArrival = null)
-            )
-        }
-        changesHave()
-        val basicId = _currentRoute.value?.basicData?.id ?: return
-        // Флаг живёт в строке пассажира. Пока он там true, любое следующее чтение
-        // из БД (подписка) и любое сохранение маршрута вернут режим обратно —
-        // поэтому снимаем его в БД сразу, не дожидаясь автосейва. Явку не
-        // восстанавливаем: пользователь как раз собирается задать её сам.
-        clearWorkStartByArrivalInDb(basicId, restorePreviousStart = false)
-    }
-
-    /**
-     * Снимает «явку по прибытию» в БД: чистит флаг у всех пассажиров маршрута и
-     * резерв прежней явки. Пишет вне [viewModelScope] — уход с экрана не должен
-     * отменить запись, иначе в БД останется включённый режим.
-     *
-     * @param restorePreviousStart вернуть ли явку из резерва. При удалении
-     *   пассажира-источника — да (иначе явка осталась бы равной прибытию уже
-     *   удалённой поездки). При ручной правке времени — нет.
-     * @param before выполняется до чтения свежего маршрута из БД (например,
-     *   удаление пассажира), чтобы прочитанный маршрут уже был актуальным.
-     */
-    private fun clearWorkStartByArrivalInDb(
-        basicId: String,
-        restorePreviousStart: Boolean,
-        before: (suspend () -> Unit)? = null,
-    ) {
+    private fun removeArrivalPassenger(basicId: String, passenger: Passenger, actualStart: Long?) {
         disableArrivalJob = CoroutineScope(NonCancellable + Dispatchers.IO).launch {
-            before?.invoke()
-            val routeState = routeUseCase.routeDetails(basicId)
-                .first { it is ResultState.Success }
+            passengerUseCase.removePassenger(passenger).collect {}
+            val routeState = routeUseCase.routeDetails(basicId).first { it is ResultState.Success }
             val freshRoute = (routeState as? ResultState.Success)?.data ?: return@launch
-            val reserve = freshRoute.basicData.timeStartWorkBeforeArrival
-            val nothingToClear = freshRoute.passengers.none { it.isWorkStartByArrival } &&
-                    reserve == null
-            if (nothingToClear) return@launch
             routeUseCase.saveRoute(
                 freshRoute.copy(
                     passengers = freshRoute.passengers
+                        .filterNot { it.passengerId == passenger.passengerId }
                         .map { it.copy(isWorkStartByArrival = false) }
                         .toMutableList(),
                     basicData = freshRoute.basicData.copy(
-                        timeStartWork = if (restorePreviousStart) {
-                            reserve ?: freshRoute.basicData.timeStartWork
-                        } else {
-                            freshRoute.basicData.timeStartWork
-                        },
-                        timeStartWorkBeforeArrival = null
+                        timeStartWork = freshRoute.basicData.timeStartWorkBeforeArrival ?: actualStart,
+                        timeStartWorkBeforeArrival = null,
                     )
                 )
             ).first { it !is ResultState.Loading }
@@ -1020,7 +976,7 @@ class FormViewModel(
 
     private fun checkWorkTimeExceeds12h() {
         val route = currentRoute.value ?: return
-        val start = route.basicData.timeStartWork ?: return
+        val start = route.actualWorkStart ?: return
         val end = route.basicData.timeEndWork ?: return
         val duration = end - start
         val twelveHours = 12 * 3_600_000L
@@ -1040,7 +996,7 @@ class FormViewModel(
 
     fun getPrefilledPassengerTimes(): Pair<Long, Long> {
         val route = currentRoute.value!!
-        val start = route.basicData.timeStartWork!!
+        val start = route.actualWorkStart!!
         val end = route.basicData.timeEndWork!!
         val twelveHours = 12 * 3_600_000L
         val oneMinute = 60_000L
@@ -1125,13 +1081,13 @@ class FormViewModel(
         // осталась бы равной прибытию удалённой поездки, причём уже без пометки
         // «по прибытию пассажиром» — пользователь видит время, которого не ставил.
         val wasWorkStartSource = passenger.isWorkStartByArrival
+        val actualStart = _currentRoute.value?.actualWorkStart
         _currentRoute.update { route ->
             route?.copy(
                 passengers = route.passengers.filter { it != passenger } as MutableList<Passenger>,
                 basicData = if (wasWorkStartSource) {
                     route.basicData.copy(
-                        timeStartWork = route.basicData.timeStartWorkBeforeArrival
-                            ?: route.basicData.timeStartWork,
+                        timeStartWork = actualStart,
                         timeStartWorkBeforeArrival = null
                     )
                 } else {
@@ -1147,9 +1103,7 @@ class FormViewModel(
             val basicId = passenger.basicId.ifBlank {
                 _currentRoute.value?.basicData?.id.orEmpty()
             }
-            clearWorkStartByArrivalInDb(basicId, restorePreviousStart = true) {
-                passengerUseCase.removePassenger(passenger).collect {}
-            }
+            removeArrivalPassenger(basicId, passenger, actualStart)
         } else {
             viewModelScope.launch(Dispatchers.IO) {
                 passengerUseCase.removePassenger(passenger).collect {}

@@ -174,19 +174,27 @@ object UtilsForEntities {
         } else 0L
     }
 
-    /**
-     * «Чистое» рабочее время смены: сдача − явка − перерыв. БЕЗ проезда пассажиром
-     * до явки. Для показа строки «Отработано» в детализации (там проезд до явки —
-     * отдельная строка).
-     */
-    fun Route.getPureWorkTime(): Long? {
-        val timeEnd = this.basicData.timeEndWork
-        val timeStart = this.basicData.timeStartWork
-        return if (timeEnd != null && timeStart != null) {
-            (timeEnd.floorToMinute() - timeStart.floorToMinute()) - getBreakDuration()
-        } else {
-            null
-        }
+    private fun chronologicalInterval(start: Long?, end: Long?): TimeInterval? =
+        if (start != null && end != null && end > start) TimeInterval(start, end) else null
+
+    /** Работа без отдельно показанных проезда и ожидания до оборота. */
+    fun Route.getPureWorkTime(): Long? = getWorkTime()?.let { total ->
+        val shift = chronologicalInterval(actualWorkStart, basicData.timeEndWork)
+        val waiting = shift?.let { work ->
+            getWorkStartWaitingInterval()?.intersect(work)
+                ?.subtractAll(listOfNotNull(chronologicalInterval(basicData.timeStartBreak, basicData.timeEndBreak)))
+                ?.sumOf { it.durationMillis }
+        } ?: 0L
+        total - getPassengerTimeOutsideWork() - waiting
+    }
+
+    fun Route.getWorkStartFreeGap(): TimeInterval? =
+        getWorkStartGap()?.takeIf { it.durationMillis <= WORK_START_FREE_GAP_MILLIS }
+
+    private fun Route.getWorkStartGap(): TimeInterval? {
+        val arrival = passengers.firstOrNull { it.isWorkStartByArrival && it.timeArrival != null }
+            ?.timeArrival?.floorToMinute()
+        return chronologicalInterval(arrival, turnaroundWorkStart?.floorToMinute())
     }
 
     /**
@@ -196,14 +204,8 @@ object UtilsForEntities {
      * выключен, нет прибытия или разница не больше [WORK_START_FREE_GAP_MILLIS] (1 мин —
      * это технический зазор, в оплату не идёт).
      */
-    fun Route.getWorkStartWaitingInterval(): TimeInterval? {
-        val workStart = basicData.timeStartWork?.floorToMinute() ?: return null
-        val arrival = passengers.firstOrNull { it.isWorkStartByArrival && it.timeArrival != null }
-            ?.timeArrival?.floorToMinute() ?: return null
-        return if (workStart - arrival > WORK_START_FREE_GAP_MILLIS) {
-            TimeInterval(arrival, workStart)
-        } else null
-    }
+    fun Route.getWorkStartWaitingInterval(): TimeInterval? =
+        getWorkStartGap()?.takeIf { it.durationMillis > WORK_START_FREE_GAP_MILLIS }
 
     /**
      * Ночные минуты зазора «прибытие → явка» ([getWorkStartWaitingInterval]). Ожидание 018M идёт
@@ -232,15 +234,17 @@ object UtilsForEntities {
     /** Зазор между прибытием и явкой, не превышающий который время не оплачивается. */
     const val WORK_START_FREE_GAP_MILLIS = 60_000L
 
-    /**
-     * Отработанное время маршрута — «чистая» работа ПЛЮС проезд пассажиром до явки
-     * («явка по прибытию»), т.к. это время тоже считается отработанным (входит в
-     * месячный итог, норму, переработку, карточку и оплату по тарифу).
-     */
+    /** Смена от фактической явки до сдачи, за вычетом перерыва и технического зазора. */
     fun Route.getWorkTime(): Long? {
-        val pure = getPureWorkTime() ?: return null
-        return pure + getPassengerTimeOutsideWork() +
-                (getWorkStartWaitingInterval()?.durationMillis ?: 0L)
+        val start = actualWorkStart?.floorToMinute() ?: return null
+        val end = basicData.timeEndWork?.floorToMinute() ?: return null
+        if (turnaroundWorkStart == null) return end - start - getBreakDuration()
+        return chronologicalInterval(start, end)?.let { workedDuration(it) } ?: 0L
+    }
+
+    private fun Route.workedDuration(shift: TimeInterval): Long {
+        val pause = chronologicalInterval(basicData.timeStartBreak?.floorToMinute(), basicData.timeEndBreak?.floorToMinute())
+        return shift.subtractAll(listOfNotNull(pause, getWorkStartFreeGap())).sumOf { it.durationMillis }
     }
 
     /**
@@ -264,30 +268,10 @@ object UtilsForEntities {
     fun Route.getWorkTimeInMonth(monthOfYear: MonthOfYear, context: TimeCalculationContext): Long? {
         if (!isTransition(context)) return getWorkTime()
         val (clippedStart, clippedEnd) = clipToMonth(monthOfYear, context) ?: return null
-        val breakStart = basicData.timeStartBreak
-        val breakEnd = basicData.timeEndBreak
-        val breakDuration = if (breakStart != null && breakEnd != null && breakEnd > breakStart) {
-            val bStart = maxOf(breakStart, clippedStart)
-            val bEnd = minOf(breakEnd, clippedEnd)
-            if (bEnd > bStart) bEnd - bStart else 0L
-        } else 0L
-        // Проезд пассажиром до явки тоже входит в отработанное время.
-        return clippedEnd - clippedStart - breakDuration + getPassengerTimeOutsideWork() +
-                (getWorkStartWaitingInterval()?.durationMillis ?: 0L)
+        return workedDuration(TimeInterval(clippedStart, clippedEnd))
     }
 
-    fun Route.getWorkTimeFlow(): Flow<Long?> {
-        return flow {
-            val timeEnd = this@getWorkTimeFlow.basicData.timeEndWork
-            val timeStart = this@getWorkTimeFlow.basicData.timeStartWork
-            if (timeEnd != null && timeStart != null) {
-                emit((timeEnd - timeStart) - getBreakDuration())
-            } else {
-                emit(null)
-            }
-        }
-    }
-
+    fun Route.getWorkTimeFlow(): Flow<Long?> = flow { emit(getWorkTime()) }
 
     fun Route.isTimeWorkValid(): Boolean {
         val startTime = this.basicData.timeStartWork
@@ -475,46 +459,37 @@ object UtilsForEntities {
      * не считается (иначе в детализации показывалось бы больше, чем оплачивается).
      */
     fun Route.getPassengerTimeWithinWork(): Long {
-        val start = this.basicData.timeStartWork ?: return 0L
-        val end = this.basicData.timeEndWork ?: return 0L
-        var total = 0L
-        this.passengers.forEach { p ->
-            if (!p.isWorkStartByArrival) {
-                val dep = p.timeDeparture
-                val arr = p.timeArrival
-                if (dep != null && arr != null) {
-                    val s = maxOf(dep, start).floorToMinute()
-                    val e = minOf(arr, end).floorToMinute()
-                    if (e > s) total += e - s
-                }
-            }
+        val actualStart = actualWorkStart ?: return 0L
+        val start = maxOf(actualStart, turnaroundWorkStart ?: actualStart)
+        val end = basicData.timeEndWork ?: return 0L
+        return passengers.sumOf { passenger ->
+            val departure = passenger.timeDeparture ?: return@sumOf 0L
+            val arrival = passenger.timeArrival ?: return@sumOf 0L
+            val from = maxOf(departure, start).floorToMinute()
+            val to = minOf(arrival, end).floorToMinute()
+            (to - from).coerceAtLeast(0L)
         }
-        return total
     }
 
-    /**
-     * Следование пассажиром ВНЕ рабочего времени — проезд к месту «явки по прибытию».
-     * Возвращает только часть проезда за границами [явка, сдача], чтобы
-     * пассажирские часы, уже попавшие в смену, не прибавлялись повторно.
-     */
+    /** Проезд до оборота внутри смены оплачивается отдельно по тарифу. */
+    fun Route.getPassengerBeforeTurnaroundIntervals(workInterval: TimeInterval): List<TimeInterval> {
+        val turnaround = turnaroundWorkStart?.floorToMinute() ?: return emptyList()
+        val end = minOf(turnaround, workInterval.endMillis)
+        if (end <= workInterval.startMillis) return emptyList()
+        val beforeTurnaround = TimeInterval(workInterval.startMillis, end)
+        val breakInterval = chronologicalInterval(basicData.timeStartBreak, basicData.timeEndBreak)
+        return passengers.flatMap { passenger ->
+            val interval = chronologicalInterval(passenger.timeDeparture?.floorToMinute(), passenger.timeArrival?.floorToMinute())
+                ?.intersect(beforeTurnaround) ?: return@flatMap emptyList()
+            interval.subtractAll(listOfNotNull(breakInterval))
+        }.mergeTimeIntervals().toList()
+    }
+
     fun Route.getPassengerTimeOutsideWork(): Long {
-        val workStart = basicData.timeStartWork?.floorToMinute() ?: return 0L
-        val workEnd = basicData.timeEndWork?.floorToMinute() ?: return 0L
-        var total = 0L
-        this.passengers.forEach { p ->
-            if (p.isWorkStartByArrival) {
-                val departure = p.timeDeparture?.floorToMinute()
-                val arrival = p.timeArrival?.floorToMinute()
-                if (departure != null && arrival != null && arrival > departure) {
-                    val fullDuration = arrival - departure
-                    val overlapStart = maxOf(departure, workStart)
-                    val overlapEnd = minOf(arrival, workEnd)
-                    val overlap = (overlapEnd - overlapStart).coerceAtLeast(0L)
-                    total += (fullDuration - overlap).coerceAtLeast(0L)
-                }
-            }
-        }
-        return total
+        val start = actualWorkStart?.floorToMinute() ?: return 0L
+        val end = basicData.timeEndWork?.floorToMinute() ?: return 0L
+        if (end <= start) return 0L
+        return getPassengerBeforeTurnaroundIntervals(TimeInterval(start, end)).sumOf { it.durationMillis }
     }
 
     fun Route.isFuture(offsetInMoscow: Long): Boolean {
@@ -573,13 +548,12 @@ object UtilsForEntities {
     }
 
     fun Route.isTransition(offsetInMoscow: Long): Boolean {
-        if (this.basicData.timeStartWork == null || this.basicData.timeEndWork == null) {
+        val start = actualWorkStart
+        if (start == null || this.basicData.timeEndWork == null) {
             return false
         } else {
             val localTZ = TimeZone.of(getTimeZone(offsetInMoscow))
-            val startLdt = Instant.fromEpochMilliseconds(
-                this.basicData.timeStartWork!!
-            ).toLocalDateTime(localTZ)
+            val startLdt = Instant.fromEpochMilliseconds(start).toLocalDateTime(localTZ)
             val yearStart = startLdt.year
             val monthStart = startLdt.monthNumber - 1
 
@@ -600,8 +574,9 @@ object UtilsForEntities {
     }
 
     fun Route.isTransition(context: TimeCalculationContext): Boolean {
-        if (this.basicData.timeStartWork == null || this.basicData.timeEndWork == null) return false
-        val startLdt = Instant.fromEpochMilliseconds(basicData.timeStartWork!!).toLocalDateTime(context.crossMonthTZ)
+        val start = actualWorkStart ?: return false
+        if (basicData.timeEndWork == null) return false
+        val startLdt = Instant.fromEpochMilliseconds(start).toLocalDateTime(context.crossMonthTZ)
         val endLdt = Instant.fromEpochMilliseconds(basicData.timeEndWork!!).toLocalDateTime(context.crossMonthTZ)
         return (startLdt.monthNumber != endLdt.monthNumber && startLdt.year == endLdt.year) ||
                 (startLdt.monthNumber > endLdt.monthNumber && startLdt.year < endLdt.year)
@@ -647,7 +622,7 @@ object UtilsForEntities {
      * Возвращает [clippedStart, clippedEnd] — часть маршрута, принадлежащую monthOfYear.
      */
     fun Route.clipToMonthMoscow(monthOfYear: MonthOfYear): Pair<Long, Long>? {
-        val start = basicData.timeStartWork ?: return null
+        val start = actualWorkStart ?: return null
         val end = basicData.timeEndWork ?: return null
         val moscowTZ = TimeZone.of("GMT+3")
         val monthStart = LocalDate(monthOfYear.year, monthOfYear.month + 1, 1)
@@ -665,7 +640,7 @@ object UtilsForEntities {
      * Возвращает [clippedStart, clippedEnd] — часть маршрута, принадлежащую monthOfYear.
      */
     fun Route.clipToMonth(monthOfYear: MonthOfYear, context: TimeCalculationContext): Pair<Long, Long>? {
-        val start = basicData.timeStartWork ?: return null
+        val start = actualWorkStart ?: return null
         val end = basicData.timeEndWork ?: return null
         val tz = context.crossMonthTZ
         val monthStart = LocalDate(monthOfYear.year, monthOfYear.month + 1, 1)
@@ -804,24 +779,7 @@ object UtilsForEntities {
     }
 
     fun List<Route>.getWorkTime(monthOfYear: MonthOfYear, context: TimeCalculationContext): Long {
-        var totalTime = 0L
-        this.forEach { route ->
-            if (route.isTransition(context)) {
-                val time = monthOfYear.getTimeInCurrentMonth(
-                    route.basicData.timeStartWork!!,
-                    route.basicData.timeEndWork!!,
-                    context
-                )
-                // Проезд пассажиром до явки тоже входит в отработанное время.
-                totalTime += time + route.getPassengerTimeOutsideWork() +
-                        (route.getWorkStartWaitingInterval()?.durationMillis ?: 0L)
-            } else {
-                route.getWorkTime().let { time ->
-                    totalTime += time ?: 0
-                }
-            }
-        }
-        return totalTime
+        return sumOf { it.getWorkTimeInMonth(monthOfYear, context) ?: 0L }
     }
 
     /**
@@ -880,58 +838,56 @@ object UtilsForEntities {
         return getWorkTime(monthOfYear, context)
     }
 
-    suspend fun List<Route>.getNightTime(userSettings: UserSettings): Long {
-        var nightTime = 0L
-        val startNightHour = userSettings.nightTime.startNightHour
-        val startNightMinute = userSettings.nightTime.startNightMinute
-        val endNightHour = userSettings.nightTime.endNightHour
-        val endNightMinute = userSettings.nightTime.endNightMinute
-        val context = TimeCalculationContext.from(userSettings)
-
-        this.forEach { route ->
-            if (route.isTransition(context)) {
-                // Берём только кусок переходного маршрута, попавший в текущий месяц с учётом crossMonthTZ
-                val (clippedStart, clippedEnd) =
-                    route.clipToMonth(userSettings.selectMonthOfYear, context) ?: return@forEach
-                val nightTimeInRoute = CalculateNightTime.getNightTime(
-                    startMillis = clippedStart,
-                    endMillis = clippedEnd,
-                    hourStart = startNightHour,
-                    minuteStart = startNightMinute,
-                    hourEnd = endNightHour,
-                    minuteEnd = endNightMinute,
-                    offsetInMoscow = userSettings.timeZone,
-                    breakStartMillis = route.basicData.timeStartBreak,
-                    breakEndMillis = route.basicData.timeEndBreak
-                ).first()
-                nightTime = nightTime.plus(nightTimeInRoute) ?: 0L
-                // Зазор «прибытие → явка» (ожидание 018M) — только если явка маршрута в этом месяце.
-                if (clippedStart == route.basicData.timeStartWork) {
-                    nightTime += route.getWorkStartWaitingNightTime(
-                        startNightHour, startNightMinute, endNightHour, endNightMinute,
-                        userSettings.timeZone,
-                    )
-                }
-            } else {
-                val nightTimeInRoute = CalculateNightTime.getNightTime(
-                    startMillis = route.basicData.timeStartWork,
-                    endMillis = route.basicData.timeEndWork,
-                    hourStart = startNightHour,
-                    minuteStart = startNightMinute,
-                    hourEnd = endNightHour,
-                    minuteEnd = endNightMinute,
-                    offsetInMoscow = userSettings.timeZone,
-                    breakStartMillis = route.basicData.timeStartBreak,
-                    breakEndMillis = route.basicData.timeEndBreak
-                ).first()
-                nightTime = nightTime.plus(nightTimeInRoute) ?: 0L
-                nightTime += route.getWorkStartWaitingNightTime(
-                    startNightHour, startNightMinute, endNightHour, endNightMinute,
-                    userSettings.timeZone,
-                )
-            }
+    suspend fun Route.getShiftNightTime(
+        startNightHour: Int,
+        startNightMinute: Int,
+        endNightHour: Int,
+        endNightMinute: Int,
+        offsetInMoscow: Long,
+        start: Long? = actualWorkStart,
+        end: Long? = basicData.timeEndWork,
+    ): Long? {
+        val shift = chronologicalInterval(start, end) ?: return null
+        val night = CalculateNightTime.getNightIntervals(
+            startMillis = shift.startMillis,
+            endMillis = shift.endMillis,
+            hourStart = startNightHour,
+            minuteStart = startNightMinute,
+            hourEnd = endNightHour,
+            minuteEnd = endNightMinute,
+            offsetInMoscow = offsetInMoscow,
+        )
+        val exclusions = listOfNotNull(
+            chronologicalInterval(basicData.timeStartBreak, basicData.timeEndBreak),
+            getWorkStartFreeGap(),
+        ) + getPassengerBeforeTurnaroundIntervals(shift)
+        return night.sumOf { (from, to) ->
+            TimeInterval(from, to).subtractAll(exclusions).sumOf { it.durationMillis }
         }
-        return nightTime
+    }
+
+    suspend fun List<Route>.getNightTime(userSettings: UserSettings): Long {
+        val context = TimeCalculationContext.from(userSettings)
+        val night = userSettings.nightTime
+        var total = 0L
+        for (route in this) {
+            val start: Long?
+            val end: Long?
+            if (route.isTransition(context)) {
+                val clipped = route.clipToMonth(userSettings.selectMonthOfYear, context) ?: continue
+                start = clipped.first
+                end = clipped.second
+            } else {
+                start = route.actualWorkStart
+                end = route.basicData.timeEndWork
+            }
+            total += route.getShiftNightTime(
+                night.startNightHour, night.startNightMinute,
+                night.endNightHour, night.endNightMinute, userSettings.timeZone,
+                start, end,
+            ) ?: 0L
+        }
+        return total
     }
 
     fun List<Route>.getPassengerTime(monthOfYear: MonthOfYear, context: TimeCalculationContext): Long {
@@ -939,7 +895,7 @@ object UtilsForEntities {
         this.forEach { route ->
             route.passengers.forEach { passenger ->
                 val time = passenger.getTimeFollowingWithContext(
-                    startWork = route.basicData.timeStartWork,
+                    startWork = route.actualWorkStart,
                     endWork = route.basicData.timeEndWork,
                     context = context,
                     monthOfYear = monthOfYear
@@ -958,58 +914,22 @@ object UtilsForEntities {
         return getPassengerTime(monthOfYear, context)
     }
 
-    /**
-     * Следование пассажиром ВНЕ рабочего времени («явка по прибытию») за месяц.
-     * Обрезаем только по месяцу (для переходных), НЕ по окну смены — этот проезд
-     * идёт до начала работы и должен оплачиваться целиком.
-     */
     fun List<Route>.getPassengerTimeOutsideWork(
         monthOfYear: MonthOfYear,
-        context: TimeCalculationContext
-    ): Long = getPassengerOutsideWorkIntervals(monthOfYear, context)
-        .sumOf { it.durationMillis }
+        context: TimeCalculationContext,
+    ): Long = getPassengerOutsideWorkIntervals(monthOfYear, context).sumOf { it.durationMillis }
 
     fun List<Route>.getPassengerOutsideWorkIntervals(
         monthOfYear: MonthOfYear,
         context: TimeCalculationContext,
-    ): List<TimeInterval> {
-        val monthStart = LocalDate(monthOfYear.year, monthOfYear.month + 1, 1)
-            .atStartOfDayIn(context.crossMonthTZ).toEpochMilliseconds()
-        val monthEnd = LocalDate(monthOfYear.year, monthOfYear.month + 1, 1)
-            .plus(1, DateTimeUnit.MONTH)
-            .atStartOfDayIn(context.crossMonthTZ).toEpochMilliseconds()
-        val monthInterval = TimeInterval(monthStart, monthEnd)
-        return flatMap { route ->
-            val workInterval = route.basicData.timeStartWork?.let { start ->
-                route.basicData.timeEndWork?.takeIf { it > start }?.let { end ->
-                    TimeInterval(start, end)
-                }
-            }
-            route.passengers.asSequence()
-                .filter { it.isWorkStartByArrival }
-                .mapNotNull { passenger ->
-                    val start = passenger.timeDeparture ?: return@mapNotNull null
-                    val end = passenger.timeArrival ?: return@mapNotNull null
-                    if (end <= start) return@mapNotNull null
-                    TimeInterval(start.floorToMinute(), end.floorToMinute())
-                        .intersect(monthInterval)
-                }
-                .flatMap { interval -> interval.subtractAll(listOfNotNull(workInterval)).asSequence() }
-                .toList()
-                .mergeTimeIntervals()
-                .toList()
-        }
+    ): List<TimeInterval> = flatMap { route ->
+        val (start, end) = route.clipToMonth(monthOfYear, context) ?: return@flatMap emptyList()
+        route.getPassengerBeforeTurnaroundIntervals(TimeInterval(start, end))
     }
 
-    fun List<Route>.getPassengerTimeOutsideWork(
-        monthOfYear: MonthOfYear,
-        offsetInMoscow: Long
-    ): Long {
-        val context = TimeCalculationContext(
-            localTZ = kotlinx.datetime.TimeZone.of(getTimeZone(offsetInMoscow)),
-            crossMonthTZ = kotlinx.datetime.TimeZone.of(getTimeZone(offsetInMoscow))
-        )
-        return getPassengerTimeOutsideWork(monthOfYear, context)
+    fun List<Route>.getPassengerTimeOutsideWork(monthOfYear: MonthOfYear, offsetInMoscow: Long): Long {
+        val zone = TimeZone.of(getTimeZone(offsetInMoscow))
+        return getPassengerTimeOutsideWork(monthOfYear, TimeCalculationContext(localTZ = zone, crossMonthTZ = zone))
     }
 
     fun Passenger.getTimeFollowingWithContext(

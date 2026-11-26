@@ -1,0 +1,23 @@
+-- Для существующих смен с явкой по прибытию переносим фактическое начало
+-- из первого отправления до прибытия пассажира-источника.
+UPDATE BasicData
+SET timeStartWorkBeforeArrival = COALESCE(
+    (
+        SELECT MIN(p.timeDeparture)
+        FROM Passenger AS p
+        WHERE p.basicId = BasicData.id
+          AND (BasicData.timeEndWork IS NULL OR p.timeDeparture < BasicData.timeEndWork)
+          AND p.timeDeparture < (
+              SELECT MIN(source.timeArrival)
+              FROM Passenger AS source
+              WHERE source.basicId = BasicData.id AND source.isWorkStartByArrival = 1
+          )
+    ),
+    timeStartWorkBeforeArrival
+)
+WHERE EXISTS (
+    SELECT 1 FROM Passenger AS source
+    WHERE source.basicId = BasicData.id
+      AND source.isWorkStartByArrival = 1
+      AND source.timeArrival IS NOT NULL
+);

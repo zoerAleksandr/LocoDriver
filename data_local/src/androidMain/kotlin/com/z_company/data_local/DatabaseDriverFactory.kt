@@ -1170,6 +1170,33 @@ actual class DatabaseDriverFactory(private val context: Context) {
                 }
             }
 
+            // Android repairs legacy schemas directly, so it also applies the data update from 14.sqm.
+            if (db.version < 15 || needsTrainRecreate || needsLocoRecreate) {
+                db.execSQL("""
+                    UPDATE BasicData
+                    SET timeStartWorkBeforeArrival = COALESCE(
+                        (
+                            SELECT MIN(p.timeDeparture)
+                            FROM Passenger AS p
+                            WHERE p.basicId = BasicData.id
+                              AND (BasicData.timeEndWork IS NULL OR p.timeDeparture < BasicData.timeEndWork)
+                              AND p.timeDeparture < (
+                                  SELECT MIN(source.timeArrival)
+                                  FROM Passenger AS source
+                                  WHERE source.basicId = BasicData.id AND source.isWorkStartByArrival = 1
+                              )
+                        ),
+                        timeStartWorkBeforeArrival
+                    )
+                    WHERE EXISTS (
+                        SELECT 1 FROM Passenger AS source
+                        WHERE source.basicId = BasicData.id
+                          AND source.isWorkStartByArrival = 1
+                          AND source.timeArrival IS NOT NULL
+                    );
+                """.trimIndent())
+            }
+
             if (db.version != targetVersion) {
                 db.version = targetVersion
             }

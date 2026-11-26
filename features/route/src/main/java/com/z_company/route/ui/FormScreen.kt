@@ -146,11 +146,12 @@ import com.z_company.domain.entities.route.Passenger
 import com.z_company.domain.entities.route.Route
 import com.z_company.domain.entities.route.Train
 import com.z_company.domain.entities.route.UtilsForEntities.getBreakDuration
+import com.z_company.domain.entities.route.actualWorkStart
+import com.z_company.domain.entities.route.turnaroundWorkStart
 import com.z_company.domain.entities.route.UtilsForEntities.getPassengerTime
 import com.z_company.domain.entities.route.UtilsForEntities.getPassengerTimeWithinWork
 import com.z_company.domain.entities.route.UtilsForEntities.getPassengerTimeOutsideWork
 import com.z_company.domain.entities.route.UtilsForEntities.getWorkStartWaitingInterval
-import com.z_company.domain.entities.route.UtilsForEntities.getPureWorkTime
 import com.z_company.domain.entities.route.UtilsForEntities.getWorkTime
 import com.z_company.domain.util.minus
 import com.z_company.domain.util.moreThan
@@ -678,11 +679,6 @@ fun FormScreen(
                     mutableStateOf(false)
                 }
 
-                // Подтверждение ручного изменения явки при включённой «явке по прибытию».
-                var showChangeStartConfirm by remember {
-                    mutableStateOf(false)
-                }
-
                 var showEndDatePicker by remember {
                     mutableStateOf(false)
                 }
@@ -786,32 +782,16 @@ fun FormScreen(
 
                 if (showStartDatePicker) {
                     AppDateTimePicker(
-                        title = "Явка",
+                        title = if (route.turnaroundWorkStart != null) "Явка на работу" else "Явка",
                         onDateTimeSelected = { timestamp ->
                             onTimeStartWorkChanged(timestamp)
                         },
                         onDismiss = { showStartDatePicker = false },
-                        startDateTime = route.basicData.timeStartWork
+                        startDateTime = route.actualWorkStart
                             ?: TimeManager().now(),
                         timeZoneStr = displayTz,
                         recentTimes = sharedPrefs.getRecentTimes("time_start_work"),
                         onRecentTimeSaved = { sharedPrefs.addRecentTime("time_start_work", it) }
-                    )
-                }
-
-                // Явка определяется прибытием пассажиром — подтверждаем ручное изменение.
-                if (showChangeStartConfirm) {
-                    RouteConfirmDialog(
-                        title = "Изменить время явки?",
-                        message = "Сейчас явка определяется прибытием пассажиром. Если " +
-                                "задать время вручную, режим «явка по прибытию» отключится.",
-                        confirmText = "Изменить",
-                        onDismiss = { showChangeStartConfirm = false },
-                        onConfirm = {
-                            showChangeStartConfirm = false
-                            viewModel.disableWorkStartByArrival()
-                            showStartDatePicker = true
-                        }
                     )
                 }
 
@@ -872,7 +852,7 @@ fun FormScreen(
                         onDateTimeSelected = { timestamp ->
                             showStartDatePickerCopyRoute = false
                             onTimeStartWorkChanged(timestamp)
-                            val workTimeInMillis = route.getPureWorkTime()
+                            val workTimeInMillis = route.getWorkTime()
                             workTimeInMillis?.let { workTime ->
                                 onTimeEndWorkChanged(timestamp + workTime)
                             }
@@ -905,9 +885,7 @@ fun FormScreen(
                 ) {
                     val startTimeInLong = route.basicData.timeStartWork
                     val endTimeInLong = route.basicData.timeEndWork
-                    // «Чистая» работа (сдача − явка): проезд пассажиром до явки показываем
-                    // отдельной строкой, поэтому здесь getPureWorkTime, а не getWorkTime.
-                    val workTimeInLong = route.getPureWorkTime()
+                    val workTimeInLong = route.getWorkTime()
                     val workTimeInFormatted =
                         viewModel.convertTimeToStringFormat(workTimeInLong)
 
@@ -1140,9 +1118,7 @@ fun FormScreen(
                                             .padding(horizontal = 20.dp, vertical = 14.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        // Следование пассажиром ВНЕ рабочего времени («явка по прибытию»):
-                                        // хронологически проезд до явки идёт раньше работы, поэтому — СВЕРХУ.
-                                        // Отдельный самостоятельный итог, равнозначный «Отработано».
+                                        // Проезд до оборота включён в итог «Отработано».
                                         val passengerOutsideWork = route.getPassengerTimeOutsideWork()
                                         if (passengerOutsideWork > 0L) {
                                             Row(
@@ -1151,7 +1127,7 @@ fun FormScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
                                                 Text(
-                                                    text = "Пассажиром до явки",
+                                                    text = "Пассажиром до оборота",
                                                     style = MaterialTheme.typography.bodyLarge.copy(
                                                         fontWeight = FontWeight.SemiBold
                                                     ),
@@ -1171,9 +1147,7 @@ fun FormScreen(
                                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                                             )
                                         }
-                                        // Зазор между прибытием и явкой (> 1 мин) — ожидание 018M: время
-                                        // идёт в оплату и в «отработано» по месяцу, но не входит в окно
-                                        // явка–сдача, поэтому показываем отдельной строкой.
+                                        // Ожидание после прибытия входит в итог «Отработано».
                                         val startWaiting = route.getWorkStartWaitingInterval()?.durationMillis ?: 0L
                                         if (startWaiting > 0L) {
                                             Row(
@@ -1182,7 +1156,7 @@ fun FormScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
                                                 Text(
-                                                    text = "Ожидание до явки",
+                                                    text = "Ожидание до оборота",
                                                     style = MaterialTheme.typography.bodyLarge.copy(
                                                         fontWeight = FontWeight.SemiBold
                                                     ),
@@ -1290,24 +1264,28 @@ fun FormScreen(
                                     }
                                 }
 
-                                val isWorkStartByArrival = route.passengers.any { it.isWorkStartByArrival }
+                                val turnaroundStart = route.turnaroundWorkStart
                                 FormTimeRow(
-                                    label = "Явка",
-                                    valueText = startTimeInLong?.let {
+                                    label = if (turnaroundStart != null) "Явка на работу" else "Явка",
+                                    valueText = route.actualWorkStart?.let {
                                         dateAndTimeConverter?.getDateAndTime(it)
                                     },
-                                    onClick = {
-                                        // При «явке по прибытию» — сперва подтверждение ручного изменения.
-                                        if (isWorkStartByArrival) showChangeStartConfirm = true
-                                        else showStartDatePicker = true
-                                    },
-                                    onLongClick = {
-                                        startTimeInLong?.let { showBottomSheetRemoveTimeStartWork = true }
-                                    },
-                                    // Если явка определяется прибытием пассажиром — показываем это.
-                                    subtitle = if (isWorkStartByArrival)
-                                        "по прибытию пассажиром" else null
+                                    onClick = { showStartDatePicker = true },
+                                    onLongClick = if (turnaroundStart == null && startTimeInLong != null) {
+                                        { showBottomSheetRemoveTimeStartWork = true }
+                                    } else null
                                 )
+                                if (turnaroundStart != null) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 20.dp),
+                                        thickness = 1.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant
+                                    )
+                                    FormTimeRow(
+                                        label = "Явка по обороту",
+                                        valueText = dateAndTimeConverter?.getDateAndTime(turnaroundStart)
+                                    )
+                                }
                                 HorizontalDivider(
                                     modifier = Modifier.padding(horizontal = 20.dp),
                                     thickness = 1.dp,
@@ -2183,39 +2161,35 @@ private fun FormTile(
 private fun FormTimeRow(
     label: String,
     valueText: String?,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    subtitle: String? = null,
+    onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
+    val clickModifier = if (onClick != null) {
+        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    } else {
+        Modifier
+    }
+    val displayValue = valueText?.takeIf { it.isNotBlank() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .then(clickModifier)
             .padding(horizontal = 20.dp, vertical = 16.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    modifier = Modifier.padding(top = 2.dp),
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary
-                )
-            }
-        }
         Text(
-            text = if (valueText.isNullOrBlank()) "Выбрать" else valueText,
+            modifier = Modifier.weight(1f),
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = displayValue ?: if (onClick != null) "Выбрать" else "—",
             // Дата/время — Mono (значение), плейсхолдер «Выбрать» — Inter (язык).
-            style = if (valueText.isNullOrBlank()) MaterialTheme.typography.bodyLarge
+            style = if (displayValue == null) MaterialTheme.typography.bodyLarge
             else MaterialTheme.typography.bodyLarge.copy(fontFamily = MonoFont),
-            color = if (valueText.isNullOrBlank()) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+            color = if (displayValue == null) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
             else MaterialTheme.colorScheme.primary
         )
     }

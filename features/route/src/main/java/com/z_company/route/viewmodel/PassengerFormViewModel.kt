@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.z_company.core.ResultState
 import com.z_company.core.util.ConverterLongToTime
 import com.z_company.core.util.DateAndTimeConverter
+import com.z_company.domain.entities.route.actualWorkStart
 import com.z_company.domain.entities.route.Passenger
 import com.z_company.domain.entities.route.Route
 import com.z_company.domain.entities.setting.UserSettings
@@ -336,17 +337,16 @@ class PassengerFormViewModel(
     }
 
     fun setTimeArrival(time: Long?) {
-        currentPassenger = currentPassenger?.copy(
-            timeArrival = time
+        val previous = currentPassenger ?: return
+        val updated = previous.copy(
+            timeArrival = time,
+            isWorkStartByArrival = time != null && previous.isWorkStartByArrival,
         )
+        currentPassenger = updated
         formValidTime()
         changesHave()
-        // Если этот пассажир — источник «явки по прибытию», держим timeStartWork
-        // маршрута синхронным с временем прибытия.
-        currentPassenger?.let { p ->
-            if (p.isWorkStartByArrival) {
-                viewModelScope.launch { syncWorkStartToRoute(p) }
-            }
+        if (previous.isWorkStartByArrival) {
+            viewModelScope.launch { syncWorkStartToRoute(updated) }
         }
     }
 
@@ -431,8 +431,7 @@ class PassengerFormViewModel(
         val newBasic = if (current.isWorkStartByArrival && current.timeArrival != null) {
             // Включение: запоминаем прежнюю явку (если ещё не сохранена) и ставим прибытие.
             currentBasic.copy(
-                timeStartWorkBeforeArrival = currentBasic.timeStartWorkBeforeArrival
-                    ?: currentBasic.timeStartWork,
+                timeStartWorkBeforeArrival = freshRoute.actualWorkStart,
                 timeStartWork = current.workStartTime
             )
         } else if (mergedPassengers.none { it.isWorkStartByArrival }) {
@@ -442,7 +441,7 @@ class PassengerFormViewModel(
             // соседней поездки (у которой флага нет) сбрасывало явку из резерва, пока
             // режим держал другой пассажир.
             currentBasic.copy(
-                timeStartWork = currentBasic.timeStartWorkBeforeArrival ?: currentBasic.timeStartWork,
+                timeStartWork = freshRoute.actualWorkStart,
                 timeStartWorkBeforeArrival = null
             )
         } else {
