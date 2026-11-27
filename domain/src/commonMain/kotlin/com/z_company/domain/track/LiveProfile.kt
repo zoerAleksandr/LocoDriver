@@ -46,14 +46,22 @@ object LegMatch {
         return sections(listOf(section), stopNames).isNotEmpty()
     }
 
+    /** Обе крайние станции плеча ([from], [to]) лежат на оси участка - по названию или по координатам станций плеча ([endKm]). */
+    fun fits(section: SectionProfile, from: String, to: String, fromPoint: Pair<Double, Double>?, toPoint: Pair<Double, Double>?): Boolean =
+        endKm(section, from, fromPoint) != null && endKm(section, to, toPoint) != null
+
     /**
      * Направление поезда по плечу: false - от начала оси к концу, true - от конца к началу ([SectionProfile] хранит ось в одном
-     * направлении, график разворачивается). null - плеча нет или оно не на оси.
+     * направлении, график разворачивается). null - плеча нет или оно не на оси. [fromPoint]/[toPoint] - координаты крайних станций
+     * плеча ([endKm]).
      */
-    fun reversed(section: SectionProfile, stopNames: List<String>): Boolean? {
+    fun reversed(
+        section: SectionProfile, stopNames: List<String>,
+        fromPoint: Pair<Double, Double>? = null, toPoint: Pair<Double, Double>? = null,
+    ): Boolean? {
         if (stopNames.size < 2) return null
-        val a = kmOf(section, stopNames.first()) ?: return null
-        val b = kmOf(section, stopNames.last()) ?: return null
+        val a = endKm(section, stopNames.first(), fromPoint) ?: return null
+        val b = endKm(section, stopNames.last(), toPoint) ?: return null
         if (a == b) return null
         return a > b
     }
@@ -61,11 +69,15 @@ object LegMatch {
     /**
      * Диапазон оси участка, занимаемый плечом: от первой до последней станции плеча ([stopNames]). Нужен, чтобы при плече ВНУТРИ участка
      * показывать профиль плеча, а не всего участка. null - плеча нет, станций нет на оси или плечо занимает весь участок.
+     * [fromPoint]/[toPoint] - координаты крайних станций плеча ([endKm]).
      */
-    fun axisRange(section: SectionProfile, stopNames: List<String>): ClosedFloatingPointRange<Double>? {
+    fun axisRange(
+        section: SectionProfile, stopNames: List<String>,
+        fromPoint: Pair<Double, Double>? = null, toPoint: Pair<Double, Double>? = null,
+    ): ClosedFloatingPointRange<Double>? {
         if (stopNames.size < 2) return null
-        val a = kmOf(section, stopNames.first()) ?: return null
-        val b = kmOf(section, stopNames.last()) ?: return null
+        val a = endKm(section, stopNames.first(), fromPoint) ?: return null
+        val b = endKm(section, stopNames.last(), toPoint) ?: return null
         val lo = minOf(a, b)
         val hi = maxOf(a, b)
         if (hi - lo < MIN_LEG_RANGE_KM) return null
@@ -80,6 +92,18 @@ object LegMatch {
 
     private fun kmOf(section: SectionProfile, name: String): Double? =
         section.stations.firstOrNull { SectionPicker.sameStation(it.name, name) }?.km
+
+    /**
+     * Километр оси участка, где находится крайняя станция плеча: по названию среди станций участка; такой нет - по координатам
+     * станции плеча [point] (проекция на ось не дальше [TrackWarnings.STATION_MAX_OFFSET_M]). Станция бывает не оцифрована в участке:
+     * плечо «Лужская — Волосово», а в участке «Лужская — Луга» Волосова нет в списке станций, хотя ось через него проходит.
+     */
+    fun endKm(section: SectionProfile, name: String, point: Pair<Double, Double>?): Double? {
+        kmOf(section, name)?.let { return it }
+        val (lat, lon) = point ?: return null
+        val hit = section.axis.locator.project(lat, lon) ?: return null
+        return hit.kmM.div(1000.0).takeIf { kotlin.math.abs(hit.offsetM) <= TrackWarnings.STATION_MAX_OFFSET_M }
+    }
 }
 
 /** Кадр для рисования: что под колёсами сейчас. [kmAxis] - позиция на оси участка, км. */

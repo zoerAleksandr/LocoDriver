@@ -66,6 +66,7 @@ import com.z_company.domain.track.SectionPicker
 import com.z_company.domain.track.SectionProfile
 import com.z_company.domain.track.SignalRules
 import com.z_company.domain.track.TrainParity
+import com.z_company.domain.track.TrainLeg
 import com.z_company.domain.track.TravelParity
 import com.z_company.domain.track.RestrictionReport
 import com.z_company.domain.track.RestrictionStatus
@@ -475,6 +476,7 @@ private fun RestrictionAddHost(
 ) {
     val store: RestrictionJournalStore = koinInject()
     val profiles: SectionProfileRepository = koinInject()
+    val legSections: LegSectionResolver = koinInject()
     val hasLeg = legFrom != null && legTo != null
     val places = remember(stops, legFrom, legTo) { legPlaces(stops, legFrom, legTo) }
     if (step is RestrictionAddStep.Form) {
@@ -486,7 +488,7 @@ private fun RestrictionAddHost(
                 value = withContext(Dispatchers.Default) {
                     val candidates = withTimeoutOrNull(RESTRICTION_TRACK_LOOKUP_MS) {
                         try {
-                            findRestrictionPlaces(profiles, place, stops, listOfNotNull(legFrom, legTo))
+                            legRestrictionPlaces(legSections, profiles, place, stops, listOfNotNull(legFrom, legTo))
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
@@ -585,11 +587,7 @@ internal suspend fun findRestrictionPlaces(
     val orderedStops = stops.map { it.name }.ifEmpty { legEnds }
     suspend fun locate(summaries: List<SectionSummary>): List<LocatedRestrictionPlace> = summaries.mapNotNull { summary ->
         val section = profiles.section(summary.id, refresh = false) ?: return@mapNotNull null
-        val km = names.map { TrackWarnings.stationKm(section, it, stops) ?: return@mapNotNull null }
-        val orderOnAxis = orderedStops.mapNotNull { TrackWarnings.stationKm(section, it, stops) }
-        val dir = if (km.size == 2 && km.first() != km.last()) km.first() > km.last()
-        else orderOnAxis.takeIf { it.size >= 2 && it.first() != it.last() }?.let { it.first() > it.last() }
-        LocatedRestrictionPlace(summary, section, km.min(), km.max(), dir)
+        locatePlace(summary, section, names, orderedStops, stops)
     }
     val onLeg = locate(legSections.take(4))
     if (onLeg.isNotEmpty()) return onLeg
@@ -598,6 +596,38 @@ internal suspend fun findRestrictionPlaces(
         names.all { name -> target.section.stations.any { SectionPicker.sameStation(name, it.name) } }
     }
     return exactPlaces.ifEmpty { candidates }
+}
+
+/**
+ * Профили для места ДУ-61 из «Поезда». У поезда выбрано плечо - место ищется на участке плеча ([LegSectionResolver]): это тот же
+ * участок, на котором построен профиль плеча, поэтому диалог «Участок для ДУ-61» не нужен. Участок плеча не определён или места
+ * на нём нет («Другое место») - как раньше, поиск по всем участкам ([findRestrictionPlaces]).
+ */
+internal suspend fun legRestrictionPlaces(
+    resolver: LegSectionResolver, profiles: SectionProfileRepository, place: String, stops: List<TrainMapStop>, legEnds: List<String>,
+): List<LocatedRestrictionPlace> {
+    val section = legEnds.takeIf { it.size == 2 }?.let { (from, to) -> TrainLeg(from, to, stops) }
+        ?.let { leg -> runCatching { resolver.section(leg) }.getOrNull() }
+    if (section != null) {
+        val names = place.split(" — ").takeIf { it.size in 1..2 && it.all(String::isNotBlank) }.orEmpty()
+        val summary = SectionSummary(
+            section.id, section.name, section.fromStation, section.toStation, section.lengthKm, section.hasProfile, 0L,
+        )
+        locatePlace(summary, section, names, stops.map { it.name }.ifEmpty { legEnds }, stops)?.let { return listOf(it) }
+    }
+    return findRestrictionPlaces(profiles, place, stops, legEnds)
+}
+
+/** Место ([names] - станция или перегон) на участке: км оси границ и направление поезда по нему; null - станции места нет на оси. */
+private fun locatePlace(
+    summary: SectionSummary, section: SectionProfile, names: List<String>, ordered: List<String>, stops: List<TrainMapStop>,
+): LocatedRestrictionPlace? {
+    if (names.isEmpty()) return null
+    val km = names.map { TrackWarnings.stationKm(section, it, stops) ?: return null }
+    val orderOnAxis = ordered.mapNotNull { TrackWarnings.stationKm(section, it, stops) }
+    val dir = if (km.size == 2 && km.first() != km.last()) km.first() > km.last()
+    else orderOnAxis.takeIf { it.size >= 2 && it.first() != it.last() }?.let { it.first() > it.last() }
+    return LocatedRestrictionPlace(summary, section, km.min(), km.max(), dir)
 }
 
 /** Положение места на плече по ходу движения: станция - её номер среди станций плеча, перегон - между номерами концов; нет на плече - в конец. */

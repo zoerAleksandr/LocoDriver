@@ -280,6 +280,12 @@ val repositoryModule = module {
             },
         )
     }
+    // Участок плеча поезда: один участок для профиля плеча и всех экранов ДУ-61 (профиль и «Поезд» спрашивают его здесь же).
+    single {
+        // Хранилище `leg_section` (запоминание ручного выбора участка) убрано 27.11.2026 - стираем устаревший файл.
+        androidContext().deleteSharedPreferences("leg_section")
+        com.z_company.route.component.servicephase.LegSectionResolver(repo = get())
+    }
     single { com.z_company.route.util.OfflineSectionUpdates(androidContext(), get()) }
     single {
         bindAdvisorToken(get(), androidContext())

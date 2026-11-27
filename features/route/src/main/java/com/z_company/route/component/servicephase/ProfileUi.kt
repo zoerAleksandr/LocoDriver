@@ -1883,7 +1883,7 @@ internal fun SectionPickerDialog(model: ProfileModel, onDismiss: () -> Unit) {
             )
             if (model.manualId != null) {
                 Text(
-                    text = "Подбирать по местоположению",
+                    text = "Подбирать по плечу",
                     style = Pst.sans.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                     color = Pst.accent,
                     modifier = Modifier.fillMaxWidth().clickable { model.useAuto(); onDismiss() }.padding(horizontal = 16.dp, vertical = 12.dp),
