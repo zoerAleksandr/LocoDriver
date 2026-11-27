@@ -1127,7 +1127,7 @@ fun FormScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
                                                 Text(
-                                                    text = "Пассажиром до оборота",
+                                                    text = "Пассажиром до явки",
                                                     style = MaterialTheme.typography.bodyLarge.copy(
                                                         fontWeight = FontWeight.SemiBold
                                                     ),
