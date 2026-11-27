@@ -1414,7 +1414,7 @@ private fun TurnaroundSheet(
                 VuChip("ТП", e.testKind == TurnaroundEntry.KIND_FULL, { vm.updateTurnaround(entryId) { it.copy(testKind = TurnaroundEntry.KIND_FULL) } }, Modifier.weight(1f))
                 VuChip("СП", e.testKind == TurnaroundEntry.KIND_SHORT, { vm.updateTurnaround(entryId) { it.copy(testKind = TurnaroundEntry.KIND_SHORT) } }, Modifier.weight(1f))
             }
-            VuHint("ТП - полное опробование, СП - сокращённое. «—» - опробования не было, только замер плотности.")
+            VuHint("ТП - технологическе проба, СП - сокращённая проба. «—» - опробования не было, только замер плотности.")
             VuTag("Подпись и время")
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
 VuTimeField(e.readinessTime, { v -> vm.updateTurnaround(entryId) { it.copy(readinessTime = v) } }, Modifier.weight(1f), label = "Время опробования")
