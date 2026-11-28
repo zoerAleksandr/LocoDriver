@@ -227,6 +227,8 @@ class AutoRecordManager(
                     com.z_company.domain.util.GeoFix(point.latitude, point.longitude, point.accuracyM),
                     point.speedKmh,
                     point.timeMs,
+                    // Время фикса ставит GNSS; свежесть для озвучки - по времени поступления и часам телефона.
+                    System.currentTimeMillis(),
                 )
             }
         }

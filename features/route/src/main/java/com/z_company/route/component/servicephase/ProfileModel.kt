@@ -1551,10 +1551,12 @@ internal class ProfileModel(
         }
     }
 
-    /** «Впереди переезд»: по настройкам категории, на подходе не дальше 1000 м. */
+    /**
+     * «Через N метров переезд»: по дистанции и повторам категории, ближе 150 м - «Впереди переезд». Дистанция действует та,
+     * что выбрана в настройках: раньше она молча обрезалась до 1 км, и выбранное объявление за 2 км не звучало.
+     */
     private fun announceCrossings(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, nowMs: Long) {
-        val category = voiceCategory(VoiceCategory.CROSSINGS) ?: return
-        val settings = category.copy(distanceM = category.distanceM.coerceAtMost(1000))
+        val settings = voiceCategory(VoiceCategory.CROSSINGS) ?: return
         val track = signalTrack
         val hasSignals = s.signals.isNotEmpty()
         s.crossings.filter { it.visibleFor(track, hasSignals) }.forEach { c ->
@@ -2028,16 +2030,24 @@ internal class ProfileModel(
 
     private var voiceFixTimeout: Job? = null
 
-    /** Поезд идёт по свежему фиксу; попутно запоминает, с какого времени движение непрерывно (для повтора оборванных фраз). */
-    private fun trackMovement(fix: GeoFix?, speedKmh: Double?, timeMs: Long): Boolean {
-        val moving = fix != null && System.currentTimeMillis() - timeMs < VOICE_FIX_TIMEOUT_MS && VoiceTriggers.canAnnounce(speedKmh)
+    /**
+     * Поезд идёт по свежему фиксу; попутно запоминает, с какого времени движение непрерывно (для повтора оборванных фраз).
+     * Свежесть - по времени поступления фикса ([receivedAtMs]) и часам телефона, а не по времени самого фикса: его ставит
+     * GNSS, это другие часы ([VoiceTriggers.fixIsFresh]).
+     */
+    private fun trackMovement(fix: GeoFix?, speedKmh: Double?, timeMs: Long, receivedAtMs: Long): Boolean {
+        val moving = VoiceTriggers.isMoving(fix != null, speedKmh, receivedAtMs, System.currentTimeMillis())
         movingSinceMs = if (moving) movingSinceMs ?: timeMs else null
         return moving
     }
 
-    suspend fun onFix(fix: GeoFix?, speedKmh: Double?, timeMs: Long) {
+    /**
+     * [timeMs] - время фикса от GNSS (расчёты по оси), [receivedAtMs] - когда фикс поступил по часам телефона (свежесть
+     * для озвучки): это разные часы, сравнивать их нельзя ([VoiceTriggers.fixIsFresh]). 0 - фикса восстановлен из кэша.
+     */
+    suspend fun onFix(fix: GeoFix?, speedKmh: Double?, timeMs: Long, receivedAtMs: Long = System.currentTimeMillis()) {
         voiceFixTimeout?.cancel()
-        val moving = trackMovement(fix, speedKmh, timeMs)
+        val moving = trackMovement(fix, speedKmh, timeMs, receivedAtMs)
         voiceFixTimeout = voice?.let { speaker ->
             if (!moving) {
                 // Стоянка, неизвестная скорость или нет свежего фикса.
@@ -2048,7 +2058,7 @@ internal class ProfileModel(
                 null
             } else {
                 scope.launch {
-                    delay(VOICE_FIX_TIMEOUT_MS - (System.currentTimeMillis() - timeMs))
+                    delay(VoiceTriggers.FIX_TIMEOUT_MS - (System.currentTimeMillis() - receivedAtMs))
                     speaker.stop(preserveCompletion = true)
                 }
             }
@@ -2075,8 +2085,7 @@ internal class ProfileModel(
         if (inventoryUnavailable) return
         refreshAxisRange()
         syncWarnings()
-        val freshSpeed = speedKmh.takeIf { System.currentTimeMillis() - timeMs < VOICE_FIX_TIMEOUT_MS }
-        announceVoiceAlerts(p, trackMovement(fix, freshSpeed, timeMs), timeMs)
+        announceVoiceAlerts(p, trackMovement(fix, speedKmh, timeMs, receivedAtMs), timeMs)
         // Участок выбран автоматически, а мы вне его оси - возможно, поезд уехал на другой участок: подберём заново.
         if (manualId == null && activeTrackChoice == null && p?.offRoute == true) autoPick(fix, force = true)
         updateMeasure(fix, p)
@@ -2973,7 +2982,6 @@ internal class ProfileModel(
         /** Граница зоны ограничения дальше этого от линии плеча на ней «не лежит» (м): ось участка редкая, допуск шире, чем у цели. */
         const val ZONE_ON_LINE_M = 400.0
         const val MOTION_KM = 0.3
-        const val VOICE_FIX_TIMEOUT_MS = 3_000L
         const val MAX_STEP_KM = 1.0
         const val NEAR_RELOAD_M = 2_000.0
         const val NEAR_RETRY_MS = 30_000L
@@ -2986,7 +2994,8 @@ internal class ProfileModel(
 
 /**
  * Модель профиля на жизнь карты; живой фикс подаётся с каждым обновлением геолокации. [trains] - поезда маршрута (линия
- * поезда на профиле), [trainId] - с каким поездом открыта карта (иначе последний в списке).
+ * поезда на профиле), [trainId] - с каким поездом открыта карта (иначе последний в списке). [fixAtMs] - время фикса;
+ * [fixReceivedAtMs] - когда он поступил по часам телефона (null - позиция восстановлена из кэша, для озвучки не свежая).
  */
 @Composable
 internal fun rememberProfileModel(
@@ -2998,6 +3007,7 @@ internal fun rememberProfileModel(
     trainId: String? = null,
     legEnds: Pair<String, String>? = null,
     workPeriod: ProfileWorkPeriod? = null,
+    fixReceivedAtMs: Long? = null,
 ): ProfileModel {
     val repo: SectionProfileRepository = koinInject()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -3069,7 +3079,8 @@ internal fun rememberProfileModel(
     LaunchedEffect(model.section, model.stopPoints) { model.projectLegStations() }
     LaunchedEffect(fix, speedKmh, fixAtMs, model.loaded) {
         kotlinx.coroutines.withContext(Dispatchers.Default) {
-            model.onFix(fix, speedKmh, if (fixAtMs > 0) fixAtMs else System.currentTimeMillis())
+            // Восстановленный из кэша фикс поступил неизвестно когда - для озвучки он не свежий (0).
+            model.onFix(fix, speedKmh, if (fixAtMs > 0) fixAtMs else System.currentTimeMillis(), fixReceivedAtMs ?: 0L)
         }
     }
     return model

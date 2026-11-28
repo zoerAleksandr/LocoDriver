@@ -185,7 +185,13 @@ private fun speedColorExpression(profile: SpeedProfile): Expression {
     )
 }
 
-private data class ProfileGpsFix(val location: GeoFix, val speedKmh: Double?, val timeMs: Long)
+/** [receivedAtMs] - когда фикс поступил по часам телефона; null - позиция восстановлена из прошлой сессии и для озвучки не свежая. */
+private data class ProfileGpsFix(
+    val location: GeoFix,
+    val speedKmh: Double?,
+    val timeMs: Long,
+    val receivedAtMs: Long? = null,
+)
 
 /**
  * Карта поезда (SCREEN_SPECS §6.9): полноэкранная карта на общей подложке карты плеч (цепочка тайлов, ж/д слои).
@@ -273,8 +279,9 @@ internal fun TrainMapScreen(
         var pickingStation by remember { mutableStateOf(false) }
         val cachedGps by GpsRecorder.latestPoint.collectAsState()
         var myFix by remember { mutableStateOf(cachedGps?.let { GeoFix(it.latitude, it.longitude, it.accuracyM) }) }
-        // Последняя принятая позиция сразу восстанавливается из GPS-сессии; старый фикс не озвучивает предупреждения,
-        // потому что ProfileModel проверяет его возраст. Новый фикс поступает из фоновой службы.
+        // Последняя принятая позиция сразу восстанавливается из GPS-сессии; старый фикс не озвучивает предупреждения:
+        // время его поступления неизвестно (receivedAtMs = null), ProfileModel считает его не свежим. Новый фикс
+        // поступает из фоновой службы.
         var profileFix by remember { mutableStateOf(cachedGps?.let { ProfileGpsFix(GeoFix(it.latitude, it.longitude, it.accuracyM), it.speedKmh, it.timeMs) }) }
         val hasRoute = TrainMapRoute.hasRoute(stops)
         var railState by remember { mutableStateOf<ServicePhaseAutoFillViewModel.RailLineResult?>(null) }
@@ -305,7 +312,7 @@ internal fun TrainMapScreen(
         // Профиль пути: живое положение на профиле участка (выбор по местоположению и плечу, SCREEN_SPECS §6.9).
         val profileModel = rememberProfileModel(
             profileFix?.location, profileFix?.speedKmh, profileFix?.timeMs ?: 0L,
-            stops, profileTrains, profileTrainId,
+            stops, profileTrains, profileTrainId, fixReceivedAtMs = profileFix?.receivedAtMs,
             legEnds = leg?.endNames,
             workPeriod = profileWorkPeriod,
         )
@@ -1074,7 +1081,7 @@ internal fun TrainMapScreen(
                 val fixAtMs = System.currentTimeMillis()
                 myFix = fix
                 // During a lock-screen recording, the foreground GPS service is the reliable source for profile voice alerts.
-                if (!autoRunning) profileFix = ProfileGpsFix(fix, f.speedKmh, fixAtMs)
+                if (!autoRunning) profileFix = ProfileGpsFix(fix, f.speedKmh, fixAtMs, fixAtMs)
                 gnssMonitor.onFix(f.accuracyM)
                 liveSpeed = f.speedKmh
                 liveAtMs = fixAtMs
@@ -1123,8 +1130,9 @@ internal fun TrainMapScreen(
                 liveAtMs = p.timeMs
                 // DeviceLocation updates may be throttled with the display off; use the existing foreground recorder
                 // as the profile's live feed so alerts keep following accepted fixes while the phone is locked.
+                // Время фикса ставит GNSS - свежесть для озвучки считает модель по времени поступления (часы телефона).
                 if (!viewOnly) profileModel.onFix(
-                    GeoFix(p.latitude, p.longitude, p.accuracyM), p.speedKmh, p.timeMs,
+                    GeoFix(p.latitude, p.longitude, p.accuracyM), p.speedKmh, p.timeMs, System.currentTimeMillis(),
                 )
             }
         }

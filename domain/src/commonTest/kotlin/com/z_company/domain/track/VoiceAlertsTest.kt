@@ -186,6 +186,21 @@ class VoiceAlertsTest {
         assertNull(VoiceTriggers.brakeStretchPhrase(initial = true, test = t, kmMarks = emptyList()))
     }
 
+    // --- свежесть фикса: по времени поступления, а не по времени GNSS ---
+    @Test fun fixIsFreshByReceiptNotByGnssClock() {
+        // Samsung 28.11.2026: часы телефона ушли на 3,3 с вперёд, каждый живый фикса был «старше» 3 с - озвучка молчала всю поездку.
+        val now = 1_795_896_087_301L
+        assertTrue(VoiceTriggers.fixIsFresh(receivedAtMs = now, nowMs = now))
+        assertTrue(VoiceTriggers.isMoving(hasFix = true, speedKmh = 24.2, receivedAtMs = now, nowMs = now))
+        // Поступил ровно лимит назад - не свежий; восстановленный из кэша (время поступления неизвестно) - тоже.
+        assertFalse(VoiceTriggers.fixIsFresh(receivedAtMs = now - VoiceTriggers.FIX_TIMEOUT_MS, nowMs = now))
+        assertFalse(VoiceTriggers.isMoving(hasFix = true, speedKmh = 24.2, receivedAtMs = 0L, nowMs = now))
+        // Свежий, но поезд стоит или скорость неизвестна - не движение.
+        assertFalse(VoiceTriggers.isMoving(hasFix = true, speedKmh = 4.9, receivedAtMs = now, nowMs = now))
+        assertFalse(VoiceTriggers.isMoving(hasFix = true, speedKmh = null, receivedAtMs = now, nowMs = now))
+        assertFalse(VoiceTriggers.isMoving(hasFix = false, speedKmh = 24.2, receivedAtMs = now, nowMs = now))
+    }
+
     // --- порог стоянки ---
     @Test fun dwellThresholds() {
         assertEquals(30 * 60_000L, VoiceTriggers.dwellThresholdMs(passenger = false))

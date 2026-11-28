@@ -89,6 +89,21 @@ object VoiceTriggers {
     fun canAnnounce(speedKmh: Double?): Boolean =
         speedKmh != null && speedKmh.isFinite() && speedKmh >= MOVEMENT_SPEED_KMH
 
+    /** Фикс для оповещений свежий, пока с его поступления прошло меньше этого. */
+    const val FIX_TIMEOUT_MS = 3_000L
+
+    /**
+     * Свежесть фикса считается только по времени его ПОСТУПЛЕНИЯ ([receivedAtMs]) и часам телефона ([nowMs]) - одни часы.
+     * Время самого фикса ставит GNSS: это другие часы. Часы телефона уходят вперёд (синхронизация правит их раз в сутки и
+     * только при расхождении больше 2 с), и тогда каждый живой фикс оказывается старше лимита - озвучка молчит всю
+     * поездку, хотя «Проверить» звучит.
+     */
+    fun fixIsFresh(receivedAtMs: Long, nowMs: Long): Boolean = nowMs - receivedAtMs < FIX_TIMEOUT_MS
+
+    /** Поезд идёт по свежему фиксу: фикс есть, он поступил только что ([fixIsFresh]) и скорость не ниже [MOVEMENT_SPEED_KMH]. */
+    fun isMoving(hasFix: Boolean, speedKmh: Double?, receivedAtMs: Long, nowMs: Long): Boolean =
+        hasFix && fixIsFresh(receivedAtMs, nowMs) && canAnnounce(speedKmh)
+
     /**
      * С этой скорости и выше пауза GPS-фиксов до 3 секунд не прерывает начатую фразу: поезд не успеет остановиться даже
      * экстренным торможением (около 5 секунд с 30 км/ч до 5 км/ч). Медленнее пауза прерывает фразу, как и стоянка.
