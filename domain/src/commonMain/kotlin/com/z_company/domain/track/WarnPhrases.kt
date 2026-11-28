@@ -201,6 +201,16 @@ object WarnPhrases {
             kmhKeys(old) + "const_change_tail" + kmhKeys(new))
 
     /**
+     * Предупреждение о смене с точным расстоянием: целые километры - «Через два километра …», остальное (в том числе
+     * полтора) - «Через тысячу пятьсот метров …»; раньше 1,5 км превращались в «через один километр».
+     */
+    fun constChangeExact(meters: Int, old: Int, new: Int): WarnPhrase =
+        if (meters >= 1000 && meters % 1000 == 0) constChange(meters / 1000, old, new) else constChangeM(meters, old, new)
+
+    /** «Постоянная скорость N километров в час» - новая скорость, когда хвост поезда вышел из старой зоны. */
+    fun constNewSpeed(speed: Int): WarnPhrase = phrase(listOf("const_after_end") + kmhKeys(speed))
+
+    /**
      * Первый участок перегона с несколькими зонами: «На этом перегоне постоянная скорость шестьдесят километров в час
      * до сорок пятого километра, пятого пикета, далее сорок километров в час».
      */

@@ -357,25 +357,30 @@ internal class ProfileModel(
         com.z_company.domain.track.permanentSpeedsAlongTrack(section.permanentSpeeds, section.trackRanges, track)
     }
 
-    /** Доступные варианты для участка: все категории всегда (пользователь видит, что ему доступно);
-     *  значение - постоянная скорость в текущей точке для выбранного пути, null - данных нет. */
+    /**
+     * Доступные варианты для участка: все категории всегда (пользователь видит, что ему доступно); значение - постоянная
+     * скорость под поездом для выбранного пути, null - данных нет. Считается по всему занятому поездом отрезку: снижение
+     * вступает в силу под головой, повышение - когда хвост вышел из старой зоны ([occupiedTrainRangeKm]).
+     */
     val permanentSpeedChoices: Map<com.z_company.domain.track.PermanentSpeedCategory, Int?>
         get() {
             val profile = live ?: return emptyMap()
             if (profile.section.permanentSpeeds.isEmpty()) return emptyMap()
             val track = inventoryView?.selected
-            val km = position?.takeIf { !it.offRoute }?.kmAxis
-            val effectiveKm = km?.let {
-                com.z_company.domain.track.trainSpeedEvaluationKm(it, trainLengthKm, if (reversed) -1 else 1)
+            val occupied = position?.takeIf { !it.offRoute }?.kmAxis?.let {
+                com.z_company.domain.track.occupiedTrainRangeKm(it, trainLengthKm, if (reversed) -1 else 1)
             }
             return com.z_company.domain.track.PermanentSpeedCategory.entries.associateWith { category ->
-                if (track == null || effectiveKm == null) null
+                if (track == null || occupied == null) null
                 else com.z_company.domain.track.permanentSpeedForOccupiedRange(
-                    permanentSpeedSeries, track, category, effectiveKm, effectiveKm)
+                    permanentSpeedSeries, track, category, occupied.first, occupied.second)
             }
         }
 
-    /** Ближайшая смена постоянной скорости впереди по ходу, видимая в окне [window] (для пары знаков). */
+    /**
+     * Ближайшая смена постоянной скорости впереди по ходу, видимая в окне [window] (для пары знаков): расстояние - до
+     * смены знака на панели (снижение - граница под головой, повышение - выход хвоста из старой зоны).
+     */
     fun nextSpeedChangeIn(window: com.z_company.domain.track.ProfileWindow): Pair<com.z_company.domain.track.PermanentSpeedChange, Double>? {
         val profile = live ?: return null
         val position = position?.takeIf { !it.offRoute } ?: return null
@@ -898,6 +903,8 @@ internal class ProfileModel(
     private var constSpokenKey = ""
     /** Постоянная скорость перегона после станции: ждёт выхода всем составом, если станцию прошла только голова на ограничении. */
     private val stationSpeed = com.z_company.domain.track.StationSpeedAnnouncement()
+    /** Новая постоянная скорость при повышении: хвост вышел из старой зоны; на ограничении или стоянке - ждёт. */
+    private val speedIncrease = com.z_company.domain.track.SpeedIncreaseAnnouncement()
     /** Время первого фикса непрерывного движения (для повтора оборванных фраз); null - поезд не в движении. */
     private var movingSinceMs: Long? = null
     private val wholeSectionSpeedAnnouncements = com.z_company.domain.track.WholeSectionSpeedAnnouncementGate()
@@ -1669,9 +1676,12 @@ internal class ProfileModel(
 
     /**
      * Константная скорость: после проследования станции — «На этом перегоне постоянная скорость…» (одинаковая на весь перегон)
-     * или «…до N километра, M пикета, далее S2» (первая смена); далее по настройкам — предупреждение о приближении к смене.
-     * Если при проследовании станции поезд ещё на временном ограничении скорости, постоянная скорость ждёт выхода из него всем
-     * составом и звучит сразу после «Конец ограничения…».
+     * или «…до N километра, M пикета, далее S2» (первая смена); далее по настройкам — предупреждение о приближении к смене
+     * «Через N … изменение постоянной скорости. Было S1, станет S2»: расстояние - от локомотива до границы, с точным числом.
+     * Когда хвост поезда вышел из старой зоны и повышение вступило в силу — «Постоянная скорость S2 километров в час»
+     * (только при повышении; правило владельца: снижение - сразу под головой, повышение - после хвоста).
+     * Если в этот момент поезд ещё на временном ограничении скорости, фраза ждёт выхода из него всем составом и звучит
+     * сразу после «Конец ограничения…».
      */
     private fun announcePermanentSpeed(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, moving: Boolean, nowMs: Long) {
         val settings = voiceCategory(VoiceCategory.PERMANENT_SPEED)
@@ -1680,11 +1690,26 @@ internal class ProfileModel(
         val passageChanged = speedPassageKey != passageKey
         speedPassageKey = passageKey
         previousSpeedHeadKm = p.kmAxis
-        if (settings == null || !moving || previous == null || (p.kmAxis - previous) * dir <= 1e-9) return
-        val passedStation = com.z_company.domain.track.stationsCrossed(
-            previous, p.kmAxis, dir, stationsOnProfile(s),
-        ).lastOrNull()
+        if (settings == null) return
+        val movedForward = previous != null && (p.kmAxis - previous) * dir > 1e-9
         val onRestriction = com.z_company.domain.track.TrackWarnings.trainOnSpeedRestriction(activeWarnings, p.kmAxis, dir, trainLengthKm)
+        val changes = permanentSpeedChanges
+        // Повышение вступило в силу на этом такте (хвост вышел из старой зоны) - называем новую скорость; на стоянке или
+        // на временном ограничении фраза ждёт. Пересечение замечаем и на стоянке - иначе его можно потерять между тактами.
+        val increase = if (movedForward) {
+            com.z_company.domain.track.speedIncreasesTakenEffect(previous!!, p.kmAxis, dir, trainLengthKm, changes).lastOrNull()
+        } else null
+        when (val decision = speedIncrease.update(increase?.after, onRestriction = onRestriction || !moving, reset = passageChanged)) {
+            is com.z_company.domain.track.SpeedIncreaseAnnouncement.Decision.Speak ->
+                v.speak(com.z_company.domain.track.WarnPhrases.constNewSpeed(decision.speed),
+                    if (decision.afterExit) com.z_company.domain.track.WarningSpeechPriority.AFTER_EXIT
+                    else com.z_company.domain.track.WarningSpeechPriority.AHEAD)
+            com.z_company.domain.track.SpeedIncreaseAnnouncement.Decision.Nothing -> Unit
+        }
+        if (!moving || !movedForward) return
+        val passedStation = com.z_company.domain.track.stationsCrossed(
+            previous!!, p.kmAxis, dir, stationsOnProfile(s),
+        ).lastOrNull()
         when (val decision = stationSpeed.update(passedStation, onRestriction, reset = passageChanged)) {
             is com.z_company.domain.track.StationSpeedAnnouncement.Decision.Speak -> announceConstSpeedIntro(
                 v, s, decision.station, dir,
@@ -1693,18 +1718,16 @@ internal class ProfileModel(
             )
             com.z_company.domain.track.StationSpeedAnnouncement.Decision.Nothing -> Unit
         }
-        // Предупреждение о смене скорости впереди.
-        permanentSpeedChanges.forEach { ch ->
+        // Предупреждение о смене скорости впереди: от локомотива до границы, число точное (1,5 км - «тысячу пятьсот метров»).
+        changes.forEach { ch ->
             val before = ch.before ?: return@forEach
             val after = ch.after ?: return@forEach
-            val distanceKm = com.z_company.domain.track.permanentSpeedChangeDistanceKm(ch, p.kmAxis, dir, trainLengthKm)
-                ?: return@forEach
+            val distanceKm = com.z_company.domain.track.permanentSpeedChangeAheadKm(ch, p.kmAxis, dir) ?: return@forEach
             val dM = distanceKm * 1000.0
             val key = "spd|${s.id}|${ch.axisKm}|$dir"
             val st = voiceState(key, settings)
             if (st.shouldSpeak(nowMs, dM)) {
-                val phrase = if (dM < 1000.0) com.z_company.domain.track.WarnPhrases.constChangeM(TrackWarnings.roundedMeters(dM), before, after)
-                else com.z_company.domain.track.WarnPhrases.constChange((dM / 1000.0).toInt().coerceAtLeast(1), before, after)
+                val phrase = com.z_company.domain.track.WarnPhrases.constChangeExact(TrackWarnings.roundedMeters(dM), before, after)
                 v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD, key)
             }
         }
