@@ -850,27 +850,11 @@ class AutoRecordManager(
             com.z_company.domain.trip.TripJournal.recordPoint(
                 com.z_company.domain.trip.TripPointSample(
                     tMs = p.timeMs, lat = p.latitude, lon = p.longitude,
-                    speedKmh = p.speedKmh, altM = p.altitudeM,
-                    baroM = p.baroAltitudeM, accM = p.accuracyM?.toDouble(),
+                    accM = p.accuracyM?.toDouble(),
                 ),
             )
         } catch (e: Exception) {
             e.sendToSentry("AutoRecordManager", "tripPoint") // без координат
-        }
-    }
-
-    /** Стоянка поездки: имя станции и место прибытия, отправление - парой (сбой не мешает записи «АВТО»). */
-    private fun recordTripStop(event: StopEvent, stationName: String?) {
-        if (tripStore == null || trackConsent?.altitudeContrib?.value != true) return
-        try {
-            when (event.type) {
-                com.z_company.domain.autorecord.StopEventType.ARRIVAL -> com.z_company.domain.trip.TripJournal.recordStopArrival(
-                    stationName ?: "Остановка", event.latitude, event.longitude, event.timeMs,
-                )
-                com.z_company.domain.autorecord.StopEventType.DEPARTURE -> com.z_company.domain.trip.TripJournal.recordStopDeparture(event.timeMs)
-            }
-        } catch (e: Exception) {
-            e.sendToSentry("AutoRecordManager", "tripStop") // без координат
         }
     }
 
@@ -953,7 +937,6 @@ class AutoRecordManager(
             }
             if (!inDb) {
                 val name = stationNameFor(null, event)
-                recordTripStop(event, name)
                 if (withContext(Dispatchers.Main) { open!!.apply(event, name) }) return
             }
         }
@@ -991,9 +974,7 @@ class AutoRecordManager(
         // Фиксируем фактическую цель (создание нового поезда / fallback при удалённом запомненном).
         if (prefs.getString(KEY_TARGET, null) != train.trainId) saveTarget(train.trainId)
 
-        com.z_company.domain.trip.TripJournal.setTrainNumber(train.number)
         val name = stationNameFor(train, event)
-        recordTripStop(event, name)
 
         val openForm = editor
         if (openForm != null && openForm.trainId == train.trainId) {
