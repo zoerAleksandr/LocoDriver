@@ -9,6 +9,7 @@ import com.z_company.domain.entities.setting.CrossMonthTimezone
 import com.z_company.domain.entities.setting.NightTime
 import com.z_company.domain.entities.setting.ServicePhase
 import com.z_company.domain.entities.setting.UserSettings
+import com.z_company.domain.entities.setting.uniqueServicePhasesById
 import com.z_company.domain.util.validFor
 import com.z_company.domain.util.withValidDays
 import com.z_company.domain.entities.route.LocoType
@@ -49,7 +50,8 @@ internal object SettingsMapper {
         }.getOrElse { listOf(8 * 3_600_000L, 20 * 3_600_000L) }
 
     private fun decodeServicePhaseList(v: String): List<ServicePhase> =
-        runCatching { settingsJson.decodeFromString<List<ServicePhase>>(v) }.getOrElse { emptyList() }
+        runCatching { settingsJson.decodeFromString<List<ServicePhase>>(v).uniqueServicePhasesById() }
+            .getOrElse { emptyList() }
 
     fun toData(row: UserSettingsRow): UserSettings = UserSettings(
         key = row.settingsKey,

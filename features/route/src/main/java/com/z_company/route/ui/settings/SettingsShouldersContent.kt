@@ -58,7 +58,7 @@ fun SettingsShouldersContent(
     stationList: List<String>,
     showDialogAddServicePhase: (ServicePhase) -> Unit,
     hideDialogAddServicePhase: () -> Unit,
-    addServicePhase: (ServicePhase, Int) -> Unit,
+    addServicePhase: (ServicePhase) -> Unit,
     deleteServicePhase: (ServicePhase) -> Unit,
     updateServicePhase: (ServicePhase, Int) -> Unit,
     onDeleteStationName: (String) -> Unit = {},
@@ -80,16 +80,8 @@ fun SettingsShouldersContent(
             phase = editingPhase,
             stationList = stationList,
             onSave = { phase, createReverse ->
-                // Редактирование — тот же id → замена по индексу; новое — id новый,
-                // indexOfFirst вернёт -1 → добавление в конец.
-                val index = servicePhases?.indexOfFirst { it.id == phase.id } ?: -1
-                addServicePhase(phase, index)
-                if (createReverse) {
-                    addServicePhase(
-                        phase.reversed(),
-                        -1
-                    )
-                }
+                addServicePhase(phase)
+                if (createReverse) addServicePhase(phase.reversed())
             },
             onDelete = editingPhase?.let { p -> { deleteServicePhase(p) } },
             onDeleteStationName = onDeleteStationName,

@@ -186,7 +186,7 @@ fun SettingsScreen(
     servicePhases: SnapshotStateList<ServicePhase>?,
     showDialogAddServicePhase: (ServicePhase) -> Unit,
     hideDialogAddServicePhase: () -> Unit,
-    addServicePhase: (ServicePhase, Int) -> Unit,
+    addServicePhase: (ServicePhase) -> Unit,
     deleteServicePhase: (ServicePhase) -> Unit,
     updateServicePhase: (ServicePhase, Int) -> Unit,
     showSettingSalary: () -> Unit,

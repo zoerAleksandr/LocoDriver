@@ -16,7 +16,7 @@ import com.z_company.core.util.DateAndTimeConverter
 import com.z_company.core.util.isEmailValid
 import com.z_company.domain.entities.setting.CrossMonthTimezone
 import com.z_company.domain.entities.setting.ServicePhase
-import com.z_company.domain.entities.setting.appendOrReplaceServicePhase
+import com.z_company.domain.entities.setting.upsertServicePhase
 import com.z_company.domain.entities.setting.removeServicePhase
 import com.z_company.domain.entities.User
 import com.z_company.domain.entities.setting.UserSettings
@@ -146,8 +146,8 @@ class SettingsViewModel : ViewModel(), KoinComponent {
         }
     }
 
-    fun addServicePhase(servicePhase: ServicePhase, index: Int = -1) {
-        servicePhases = servicePhases.appendOrReplaceServicePhase(servicePhase, index).toMutableStateList()
+    fun addServicePhase(servicePhase: ServicePhase) {
+        servicePhases = servicePhases.upsertServicePhase(servicePhase).toMutableStateList()
         _uiState.update {
             it.copy(
                 selectedServicePhase = null

@@ -10,7 +10,6 @@ class ServicePhaseListEditsTest {
     @Test
     fun addingNewPhaseAppendsItAndKeepsExistingPhases() {
         assertEquals(listOf(phaseA, phaseB), listOf(phaseA).upsertServicePhase(phaseB))
-        assertEquals(listOf(phaseA, phaseB), listOf(phaseA).appendOrReplaceServicePhase(phaseB))
     }
 
     @Test
@@ -18,7 +17,16 @@ class ServicePhaseListEditsTest {
         val edited = phaseA.copy(arrivalStation = "Калуга", distance = 188)
 
         assertEquals(listOf(edited, phaseB), listOf(phaseA, phaseB).upsertServicePhase(edited))
-        assertEquals(listOf(edited, phaseB), listOf(phaseA, phaseB).appendOrReplaceServicePhase(edited, index = 0))
+    }
+
+    @Test
+    fun repeatedAutosaveKeepsOnePhaseWithTheLatestValues() {
+        val draft = phaseA.copy(arrivalStation = "Ка", distance = 0)
+        val edits = listOf(draft, phaseA, phaseA)
+        val initial = listOf(phaseB)
+
+        assertEquals(listOf(phaseB, phaseA), edits.fold(initial) { phases, edit -> phases.upsertServicePhase(edit) })
+        assertEquals(listOf(phaseA, phaseB), listOf(draft, phaseB, phaseA).uniqueServicePhasesById())
     }
 
     @Test

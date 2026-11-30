@@ -1,23 +1,12 @@
 package com.z_company.domain.entities.setting
 
-/** Добавляет плечо в конец или заменяет плечо по позиции редактора. */
-fun List<ServicePhase>.appendOrReplaceServicePhase(
-    phase: ServicePhase,
-    index: Int = -1,
-): List<ServicePhase> =
-    if (index == -1) {
-        this + phase
-    } else {
-        toMutableList().also { it[index] = phase }
-    }
+/** Сохраняет последнее состояние каждого плеча на позиции его первого появления. */
+fun List<ServicePhase>.uniqueServicePhasesById(): List<ServicePhase> =
+    associateBy { it.id }.values.toList()
 
-/** Добавляет плечо или заменяет существующее с тем же id, не создавая дубль. */
+/** Добавляет новое плечо в конец или обновляет существующее по id. */
 fun List<ServicePhase>.upsertServicePhase(phase: ServicePhase): List<ServicePhase> =
-    if (any { it.id == phase.id }) {
-        map { if (it.id == phase.id) phase else it }
-    } else {
-        this + phase
-    }
+    (this + phase).uniqueServicePhasesById()
 
 /** Удаляет плечо по id; остальные плечи и их порядок сохраняются. */
 fun List<ServicePhase>.removeServicePhase(id: String): List<ServicePhase> =

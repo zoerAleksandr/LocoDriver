@@ -14,6 +14,7 @@ import com.z_company.domain.entities.norma_time.StationTombstone
 import com.z_company.domain.entities.partner.Partner
 import com.z_company.domain.entities.setting.SalarySetting
 import com.z_company.domain.entities.setting.UserSettings
+import com.z_company.domain.entities.setting.uniqueServicePhasesById
 import io.ktor.client.plugins.ClientRequestException
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
@@ -45,7 +46,8 @@ class SettingManager(
     ): Flow<ResultState<UserSettings>> = flow {
         emit(ResultState.Loading())
         val setting = remoteRestApi.getUserSetting(token = bearerToken)
-        emit(ResultState.Success(setting))
+        val servicePhases = setting.servicePhases.uniqueServicePhasesById()
+        emit(ResultState.Success(setting.copy(servicePhases = servicePhases)))
     }.catch { e ->
         emit(ResultState.Error(ErrorEntity(message = NetworkErrorMapper.humanMessage(e), throwable = e)))
     }
