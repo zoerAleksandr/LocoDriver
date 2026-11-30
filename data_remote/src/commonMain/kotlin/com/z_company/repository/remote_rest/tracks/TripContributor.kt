@@ -103,27 +103,15 @@ class TripContributor(
     internal fun tripToRequest(session: TripSessionData): TripUploadRequestDto? {
         val points = session.points
         if (points.size < 2) return null
-        val (distanceKm, maxSpeed) = TripStats.distanceAndMaxSpeed(points)
-        val avgSpeed = TripStats.averageSpeedKmh(distanceKm, points.first().tMs, session.endedAtMs)
+        val (distanceKm) = TripStats.distanceAndMaxSpeed(points)
         return TripUploadRequestDto(
             tripId = session.id,
             platform = "android",
             startedAt = points.first().tMs.toDouble(),
             endedAt = (session.endedAtMs ?: points.last().tMs).toDouble(),
             distanceKm = distanceKm,
-            maxSpeedKmh = maxSpeed,
-            avgSpeedKmh = avgSpeed,
             points = points.map { p ->
-                listOf(p.tMs.toDouble(), p.lat, p.lon, p.speedKmh, p.altM, p.baroM, p.accM)
-            },
-            stops = session.stops.map {
-                TripStopRequestDto(it.stationName, it.lat, it.lon, it.arrivedAtMs.toDouble(),
-                    it.departedAtMs?.toDouble())
-            },
-            trainNumber = session.trainNumber,
-            reversed = session.reversed,
-            trackChoices = session.choices.map {
-                TripChoiceRequestDto(it.divergenceId, it.trackId, it.atMs.toDouble(), it.source, it.trackLabel)
+                listOf(p.tMs.toDouble(), p.lat, p.lon, null, null, null, p.accM)
             },
         )
     }

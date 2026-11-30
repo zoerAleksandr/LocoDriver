@@ -663,19 +663,18 @@ internal class ProfileModel(
         return TrackChoiceGeometry(result, positionKm, alternativeInside)
     }
 
-    private suspend fun updateTrackChoice(base: SectionProfile, fix: GeoFix, manual: Boolean = false): Boolean {
+    private suspend fun updateTrackChoice(base: SectionProfile, fix: GeoFix): Boolean {
         val input = trackChoiceInput(base, fix)
         val inventory = inventoryManual
         val geometry = withContext(Dispatchers.Default) { input.calculateGeometry() }
         if (trackBase() !== base || lastFix !== fix || input != trackChoiceInput(base, fix) || inventory != inventoryManual) return false
-        applyTrackChoice(input, geometry, manual)
+        applyTrackChoice(input, geometry)
         return true
     }
 
-    private fun applyTrackChoice(input: TrackChoiceInput, geometry: TrackChoiceGeometry, manualChoice: Boolean) {
-        val (base, _, reversed, directionKnown, parity, _, _, choiceBefore) = input
+    private fun applyTrackChoice(input: TrackChoiceInput, geometry: TrackChoiceGeometry) {
+        val (base, _, reversed, directionKnown, parity) = input
         val (result, positionKm, alternativeInside) = geometry
-        com.z_company.domain.trip.TripJournal.recordDirection(reversed)
         activeTrackChoice = result.active
         unresolvedTrackInside = result.unresolvedInside
         val range = base.trackRanges.firstOrNull { r ->
@@ -737,15 +736,7 @@ internal class ProfileModel(
         }
         trackChoiceView = TrackChoiceView(divergence.id, if (currentDivergence != null) 0.0 else result.distanceKm,
             choices, activeTrackChoice?.trackId, directionKnown)
-        // Поездка: смена выбранного пути в расхождении (авто-подбор или ручной выбор из инвентаря).
-        val after = activeTrackChoice
-        if (after != null && after != choiceBefore) {
-            com.z_company.domain.trip.TripJournal.recordChoice(
-                after.divergenceId, after.trackId,
-                choices.firstOrNull { it.id == after.trackId }?.label,
-                nowMs(), if (manualChoice) "manual" else "auto",
-            )
-        }
+
     }
 
     suspend fun chooseInventoryTrack(label: String) {
@@ -753,7 +744,7 @@ internal class ProfileModel(
         if (inventoryView?.labels?.contains(label) != true) return
         inventoryManual = base.id to label
         val fix = lastFix
-        if (fix == null || updateTrackChoice(base, fix, manual = true)) rebuild()
+        if (fix == null || updateTrackChoice(base, fix)) rebuild()
     }
 
     fun chooseAlternativeTrack(id: String) {
@@ -764,9 +755,6 @@ internal class ProfileModel(
             if (inventoryView?.labels?.contains(label) == true) inventoryManual = base.id to label
         }
         activeTrackChoice = ActiveTrackChoice(base.id, view.divergenceId, id, reversedNow(base), train?.id, train?.number)
-        com.z_company.domain.trip.TripJournal.recordChoice(
-            view.divergenceId, id, view.choices.firstOrNull { it.id == id }?.label, nowMs(), "manual",
-        )
         unresolvedTrackInside = false
         trackChoiceView = view.copy(selectedId = id, available = true)
         rebuild()
