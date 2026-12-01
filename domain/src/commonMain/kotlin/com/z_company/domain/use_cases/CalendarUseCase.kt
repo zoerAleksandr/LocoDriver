@@ -10,6 +10,7 @@ import com.z_company.domain.entities.calendar.RegionalHoliday
 import com.z_company.domain.repositories.CalendarRepositories
 import com.z_company.domain.repositories.RegionalHolidaysRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 
 class CalendarUseCase(
     private val repositories: CalendarRepositories,
@@ -45,29 +46,26 @@ class CalendarUseCase(
     fun applyProductionCalendar(days: List<ProductionCalendarDay>): Flow<ResultState<Unit>> = flowRequest {
         val byMonth = days.groupBy { it.year to it.month }
         val allMonths = repositories.getMonthOfYearList()
-        val monthMap = allMonths.associateBy { it.year to it.month }
+        val monthMap = allMonths.groupBy { it.year to it.month }
 
         byMonth.forEach { (yearMonth, calDays) ->
             val (year, month) = yearMonth
-            val existing = monthMap[yearMonth]
             val tagByDay = calDays.associateBy { it.dayOfMonth }
-
-            val updatedDays = if (existing != null && existing.days.isNotEmpty()) {
-                existing.days.map { day ->
-                    day.copy(tag = tagByDay[day.dayOfMonth]?.tag ?: day.tag)
+            val months = monthMap[yearMonth] ?: listOf(MonthOfYear(year = year, month = month))
+            months.forEach { existing ->
+                val existingDays = existing.days.associateBy { it.dayOfMonth }
+                val updatedDays = (existingDays.keys + tagByDay.keys).sorted().map { dayNumber ->
+                    val day = existingDays[dayNumber]
+                    val tag = tagByDay[dayNumber]?.tag
+                    if (day == null) Day(dayOfMonth = dayNumber, tag = tagByDay.getValue(dayNumber).tag)
+                    else day.copy(tag = tag ?: day.tag)
                 }
-            } else {
-                calDays.sortedBy { it.dayOfMonth }.map { pd ->
-                    Day(dayOfMonth = pd.dayOfMonth, tag = pd.tag)
+                val result = repositories.updateMonthOfYear(existing.copy(days = updatedDays))
+                    .first { it !is ResultState.Loading }
+                if (result is ResultState.Error) {
+                    throw result.entity.throwable ?: IllegalStateException(result.entity.message)
                 }
             }
-
-            val updatedMonth = existing?.copy(days = updatedDays) ?: MonthOfYear(
-                year = year,
-                month = month,
-                days = updatedDays
-            )
-            repositories.updateMonthOfYear(updatedMonth).collect {}
         }
     }
 
@@ -81,13 +79,19 @@ class CalendarUseCase(
      * @param region код региона (ISO 3166-2, например "RU-TA"). null — снять
      *   региональные праздники (вернуть к чистому стандартному календарю).
      * @param year год для применения праздников.
+     * @param preferCached использовать сохранённые праздники при восстановлении из локального кэша.
      */
-    fun applyRegionalHolidays(region: String?, year: Int): Flow<ResultState<Unit>> = flowRequest {
+    fun applyRegionalHolidays(
+        region: String?,
+        year: Int,
+        preferCached: Boolean = false,
+    ): Flow<ResultState<Unit>> = flowRequest {
         if (region == null || regionalHolidaysRepository == null) {
             // Регион не выбран — ничего не делаем (стандартный календарь остаётся).
             return@flowRequest
         }
-        val holidays = regionalHolidaysRepository.getHolidaysForRegionYear(region, year)
+        val cached = if (preferCached) repositories.getRegionalHolidays(region, year) else emptyList()
+        val holidays = cached.ifEmpty { regionalHolidaysRepository.getHolidaysForRegionYear(region, year) }
         // Сохраняем названия в локальную БД, чтобы Календарь не ходил в сеть на
         // каждую загрузку месяца (праздники меняются раз в год).
         if (holidays.isNotEmpty()) repositories.saveRegionalHolidays(holidays)
