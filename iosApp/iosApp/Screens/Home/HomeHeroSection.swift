@@ -155,7 +155,12 @@ struct HomeMetricRowView: View {
                 Spacer(minLength: DSSpacing.sm)
                 value
             }
-            HomeProgressBar(progress: Double(row.progress), height: 4, fill: DSColor.accent, track: DSColor.bgSubtle)
+            HomeProgressBar(
+                progress: Double(row.progress),
+                height: 4,
+                fill: row.label == "Сверх нормы" ? DSColor.warning : DSColor.accent,
+                track: DSColor.bgSubtle
+            )
         }
     }
 
