@@ -722,37 +722,10 @@ class SyncManager(
                                     else -> {}
                                 }
                             }
-                        // ВАЖНО: перед applyRegionalHolidays перезагружаем production-календарь
-                        // с сервера. Это перезаписывает HOLIDAY-теги, которые могли остаться от
-                        // ранее выбранного региона. Без этого при смене региона на null или другой
-                        // регион устройство-приёмник сохраняет старые HOLIDAY-теги в норме.
-                        // Логика повторяет SettingsViewModel.fetchAndApplyCalendar() для согласованности.
-                        try {
-                            settingManager.getProductionCalendarFromRemote(userSettings.country, now.year)
-                                .collect { calState ->
-                                    if (calState is ResultState.Success) {
-                                        productionCalendarUseCase.saveCalendar(calState.data).collect {}
-                                        calendarUseCase.applyProductionCalendar(calState.data).collect {}
-                                    }
-                                }
-                            if (now.monthNumber == 12) {
-                                settingManager.getProductionCalendarFromRemote(userSettings.country, now.year + 1)
-                                    .collect { calState ->
-                                        if (calState is ResultState.Success) {
-                                            productionCalendarUseCase.saveCalendar(calState.data).collect {}
-                                            calendarUseCase.applyProductionCalendar(calState.data).collect {}
-                                        }
-                                    }
-                            }
-                            userSettings.region?.let { region ->
-                                calendarUseCase.applyRegionalHolidays(region, now.year).collect {}
-                                if (now.monthNumber == 12) {
-                                    calendarUseCase.applyRegionalHolidays(region, now.year + 1).collect {}
-                                }
-                            }
-                        } catch (e: Exception) {
-                            e.sendToSentry("SyncManager", "syncFromRemote_calendar_refresh")
-                        }
+                        settingManager.refreshProductionCalendar(
+                            calendarUseCase, productionCalendarUseCase,
+                            settingsUseCase.getUserSetting(), now.date, refreshExisting = true,
+                        )
                     }
                     is ResultState.Error -> {
                         val failure = syncDiagnosticFailure("user_settings_download", loadState.entity.throwable)
@@ -922,6 +895,7 @@ class SyncManager(
 
         val settingsPending = sharedPrefs.getSettingsSyncPending()
         var settingsUploadSucceeded = true
+        var refreshExistingCalendar = false
 
         // ============ ЧАСТЬ 1. НАСТРОЙКИ ============
 
@@ -974,15 +948,7 @@ class SyncManager(
                             subscriptionPeriod = mergedSub,
                         )
                         settingsUseCase.saveSetting(userSettings).collect {}
-                        try {
-                            settingManager.getProductionCalendarFromRemote(userSettings.country, now.year).collect { calState ->
-                                if (calState is ResultState.Success) {
-                                    productionCalendarUseCase.saveCalendar(calState.data).collect {}
-                                    calendarUseCase.applyProductionCalendar(calState.data).collect {}
-                                }
-                            }
-                            userSettings.region?.let { region -> calendarUseCase.applyRegionalHolidays(region, now.year).collect {} }
-                        } catch (e: Exception) { e.sendToSentry("SyncManager", "syncBidirectional_calendar") }
+                        refreshExistingCalendar = true
                     }
                     SettingsSyncAction.NOOP -> {
                         // Метки равны — ничего не переносим; подписку (например,
@@ -1061,6 +1027,16 @@ class SyncManager(
                     calendarUseCase.saveCalendar(toSave).collect {}
                 }
             }
+
+        // Производственный календарь публикуется независимо от пользовательских настроек.
+        // При PULL заново применяем базовые теги перед праздниками принятого региона.
+        settingManager.refreshProductionCalendar(
+            calendar = calendarUseCase,
+            productionCalendar = productionCalendarUseCase,
+            settings = settingsUseCase.getUserSetting(),
+            today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date,
+            refreshExisting = refreshExistingCalendar,
+        )
 
         // 1.4 Дни отвлечений (ReleaseDay) — push если менялось, затем pull (full-replace).
         if (settingsPending) {
