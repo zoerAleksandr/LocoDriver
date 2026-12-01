@@ -145,6 +145,7 @@ import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.util.TimeCalculationContext
 import com.z_company.domain.util.minus
 import com.z_company.domain.util.toMoneyString
+import com.z_company.loco_driver.ui.theme.LocalMashinistColors
 import com.z_company.route.R
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
@@ -2508,6 +2509,12 @@ fun MainInfo(
                             )
                         } else {
                             val normaMillis = normaHoursInMonth.toLong() * 3_600_000L
+                            val isOverNorm = totalTime > normaMillis
+                            val progressColor = if (isOverNorm) {
+                                LocalMashinistColors.current.warning
+                            } else {
+                                MaterialTheme.colorScheme.tertiary
+                            }
                             val difference = kotlin.math.abs(normaMillis - totalTime)
                             val balanceProgress =
                                 (difference.toFloat() / normaMillis.coerceAtLeast(1L).toFloat())
@@ -2518,7 +2525,7 @@ fun MainInfo(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (totalTime > normaMillis) "Сверх нормы" else "Осталось до нормы",
+                                    text = if (isOverNorm) "Сверх нормы" else "Осталось до нормы",
                                     maxLines = 1,
                                     modifier = Modifier.weight(1f),
                                     overflow = TextOverflow.Ellipsis,
@@ -2534,7 +2541,7 @@ fun MainInfo(
                             LinearProgressIndicator(
                                 modifier = Modifier.fillMaxWidth().height(4.dp),
                                 trackColor = MaterialTheme.colorScheme.outlineVariant,
-                                color = MaterialTheme.colorScheme.tertiary,
+                                color = progressColor,
                                 gapSize = 4.dp,
                                 drawStopIndicator = {},
                                 progress = { balanceProgress },
