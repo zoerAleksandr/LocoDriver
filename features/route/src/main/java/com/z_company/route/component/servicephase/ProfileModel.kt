@@ -63,6 +63,7 @@ import com.z_company.domain.track.SectionTrackInventoryRange
 import com.z_company.domain.track.SignalAhead
 import com.z_company.domain.track.SignalRules
 import com.z_company.domain.track.SignalTrack
+import com.z_company.domain.track.SpeedScale
 import com.z_company.domain.track.TrackSignal
 import com.z_company.domain.track.TravelParity
 import com.z_company.domain.track.TrainLeg
@@ -299,6 +300,9 @@ internal class ProfileModel(
     private var selectedTrain by mutableStateOf<ProfileTrain?>(null)
     /** Поезд, с которым открыта карта. */
     val train: ProfileTrain? get() = selectedTrain
+    val isPassengerTrain by androidx.compose.runtime.derivedStateOf { SpeedScale.isPassengerTrainNumber(train?.number) }
+    fun applicableBrakeTests(section: SectionProfile) = section.brakeTests.filter { it.appliesToTrain(isPassengerTrain) }
+
     val trainLengthKm: Double? get() = trainLengthM(train)?.let { it / 1000.0 }
     private var workPeriod by mutableStateOf<ProfileWorkPeriod?>(null)
     private var standaloneLength by mutableStateOf<StandaloneTrainLength?>(null)
@@ -1660,6 +1664,7 @@ internal class ProfileModel(
     ) = synchronized(brakeTests) {
         val settings = voiceSettings ?: return
         val category = settings.category(VoiceCategory.BRAKE_TESTS)
+        val applicableTests = applicableBrakeTests(s)
         val direction = if (manualReversed != null || motionReversed != null || legReversed(s, stopNames) != null) dir else 0
         if (brakeSectionId != s.id || (direction != 0 && brakeDirection != direction)) {
             brakeSectionId = s.id
@@ -1679,7 +1684,7 @@ internal class ProfileModel(
         val events = if (key != null && departure != null && brakeTests.isArmed && direction != 0) {
             val before = brakeTests.progress
             val originKm = if (before == null) BrakeTestAnnouncements.departureKm(s, departure, direction, stopPoints) else null
-            brakeTests.updatePosition(p.kmAxis, direction, moving, stationsOnProfile(s), s.brakeTests, s.id, originKm).also {
+            brakeTests.updatePosition(p.kmAxis, direction, moving, stationsOnProfile(s), applicableTests, s.id, originKm).also {
                 brakeTests.progress?.takeIf { it != before }?.let { brakeProgressStore?.save(key, departure.timeMs, it) }
             }
         } else emptyList()
@@ -1689,10 +1694,13 @@ internal class ProfileModel(
                     if (key != null && departure != null) speakBrakeIntro(v, s, event, key, departure.timeMs)
                 }
                 is BrakeTestAnnouncements.Event.AtPlace ->
-                    v.speak(com.z_company.domain.track.WarnPhrases.brakeAtPlace(), com.z_company.domain.track.WarningSpeechPriority.ENTER)
+                    v.speak(
+                        com.z_company.domain.track.WarnPhrases.brakeAtPlace(), com.z_company.domain.track.WarningSpeechPriority.ENTER,
+                        shouldPlay = { event.test.appliesToTrain(isPassengerTrain) },
+                    )
             }
         }
-        val approaches = brakeTests.approachTargets(p.kmAxis, direction, category.enabled && key != null, s.brakeTests) {
+        val approaches = brakeTests.approachTargets(p.kmAxis, direction, category.enabled && key != null, applicableTests) {
             settings.remindsBeforeBrakeTest(it.locationOn(s.id))
         }.associateBy { "brake|${s.id}|${it.km}|$dir" }
         (brakeApproachKeys - approaches.keys).forEach { voiceStates.remove(it) }
@@ -1702,8 +1710,11 @@ internal class ProfileModel(
         approaches.forEach { (key, place) ->
             val distanceM = VoiceTriggers.brakeTestDistanceM(place, p.kmAxis, direction)
             if (voiceState(key, approachSettings).shouldSpeak(nowMs, distanceM)) {
-                v.speak(VoiceTriggers.brakeApproachPhrase(TrackWarnings.roundedMeters(distanceM)),
-                    com.z_company.domain.track.WarningSpeechPriority.AHEAD, key)
+                v.speak(
+                    VoiceTriggers.brakeApproachPhrase(TrackWarnings.roundedMeters(distanceM)),
+                    com.z_company.domain.track.WarningSpeechPriority.AHEAD, key,
+                    shouldPlay = { place.appliesToTrain(isPassengerTrain) },
+                )
             }
         }
     }
@@ -1724,6 +1735,7 @@ internal class ProfileModel(
             shouldPlay = {
                 synchronized(brakeTests) {
                     brakeProgressKey == key && brakeTests.progress == selected && section?.id == s.id &&
+                        event.test.appliesToTrain(isPassengerTrain) &&
                         voiceCategory(VoiceCategory.BRAKE_TESTS) != null &&
                         position?.let {
                             it.locked && !it.offRoute && VoiceTriggers.brakeTestDistanceM(event.test, it.kmAxis, brakeDirection) > 0

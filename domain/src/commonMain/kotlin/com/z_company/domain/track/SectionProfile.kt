@@ -83,6 +83,8 @@ data class SectionBrakeTest(
     val sourceLocation: BrakeTestLocation? = null,
 ) {
     fun locationOn(sectionId: String): BrakeTestLocation = sourceLocation ?: BrakeTestLocation(sectionId, km, direction)
+
+    fun appliesToTrain(isPassenger: Boolean): Boolean = isPassenger || !label.contains("пасс", ignoreCase = true)
 }
 
 /** Physical track inventory on the base axis; labels do not imply known geometry or profiles. */

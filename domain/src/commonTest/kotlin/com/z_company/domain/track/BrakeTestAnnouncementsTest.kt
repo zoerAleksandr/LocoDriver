@@ -29,6 +29,31 @@ class BrakeTestAnnouncementsTest {
     /** Станции поезда: первоначальная (отправление час назад), промежуточная B без времён, конечная C. */
     private val initialOld = listOf(record(0, null, t0 - 60 * min), record(1, null, null), record(2, null, null))
 
+    @Test fun passengerLabelRestrictsTestsByTrainNumber() {
+        val passengerPlace = place.copy(label = "Для ПАСС. поездов")
+        val places = listOf(passengerPlace, nextPlace)
+        fun applicable(number: String?) = places.filter { it.appliesToTrain(SpeedScale.isPassengerTrainNumber(number)) }
+
+        assertEquals(places, applicable("№ 145А"))
+        assertEquals(places, applicable("6001"))
+        assertEquals(listOf(nextPlace), applicable("2501"))
+        assertEquals(listOf(nextPlace), applicable("7631"))
+        assertEquals(listOf(nextPlace), applicable(""))
+        assertEquals(listOf(nextPlace), applicable(null))
+    }
+
+    @Test fun excludedPassengerPlaceIsNotAnnouncedEvenWithAnExistingTarget() {
+        val passengerPlace = place.copy(label = "пасс")
+        val all = listOf(passengerPlace, nextPlace)
+        val freight = all.filter { it.appliesToTrain(isPassenger = false) }
+        val state = BrakeTestAnnouncements()
+        state.observeStationTimes(listOf(record(0, null, t0)), t0 + delay, passenger = true, workStartedMs = t0)
+        assertEquals(listOf(Event.Stretch(passengerPlace, Reason.INITIAL)), state.updatePosition(6.0, 1, true, stations, all))
+
+        assertEquals(emptyList(), state.approachTargets(6.0, 1, true, freight) { it == passengerPlace })
+        assertEquals(emptyList(), state.updatePosition(7.01, 1, true, stations, freight))
+    }
+
     @Test fun markedPlacesAreAnnouncedWithoutDepartureAndWithOrdinaryAlertsOff() {
         val state = BrakeTestAnnouncements()
         val marked = setOf(firstPlace, place, nextPlace, reversePlace)

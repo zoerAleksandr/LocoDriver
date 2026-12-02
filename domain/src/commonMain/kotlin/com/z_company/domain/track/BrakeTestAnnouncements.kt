@@ -136,7 +136,7 @@ class BrakeTestAnnouncements {
     ): List<Event> {
         val active = departure ?: return emptyList()
         if (!isArmed || direction == 0 || !headKm.isFinite()) return emptyList()
-        target?.let { place ->
+        target?.takeIf { it in tests }?.let { place ->
             // После объявления держим место до проследования. Колебание GPS у оси станции не начинает цепочку заново.
             if (moving && (place.km - headKm) * direction <= 1e-9) {
                 markPassed()
@@ -144,6 +144,7 @@ class BrakeTestAnnouncements {
             }
             return emptyList()
         }
+        target = null
 
         val selected = progress
         val wanted = if (direction > 0) BrakeTestDirection.FORWARD else BrakeTestDirection.REVERSE
@@ -194,7 +195,7 @@ class BrakeTestAnnouncements {
             else -> return emptyList()
         }
         val ordinaryTarget = target.takeIf { ordinaryEnabled }
-        return (sequenceOf(ordinaryTarget).filterNotNull() + tests.asSequence())
+        return tests.asSequence()
             .filter { it.direction == wanted && VoiceTriggers.brakeTestDistanceM(it, headKm, direction) > 0 }
             .filter { it == ordinaryTarget || alwaysRemind(it) }
             .distinctBy { it.km }

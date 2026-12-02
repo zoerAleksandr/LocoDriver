@@ -700,13 +700,16 @@ internal fun ProfileChart(
     val visibleCrossings = remember(section.crossings, section.signals, model.signalTrack) {
         section.crossings.filter { it.visibleFor(model.signalTrack, section.signals.isNotEmpty()) }
     }
-    val visibleBrakeTests = remember(section.brakeTests, travelDir) {
-        section.brakeTests.filter { b ->
+    val passengerTrain = model.isPassengerTrain
+    val visibleBrakeTests = remember(section.brakeTests, travelDir, passengerTrain) {
+        model.applicableBrakeTests(section).filter { b ->
             (travelDir > 0 && b.direction == BrakeTestDirection.FORWARD) ||
                 (travelDir < 0 && b.direction == BrakeTestDirection.REVERSE)
         }
     }
-    var selectedBrakeTest by remember(section.id, section.axisHash, travelDir) { mutableStateOf<SectionBrakeTest?>(null) }
+    var selectedBrakeTest by remember(section.id, section.axisHash, travelDir, passengerTrain) {
+        mutableStateOf<SectionBrakeTest?>(null)
+    }
     val currentBrakeTests by rememberUpdatedState(visibleBrakeTests)
     val currentLive by rememberUpdatedState(live)
     val currentBrakeTestClick by rememberUpdatedState<(SectionBrakeTest) -> Unit>({ selectedBrakeTest = it })

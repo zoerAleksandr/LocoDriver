@@ -1,5 +1,7 @@
 package com.z_company.domain.track
 
+import com.z_company.domain.brake.BrakeCategory
+import com.z_company.domain.entities.route.Train
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -97,10 +99,13 @@ object SpeedScale {
     }
 
     /** Пассажирский ли поезд по его категории; поезд неизвестен - false (грузовая шкала). */
-    fun isPassengerTrain(train: com.z_company.domain.entities.route.Train?): Boolean =
+    fun isPassengerTrain(train: Train?): Boolean =
         train != null && isPassengerCategory(
             with(com.z_company.domain.entities.route.UtilsForEntities) { train.trainCategory() },
         )
+
+    fun isPassengerTrainNumber(number: String?): Boolean =
+        BrakeCategory.parseTrainNumber(number)?.let { isPassengerTrain(Train(number = it.toString())) } == true
 
     fun profileForCategory(category: String?): SpeedProfile =
         if (isPassengerCategory(category)) SpeedProfile.PASSENGER else SpeedProfile.FREIGHT
