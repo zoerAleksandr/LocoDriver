@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,7 +24,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -32,6 +33,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -39,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,12 +52,12 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
@@ -77,8 +80,9 @@ fun StationEditBottomSheet(
     trainConditionalLength: String?,
     onTrainDataChange: ((stationName: String?, weight: String, axle: String, conditionalLength: String) -> Unit)?,
     // Первая станция маршрута: поезд с неё отправляется, поэтому «конечной» и
-    // «проходной» она быть не может — флажки не показываем.
+    // «проходной» она быть не может.
     isFirstStation: Boolean = false,
+    initialSaveNameToStationList: Boolean,
     onSave: (
         name: String?,
         arrival: Long?,
@@ -86,6 +90,7 @@ fun StationEditBottomSheet(
         trackNumber: String?,
         isFinalStation: Boolean,
         isPassingStation: Boolean,
+        saveNameToStationList: Boolean,
     ) -> Unit,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -126,6 +131,7 @@ fun StationEditBottomSheet(
     var localDeparture by remember { mutableStateOf(stationFormState?.departure?.data) }
     var localIsFinal by remember { mutableStateOf(stationFormState?.isFinalStation ?: false) }
     var localIsPassing by remember { mutableStateOf(stationFormState?.isPassingStation ?: false) }
+    var saveNameToStationList by rememberSaveable { mutableStateOf(initialSaveNameToStationList) }
     // Клавиатура номера пути: по умолчанию числовая, с переключением на буквенную
     // (есть номера путей вида «3Г»).
     var trackKeyboardNumeric by remember { mutableStateOf(true) }
@@ -163,7 +169,7 @@ fun StationEditBottomSheet(
             val isFinal = localIsFinal && !isFirstStation
             val isPassing = localIsPassing && !isFirstStation
             val departure = if (isPassing) null else localDeparture
-            onSave(name, localArrival, departure, track, isFinal, isPassing)
+            onSave(name, localArrival, departure, track, isFinal, isPassing, saveNameToStationList)
             onDismiss()
         }
     }
@@ -329,33 +335,57 @@ fun StationEditBottomSheet(
                 }
             }
 
-            // ── Флажки «Конечная станция» / «Проходная станция» ──
-            // У первой станции их нет: поезд с неё отправляется.
             if (!isFirstStation) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    StationFlagCheckbox(
+                    StationFlagButton(
                         label = "Конечная",
                         checked = localIsFinal,
                         onCheckedChange = { localIsFinal = it },
+                        shape = fieldShape,
                         modifier = Modifier.weight(1f)
                     )
                     // Время отправления НЕ стираем при включении: пользователь может
                     // передумать и выключить флаг обратно. Отправление отбрасывается
                     // только при сохранении (см. saveAndDismiss).
-                    StationFlagCheckbox(
+                    StationFlagButton(
                         label = "Проходная",
                         checked = localIsPassing,
                         onCheckedChange = { localIsPassing = it },
+                        shape = fieldShape,
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(36.dp))
+            Row(
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(fieldShape)
+                    .toggleable(
+                        value = saveNameToStationList,
+                        role = Role.Switch,
+                        onValueChange = { saveNameToStationList = it }
+                    )
+                    .padding(start = 4.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Сохранять название в списке станций",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = primaryColor,
+                )
+                Switch(checked = saveNameToStationList, onCheckedChange = null)
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
 
             if (localIsPassing) {
                 // ── Проходная станция: только время проследования ──
@@ -1093,26 +1123,30 @@ private fun StepButton(
     }
 }
 
-// ─── Флажок станции (Конечная / Проходная) ───────────────────────────────────
-
 @Composable
-private fun StationFlagCheckbox(
+private fun StationFlagButton(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    shape: RoundedCornerShape,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier.clickable { onCheckedChange(!checked) },
-        verticalAlignment = Alignment.CenterVertically,
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .background(if (checked) colors.primary else colors.surfaceBright)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = if (checked) colors.onPrimary else colors.primary,
+            textAlign = TextAlign.Center,
         )
     }
 }

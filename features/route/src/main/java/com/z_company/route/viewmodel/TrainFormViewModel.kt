@@ -34,6 +34,7 @@ import com.z_company.domain.util.StationDirectory
 import com.z_company.domain.util.ServicePhaseStationsMerge
 import com.z_company.domain.util.StationSuggestionOrder
 import com.z_company.route.util.DeviceLocation
+import com.z_company.route.util.TrainStationListPreferences
 import kotlinx.coroutines.CoroutineScope
 import com.z_company.domain.util.displayTimeZone
 import kotlinx.coroutines.Dispatchers
@@ -206,6 +207,7 @@ class TrainFormViewModel(
     // ─── Станции плеча по местоположению (SCREEN_SPECS §6.6) ───────────────
     // Объявлены ДО init: init их уже использует (порядок инициализации свойств).
     private val appContext: android.content.Context by inject()
+    private val stationListPreferences by lazy { TrainStationListPreferences(appContext) }
     private val stopNamer: com.z_company.domain.util.StopStationNamer by inject()
     /** Координата прошлого добавления станции — чтобы не подставлять одно и то же стоя на месте. */
     /** Последняя известная координата — для сортировки подсказок. */
@@ -427,6 +429,9 @@ class TrainFormViewModel(
                         )
                     }.toMutableList()
                     trainUseCase.saveTrain(train).collect {}
+                    if (uiState.value.changesHaveState) {
+                        persistStationNames(stationNamesForList(train))
+                    }
                 }
             }
         }
@@ -936,11 +941,24 @@ class TrainFormViewModel(
     }
 
     private fun saveStationsName(train: Train) {
+        val names = stationNamesForList(train)
+        if (names.isEmpty()) return
+        stationNameList.addAllOrSkip(names)
         viewModelScope.launch(Dispatchers.IO) {
-            val list = train.stations
-                .map { it.stationName ?: "" }
-            stationNameList.addAll(list)
-            settingsUseCase.setStations(list)
+            persistStationNames(names)
+        }
+    }
+
+    private fun stationNamesForList(train: Train): List<String> =
+        train.stations.mapNotNull { station ->
+            station.stationName?.takeIf { it.isNotBlank() && shouldSaveStationName(station.stationId) }
+        }
+
+    private suspend fun persistStationNames(names: List<String>) {
+        if (names.isEmpty()) return
+        settingsMutex.withLock {
+            val savedNames = settingsUseCase.getUserSetting().stationList.toHashSet()
+            if (!savedNames.containsAll(names)) settingsUseCase.setStations(names)
         }
     }
 
@@ -1514,6 +1532,8 @@ class TrainFormViewModel(
         _uiState.update { it.copy(editingStationIndex = null) }
     }
 
+    fun shouldSaveStationName(stationId: String): Boolean = stationListPreferences.shouldSaveName(stationId)
+
     fun saveStationFromSheet(
         index: Int,
         name: String?,
@@ -1522,7 +1542,8 @@ class TrainFormViewModel(
         trackNumber: String?,
         isFinalStation: Boolean = false,
         isPassingStation: Boolean = false,
-        newStationId: String? = null
+        newStationId: String? = null,
+        saveNameToStationList: Boolean = true,
     ) {
         if (index == -1) {
             val newStation = StationFormState(
@@ -1534,6 +1555,7 @@ class TrainFormViewModel(
                 isFinalStation = isFinalStation,
                 isPassingStation = isPassingStation
             )
+            stationListPreferences.setSaveName(newStation.id, saveNameToStationList)
             val hasServicePhase = _uiState.value.selectedServicePhase != null
             if (hasServicePhase && stationsListState.size >= 2) {
                 stationsListState.add(stationsListState.lastIndex, newStation)
@@ -1541,7 +1563,9 @@ class TrainFormViewModel(
                 stationsListState.add(newStation)
             }
         } else if (index in stationsListState.indices) {
-            stationsListState[index] = stationsListState[index].copy(
+            val station = stationsListState[index]
+            stationListPreferences.setSaveName(station.id, saveNameToStationList)
+            stationsListState[index] = station.copy(
                 station = StationField(data = name, type = StationDataType.NAME),
                 arrival = StationFieldDate(data = arrival, type = StationDataType.ARRIVAL),
                 departure = StationFieldDate(data = departure, type = StationDataType.DEPARTURE),

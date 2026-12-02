@@ -465,10 +465,18 @@ fun FormTrainScreen(
                 // «конечной»/«проходной» она быть не может.
                 isFirstStation = editingIndex == 0 ||
                         (editingIndex == -1 && stationListState.isNullOrEmpty()),
-                onSave = { name, arrival, departure, trackNumber, isFinalStation, isPassingStation ->
+                initialSaveNameToStationList = viewModel.shouldSaveStationName(editingStationId),
+                onSave = { name, arrival, departure, trackNumber, isFinalStation, isPassingStation, saveNameToStationList ->
                     viewModel.saveStationFromSheet(
-                        editingIndex, name, arrival, departure, trackNumber,
-                        isFinalStation, isPassingStation, editingStationId
+                        index = editingIndex,
+                        name = name,
+                        arrival = arrival,
+                        departure = departure,
+                        trackNumber = trackNumber,
+                        isFinalStation = isFinalStation,
+                        isPassingStation = isPassingStation,
+                        newStationId = editingStationId,
+                        saveNameToStationList = saveNameToStationList,
                     )
                 },
                 onDelete = if (editingIndex >= 0) {

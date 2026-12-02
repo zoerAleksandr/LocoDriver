@@ -90,6 +90,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.z_company.route.util.TrainStationListPreferences
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.util.Calendar
@@ -136,6 +137,7 @@ class HomeViewModel : ViewModel(), KoinComponent {
     private val salarySettingUseCase: SalarySettingUseCase by inject()
     private val normaUseCase: NormaUseCase by inject()
     private val sharedPreferenceStorage: SharedPreferencesRepositories by inject()
+    private val appContext: android.content.Context by inject()
     private val routeHelper: RouteActionsHelper by inject()
     private val ruStoreAppUpdateManager: RuStoreAppUpdateManager by inject()
     private val snackbarManager: ISnackbarManager by inject()
@@ -1698,6 +1700,7 @@ class HomeViewModel : ViewModel(), KoinComponent {
             ) {
                 val seriesList = mutableListOf<String>()
                 val stationList = mutableListOf<String>()
+                val stationListPreferences = TrainStationListPreferences(appContext)
 
                 val routes = routeUseCase.getListRoutes()
 
@@ -1709,8 +1712,8 @@ class HomeViewModel : ViewModel(), KoinComponent {
                     }
                     route.trains.forEach { train ->
                         train.stations.forEach { station ->
-                            station.stationName?.let { name ->
-                                stationList.add(name)
+                            if (stationListPreferences.shouldSaveName(station.stationId)) {
+                                station.stationName?.let(stationList::add)
                             }
                         }
                     }
