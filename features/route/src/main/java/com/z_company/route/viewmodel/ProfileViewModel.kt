@@ -1249,7 +1249,7 @@ class ProfileViewModel : ViewModel(), KoinComponent {
         // VK ID SDK может выбросить исключение при отмене капчи или разрыве OAuth-потока
         // (внутренняя корутина SDK бросает RuntimeException вместо вызова onFail).
         val handler = CoroutineExceptionHandler { _, throwable ->
-            Sentry.captureMessage("vkIdRefreshToken uncaught: ${throwable.message}")
+            Sentry.captureMessage("vkIdRefreshToken uncaught: type=${throwable.javaClass.simpleName}")
         }
         viewModelScope.launch(handler) {
             try {
@@ -1294,19 +1294,25 @@ class ProfileViewModel : ViewModel(), KoinComponent {
                                             }
                                         }
                                     } else {
-                                        Sentry.captureMessage("vkIdRefreshToken FailedApiCall: ${fail.description}")
+                                        val reason = when {
+                                            fail.description.contains("pinning", ignoreCase = true) -> "certificate_pinning"
+                                            fail.description.contains("send request body", ignoreCase = true) -> "request_body"
+                                            fail.description.contains("network", ignoreCase = true) -> "network"
+                                            else -> "other"
+                                        }
+                                        Sentry.captureMessage("vkIdRefreshToken FailedApiCall reason=$reason")
                                     }
                                 }
                                 // Неожиданная ошибка OAuth state — логируем.
                                 is VKIDRefreshTokenFail.FailedOAuthState ->
-                                    Sentry.captureMessage("vkIdRefreshToken FailedOAuthState: ${fail.description}")
+                                    Sentry.captureMessage("vkIdRefreshToken FailedOAuthState")
                             }
                         }
                     }
                 )
             } catch (e: Exception) {
                 // Капча отменена или иная внутренняя ошибка VK SDK
-                Sentry.captureMessage("vkIdRefreshToken exception: ${e.message}")
+                Sentry.captureMessage("vkIdRefreshToken exception: type=${e.javaClass.simpleName}")
             }
         }
     }

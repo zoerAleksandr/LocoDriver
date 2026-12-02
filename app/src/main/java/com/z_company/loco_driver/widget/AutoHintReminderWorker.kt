@@ -76,7 +76,7 @@ class AutoHintReminderWorker(
             ctx, REQUEST_CODE, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = NotificationCompat.Builder(ctx, CHANNEL)
-            .setSmallIcon(com.z_company.route.R.drawable.ic_stat_auto)
+            .setSmallIcon(com.z_company.core.R.drawable.ic_stat_auto)
             .setContentTitle(AutoReminderRules.TITLE)
             .setContentText(AutoReminderRules.TEXT)
             .setAutoCancel(true)

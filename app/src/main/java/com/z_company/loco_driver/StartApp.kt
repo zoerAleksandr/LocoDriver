@@ -84,6 +84,7 @@ class StartApp : Application() {
             release = BuildConfig.SENTRY_RELEASE,
             environment = if (BuildConfig.DEBUG) "debug" else "production",
         )
+        registerActivityLifecycleCallbacks(StoreActivityDiagnostics)
         VKID.init(this)
         VKID.instance.setLocale(Locale("ru"))
         val myTrackerConfig = MyTracker.getTrackerConfig()

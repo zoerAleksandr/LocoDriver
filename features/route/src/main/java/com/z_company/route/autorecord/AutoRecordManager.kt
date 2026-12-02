@@ -1018,7 +1018,6 @@ class AutoRecordManager(
         notificationTitle = "Машинист",
         notificationText = "Автозапись включена до ${formatTime(context, until)}",
         stopActionLabel = "Выключить",
-        smallIconRes = R.drawable.ic_stat_auto,
         channelName = "Автозапись",
     )
 
@@ -1101,7 +1100,7 @@ class AutoRecordManager(
             )
         }
         val b = NotificationCompat.Builder(context, ALERT_CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_auto)
+            .setSmallIcon(com.z_company.core.R.drawable.ic_stat_auto)
             .setContentTitle("Машинист")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))

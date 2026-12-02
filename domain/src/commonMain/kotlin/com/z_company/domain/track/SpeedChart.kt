@@ -136,7 +136,7 @@ object SpeedChart {
 
     /** Минимальный охват окна при зуме: 300 м или 2 минуты (но не больше всего ряда). */
     fun minSpan(axis: ChartAxis, total: Double): Double =
-        (if (axis == ChartAxis.PATH) 300.0 else 120_000.0).coerceAtMost(total).coerceAtLeast(1.0)
+        (if (axis == ChartAxis.PATH) 300.0 else 120_000.0).coerceIn(0.0, total.coerceAtLeast(0.0))
 
     fun clamp(w: ChartWindow, total: Double): ChartWindow {
         val span = w.span.coerceIn(0.0, total)

@@ -17,11 +17,17 @@ import app.cash.sqldelight.db.SqlSchema
  */
 object SchemaSelfCheck {
 
-    fun run(driver: SqlDriver, schema: SqlSchema<QueryResult.Value<Unit>>, specs: List<TableSpec>) {
+    fun run(
+        driver: SqlDriver,
+        schema: SqlSchema<QueryResult.Value<Unit>>,
+        specs: List<TableSpec>,
+        onFailure: (stage: String, errorType: String) -> Unit = { _, _ -> },
+    ) {
         try {
             schema.create(driver)
         } catch (e: Throwable) {
             println("SchemaSelfCheck: create failed: ${e::class.simpleName}")
+            onFailure("create", e::class.simpleName ?: "unknown")
         }
         val existing = HashMap<String, Set<String>>()
         for (spec in specs) {
@@ -29,6 +35,7 @@ object SchemaSelfCheck {
                 existing[spec.name] = readColumns(driver, spec.name)
             } catch (e: Throwable) {
                 println("SchemaSelfCheck: table_info failed: ${e::class.simpleName}")
+                onFailure("table_info", e::class.simpleName ?: "unknown")
             }
         }
         for (sql in SchemaRepairPlanner.missingColumnStatements(specs, existing)) {
@@ -37,6 +44,7 @@ object SchemaSelfCheck {
                 println("SchemaSelfCheck: applied $sql")
             } catch (e: Throwable) {
                 println("SchemaSelfCheck: alter failed: ${e::class.simpleName}")
+                onFailure("alter", e::class.simpleName ?: "unknown")
             }
         }
     }

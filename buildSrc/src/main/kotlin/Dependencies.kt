@@ -187,7 +187,7 @@ object Libs {
     // Карта выбора точки станции плеча. ≥ 13.x: нативные библиотеки выровнены под 16 КБ
     // (11.5.2 из ветки навигатора — нет, Android показывает «not 16 KB compatible»)
     const val maplibre =
-        "org.maplibre.gl:android-sdk:${Versions.maplibre_version}"
+        "org.maplibre.gl:android-sdk-opengl:${Versions.maplibre_version}"
     const val core_ktx =
         "androidx.core:core-ktx:$core_ktx_version"
     const val kotlinx_coroutines_core =

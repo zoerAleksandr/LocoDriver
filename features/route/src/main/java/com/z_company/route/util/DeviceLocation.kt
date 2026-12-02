@@ -55,17 +55,31 @@ object DeviceLocation {
             .maxByOrNull { it.elapsedRealtimeNanos }
         if (last != null && ageMs(last) < FRESH_MS) return last.toFix()
         val fresh = withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine<Location?> { cont ->
-                val signal = CancellationSignal()
-                cont.invokeOnCancellation { signal.cancel() }
-                LocationManagerCompat.getCurrentLocation(
-                    lm, providers.first(), signal, executor,
-                    Consumer<Location?> { loc -> if (cont.isActive) cont.resume(loc) },
-                )
-            }
+            providers.firstNotNullOfOrNull { provider -> requestCurrentLocation(lm, provider) }
         }
         return (fresh ?: last)?.toFix()
     }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun requestCurrentLocation(lm: LocationManager, provider: String): Location? =
+        suspendCancellableCoroutine { continuation ->
+            val signal = CancellationSignal()
+            continuation.invokeOnCancellation { signal.cancel() }
+            try {
+                LocationManagerCompat.getCurrentLocation(
+                    lm, provider, signal, executor,
+                    Consumer<Location?> { location ->
+                        if (continuation.isActive) continuation.resume(location)
+                    },
+                )
+            } catch (_: IllegalArgumentException) {
+                // Провайдер может исчезнуть между проверкой и запросом.
+                continuation.resume(null)
+            } catch (_: SecurityException) {
+                // Разрешение могло измениться, пока карта была открыта.
+                continuation.resume(null)
+            }
+        }
 
     /** Живое положение: скорость (км/ч) и курс, если провайдер их сообщает. Координаты не логируются и не сохраняются. */
     data class LiveFix(

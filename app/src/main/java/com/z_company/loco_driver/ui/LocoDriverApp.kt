@@ -19,6 +19,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
+import io.sentry.kotlin.multiplatform.Sentry
+import io.sentry.kotlin.multiplatform.protocol.Breadcrumb
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -278,6 +280,13 @@ fun LocoDriverApp(
         // Определяем, нужно ли показывать нижнее меню
         val navBackStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = navBackStackEntry?.destination?.route
+        LaunchedEffect(currentRoute) {
+            // destination.route is the registered template. Keep only the screen name.
+            val screen = currentRoute?.substringBefore('/')?.substringBefore('?')
+            if (!screen.isNullOrBlank()) {
+                Sentry.addBreadcrumb(Breadcrumb.info("navigation screen=$screen"))
+            }
+        }
         val localContext = LocalContext.current
         // Глобальную нижнюю навигацию показываем только на корневых вкладках.
         // На FormRoute её скрываем — там своя контекстная нижняя панель маршрута,

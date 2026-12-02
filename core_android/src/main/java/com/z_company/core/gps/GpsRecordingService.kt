@@ -25,6 +25,7 @@ import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.z_company.core.R
 import com.z_company.domain.gnss.GnssQuality
 import com.z_company.domain.gnss.GnssQualityEvaluator
 import com.z_company.domain.gnss.GpsFixDiagnostics
@@ -421,7 +422,6 @@ class GpsRecordingService : Service() {
             putString(prefix + EXTRA_TEXT, intent.getStringExtra(EXTRA_TEXT))
             putString(prefix + EXTRA_STOP_LABEL, intent.getStringExtra(EXTRA_STOP_LABEL))
             putString(prefix + EXTRA_CHANNEL, intent.getStringExtra(EXTRA_CHANNEL))
-            putInt(prefix + EXTRA_ICON, intent.getIntExtra(EXTRA_ICON, 0))
         }.apply()
     }
 
@@ -449,7 +449,6 @@ class GpsRecordingService : Service() {
             }),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val icon = prefs.getInt(prefix + EXTRA_ICON, 0).takeIf { it != 0 } ?: android.R.drawable.ic_menu_mylocation
         val title = prefs.getString(prefix + EXTRA_TITLE, null) ?: if (workOnly) "Машинист" else "GPS работает"
         val content = prefs.getString(prefix + EXTRA_TEXT, null) ?: if (workOnly) {
             val endAt = prefs.getLong(KEY_WORK_SESSION_END_AT, 0L)
@@ -457,7 +456,7 @@ class GpsRecordingService : Service() {
             else "Положение доступно во время текущей работы"
         } else null
         return NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(icon)
+            .setSmallIcon(R.drawable.ic_stat_auto)
             .setContentTitle(title)
             .setContentText(content)
             .setOngoing(true)
@@ -503,7 +502,6 @@ class GpsRecordingService : Service() {
         const val EXTRA_TITLE = "title"
         const val EXTRA_TEXT = "text"
         const val EXTRA_STOP_LABEL = "stop_label"
-        const val EXTRA_ICON = "icon"
         const val EXTRA_CHANNEL = "channel"
         private const val PREFS = "gps_recorder"
         private const val KEY_ACTIVE = "active"

@@ -134,14 +134,21 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Оба виджета используют клики через broadcast callback и не используют Glance lazy-коллекции. -->
+        <activity
+            android:name="androidx.glance.appwidget.action.ActionTrampolineActivity"
+            tools:node="remove" />
+        <activity
+            android:name="androidx.glance.appwidget.action.InvisibleActionTrampolineActivity"
+            tools:node="remove" />
+
         <!-- Glance Widget (full) -->
         <receiver
             android:name=".widget.LocoDriverWidgetReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <!-- Обновляем PendingIntent-ы после обновления APK — иначе старые интенты
-                     не содержат EXTRA_CALLBACK_CLASS и ActionTrampolineActivity крашится -->
+                <!-- После обновления APK запрашиваем пересоздание действий виджета. -->
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
             <meta-data

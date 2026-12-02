@@ -82,7 +82,6 @@ object GpsRecorder {
             .putExtra(GpsRecordingService.EXTRA_TITLE, config.notificationTitle)
             .putExtra(GpsRecordingService.EXTRA_TEXT, config.notificationText)
             .putExtra(GpsRecordingService.EXTRA_STOP_LABEL, config.stopActionLabel)
-            .putExtra(GpsRecordingService.EXTRA_ICON, config.smallIconRes)
             .putExtra(GpsRecordingService.EXTRA_CHANNEL, config.channelName)
         ContextCompat.startForegroundService(context, intent)
     }
@@ -117,7 +116,6 @@ object GpsRecorder {
             .putExtra(GpsRecordingService.EXTRA_TITLE, config.notificationTitle)
             .putExtra(GpsRecordingService.EXTRA_TEXT, config.notificationText)
             .putExtra(GpsRecordingService.EXTRA_STOP_LABEL, config.stopActionLabel)
-            .putExtra(GpsRecordingService.EXTRA_ICON, config.smallIconRes)
             .putExtra(GpsRecordingService.EXTRA_CHANNEL, config.channelName)
         ContextCompat.startForegroundService(context, intent)
     }

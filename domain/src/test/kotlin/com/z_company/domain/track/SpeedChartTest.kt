@@ -55,6 +55,15 @@ class SpeedChartTest {
     }
 
     @Test
+    fun zoomKeepsFullWindowOnTrackShorterThanOneMeter() {
+        val total = 0.48494917001960886
+        val window = SpeedChart.fullWindow(total)
+        val minSpan = SpeedChart.minSpan(ChartAxis.PATH, total)
+        assertEquals(total, minSpan)
+        assertEquals(window, SpeedChart.zoom(window, total, 2.0, total / 2, minSpan))
+    }
+
+    @Test
     fun panClampsToSeries() {
         val total = 10_000.0
         val w = ChartWindow(2_000.0, 4_000.0)

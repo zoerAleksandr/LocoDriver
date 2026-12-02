@@ -1,6 +1,9 @@
 package com.z_company.data_local
 
 import android.content.Context
+import com.z_company.core.sendMessageToSentry
+import io.sentry.kotlin.multiplatform.Sentry
+import io.sentry.kotlin.multiplatform.protocol.Breadcrumb
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.os.StatFs
@@ -136,6 +139,9 @@ actual class DatabaseDriverFactory(private val context: Context) {
     }
 
     private fun recordMigrationStage(stage: String, sourceVersion: Int) {
+        Sentry.addBreadcrumb(
+            Breadcrumb.info("route_db migration: stage=$stage from=$sourceVersion to=${RouteDatabase.Schema.version}"),
+        )
         check(
             migrationPreferences().edit()
                 .putString(KEY_MIGRATION_STAGE, stage)
@@ -650,7 +656,15 @@ actual class DatabaseDriverFactory(private val context: Context) {
         }
     ).also { driver ->
         // Самопроверка схемы: достраивает таблицы/столбцы, если user_version поднят в обход миграций.
-        if (selfCheckSpecs != null) SchemaSelfCheck.run(driver, schema, selfCheckSpecs)
+        if (selfCheckSpecs != null) {
+            val failures = mutableSetOf<String>()
+            SchemaSelfCheck.run(driver, schema, selfCheckSpecs) { stage, errorType ->
+                failures += "$stage:$errorType"
+            }
+            if (failures.isNotEmpty()) {
+                sendMessageToSentry("db_schema_check database=$name version=${schema.version} failures=${failures.joinToString()}")
+            }
+        }
     }
 
     private data class RouteBackup(

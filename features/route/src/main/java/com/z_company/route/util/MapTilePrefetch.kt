@@ -71,7 +71,7 @@ object MapTilePrefetch {
         @Volatile var finished: Boolean = false
     }
 
-    private class Active {
+    private class Active(val app: Context) {
         @Volatile var current: Attempt? = null
         @Volatile var currentStyleId: String? = null
         @Volatile var completedResources: Long = 0L
@@ -133,9 +133,9 @@ object MapTilePrefetch {
         onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
     ): Boolean {
         if (points.size < 2) return false
-        val slot = Active()
-        if (active.putIfAbsent(sectionId, slot) != null) return false
         val app = context.applicationContext
+        val slot = Active(app)
+        if (active.putIfAbsent(sectionId, slot) != null) return false
         val createdAt = System.currentTimeMillis()
         return try {
             val result = withTimeoutOrNull(DOWNLOAD_TIMEOUT_MS) {
@@ -435,9 +435,22 @@ object MapTilePrefetch {
 
     private fun reportFailure(batch: Active, styleId: String, stage: String, reason: String) {
         val elapsedMs = (System.currentTimeMillis() - batch.startedAtMs).coerceAtLeast(0L)
+        val network = runCatching {
+            val manager = batch.app.getSystemService(ConnectivityManager::class.java)
+            val activeNetwork = manager?.activeNetwork ?: return@runCatching "none"
+            val caps = manager.getNetworkCapabilities(activeNetwork) ?: return@runCatching "unknown"
+            val transport = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                else -> "other"
+            }
+            "$transport validated=${caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)}"
+        }.getOrDefault("unknown")
         OfflineTilePackFailure(
             "Offline tile pack failed: style=$styleId stage=$stage reason=$reason " +
-                "resources=${batch.completedResources}/${batch.requiredResources} elapsedMs=$elapsedMs",
+                "resources=${batch.completedResources}/${batch.requiredResources} elapsedMs=$elapsedMs network=$network",
         ).sendToSentry("MapTilePrefetch", "download")
     }
 

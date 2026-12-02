@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.util.Log
 import com.z_company.core.sendToSentry
+import io.sentry.kotlin.multiplatform.Sentry
+import io.sentry.kotlin.multiplatform.protocol.Breadcrumb
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -270,16 +272,19 @@ class HomeViewModel : ViewModel(), KoinComponent {
         ruStoreAppUpdateManager.getAppUpdateInfo()
             .addOnSuccessListener { appUpdateInfo ->
                 if (appUpdateInfo.updateAvailability == UpdateAvailability.Companion.UPDATE_AVAILABLE) {
+                    Sentry.addBreadcrumb(Breadcrumb.info("rustore_update: starting update flow"))
                     ruStoreAppUpdateManager.registerListener(installStateUpdateListener)
                     ruStoreAppUpdateManager
                         .startUpdateFlow(appUpdateInfo, AppUpdateOptions.Builder().build())
                         .addOnSuccessListener { resultCode ->
+                            Sentry.addBreadcrumb(Breadcrumb.info("rustore_update: flow returned result=$resultCode"))
                             when (resultCode) {
                                 Activity.RESULT_CANCELED -> {}
                                 Activity.RESULT_OK -> {}
                             }
                         }
                         .addOnFailureListener { throwable ->
+                            Sentry.addBreadcrumb(Breadcrumb.info("rustore_update: flow failed type=${throwable.javaClass.simpleName}"))
                             Log.e("ZZZ", "startUpdateFlow error", throwable)
                         }
                 }
