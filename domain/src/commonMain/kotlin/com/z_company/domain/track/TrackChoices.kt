@@ -23,12 +23,15 @@ data class TrackChoiceRules(
 
     fun available(parity: TrainParity?): List<TrackChoice> = choices.filter { parity == null || parity in it.allowedParities }
 
+    /** Один и тот же путь задан для чётных и нечётных поездов. */
+    fun directionDefaultId(): String? = defaults[TrainParity.EVEN]?.takeIf { it == defaults[TrainParity.ODD] }
+
     /** Явный выбор имеет приоритет; при неоднозначности без настройки возвращается null. */
     fun select(parity: TrainParity?, selectedId: String? = null): TrackChoice? {
         val available = available(parity)
         if (selectedId != null) return available.firstOrNull { it.id == selectedId }
         if (available.size == 1) return available.single()
-        val defaultId = parity?.let { defaults[it] }
+        val defaultId = if (parity == null) directionDefaultId() else defaults[parity]
         return available.firstOrNull { it.id == defaultId }
     }
 }
@@ -94,6 +97,12 @@ fun SectionProfile.trackChoiceRules(divergence: SectionTrackDivergence, reversed
         choices.firstOrNull { it.label == label && parity in it.allowedParities }?.let { parity to it.id }
     }.toMap()
     return TrackChoiceRules(choices, defaults)
+}
+
+/** Ветки, назначенные для всех поездов в этом направлении. */
+fun SectionTrackDivergence.directionPreferredRoute(reversed: Boolean): AlternativeRoute? {
+    val rules = if (reversed) reverse else forward
+    return rules.directionDefaultId()?.let(tracks::get)
 }
 
 fun upcomingTrackChoice(

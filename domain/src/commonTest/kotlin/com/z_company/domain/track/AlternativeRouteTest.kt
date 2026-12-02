@@ -163,6 +163,21 @@ class AlternativeRouteTest {
     }
 
     @Test
+    fun directional_default_builds_the_branch_even_without_train_number() {
+        val choices = listOf("3", "4").map { TrackChoice(it, it, TrainParity.entries.toSet()) }
+        val rules = TrackChoiceRules(choices, TrainParity.entries.associateWith { "4" })
+        val routes = choices.associate { it.id to AlternativeRoute(it.id, 2.0, 4.0, section(it.id, 3.0, 1.0)) }
+        val divergence = SectionTrackDivergence("d", 2.0, 4.0, routes, rules, TrackChoiceRules(choices))
+        val base = section("base", 10.0, 1.0).copy(trackDivergences = listOf(divergence))
+
+        assertEquals("4", upcomingTrackChoice(base, 1.0, false, null)?.selected?.id)
+        assertEquals("3", upcomingTrackChoice(base, 1.0, false, null, mapOf("d" to "3"))?.selected?.id)
+        assertEquals(routes["4"], divergence.directionPreferredRoute(false))
+        assertNull(divergence.directionPreferredRoute(true))
+        assertNull(upcomingTrackChoice(base, 5.0, true, null)?.selected)
+    }
+
+    @Test
     fun selection_survives_until_reliable_exit() {
         val rules = TrackChoiceRules(listOf(TrackChoice("3", "3", TrainParity.entries.toSet())))
         val div = SectionTrackDivergence("d", 2.0, 4.0, emptyMap(), rules, rules)

@@ -20,6 +20,7 @@ import com.z_company.domain.track.TrackChoiceCoordinator
 import com.z_company.domain.track.TrackChoiceDecision
 import com.z_company.domain.track.SectionTrackDivergence
 import com.z_company.domain.track.inventoryFor
+import com.z_company.domain.track.directionPreferredRoute
 import com.z_company.domain.track.trackChoiceRules
 import com.z_company.domain.track.resolveTrackInventory
 import com.z_company.domain.track.profileAvailable
@@ -720,7 +721,8 @@ internal class ProfileModel(
         inventoryView = range?.let { r ->
             val manual = inventoryManual?.takeIf { it.first == base.id }?.second?.takeIf { it in r.labels }
             val selectionInZone = divergence != null && base.inventoryFor(divergence) == r
-            val activeLabel = result.choices.firstOrNull { it.id == result.active?.trackId }?.label
+            val configured = if (directionKnown) divergence?.directionPreferredRoute(reversed) else null
+            val activeLabel = result.choices.firstOrNull { it.id == result.active?.trackId }?.label ?: configured?.label
             val directionParity = if (directionKnown && r.sharedProfile && currentDivergence == null && positionKm != null)
                 restrictionDirectionParity(base, positionKm, reversed) else null
             val selection = resolveTrackInventory(r, reversed, if (directionKnown) directionParity ?: parity else null,
@@ -728,7 +730,8 @@ internal class ProfileModel(
             val dedicatedId = divergence?.tracks?.entries?.singleOrNull {
                 it.value.label.isNotBlank() && it.value.label == selection.selected
             }?.key
-            val matchedId = dedicatedId ?: choices.firstOrNull {
+            val matchedId = configured?.id?.takeIf { manual == null && result.active == null && currentDivergence != null }
+                ?: dedicatedId ?: choices.firstOrNull {
                 it.label == selection.selected &&
                     (selectionInZone || divergence?.tracks?.containsKey(it.id) == true)
             }?.id
@@ -2686,9 +2689,22 @@ internal class ProfileModel(
         val choice = activeTrackChoice?.takeIf { it.sectionId == id && it.reversed == rev }
         val route = choice?.let { c -> base.trackDivergences.firstOrNull { it.id == c.divergenceId }?.tracks?.get(c.trackId) }
         val selected = inventoryView?.selected
-        val selectedRoutes = if (selected == null) listOfNotNull(route) else base.trackDivergences.mapNotNull { divergence ->
-            divergence.tracks.values.singleOrNull { it.label == selected }
-        }.let { mapped -> if (route != null && route !in mapped) mapped + route else mapped }
+        val directionKnown = manualReversed != null || legReversed(base, stopNames) != null || motionReversed != null
+        val manualLabel = inventoryManual?.takeIf { it.first == base.id }?.second
+        val selectedRoutes = base.trackDivergences.mapNotNull { divergence ->
+            val manualInZone = manualLabel?.takeIf { label ->
+                label in base.inventoryFor(divergence)?.labels.orEmpty() ||
+                    divergence.tracks.values.any { it.label == label }
+            }
+            val preferred = if (directionKnown) divergence.directionPreferredRoute(rev) else null
+            when {
+                choice?.divergenceId == divergence.id && route != null -> route
+                manualInZone != null -> divergence.tracks.values.singleOrNull { it.label == manualInZone }
+                preferred != null -> preferred
+                selected != null -> divergence.tracks.values.singleOrNull { it.label == selected }
+                else -> null
+            }
+        }
         val key = selectedRoutes.takeIf { it.isNotEmpty() }?.joinToString(
             separator = "|", prefix = "$id|${base.axisHash}|",
         ) { "${it.id}:${it.profile.axisHash}" }

@@ -1,11 +1,7 @@
 package com.z_company.route.component
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,14 +15,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -45,11 +43,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -60,8 +56,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.PopupProperties
-import com.z_company.route.component.AppDateTimePicker
 import com.z_company.core.ui.theme.Shapes
 import com.z_company.core.util.DateAndTimeConverter
 import com.z_company.core.util.DateAndTimeFormat
@@ -344,7 +338,12 @@ fun StationEditBottomSheet(
                     StationFlagButton(
                         label = "Конечная",
                         checked = localIsFinal,
-                        onCheckedChange = { localIsFinal = it },
+                        onCheckedChange = {
+                            localIsFinal = it
+                            if (it) {
+                                localIsPassing = false
+                            }
+                        },
                         shape = fieldShape,
                         modifier = Modifier.weight(1f)
                     )
@@ -354,7 +353,12 @@ fun StationEditBottomSheet(
                     StationFlagButton(
                         label = "Проходная",
                         checked = localIsPassing,
-                        onCheckedChange = { localIsPassing = it },
+                        onCheckedChange = {
+                            localIsPassing = it
+                            if (it) {
+                                localIsFinal = false
+                            }
+                        },
                         shape = fieldShape,
                         modifier = Modifier.weight(1f)
                     )
@@ -379,7 +383,8 @@ fun StationEditBottomSheet(
                 Text(
                     text = "Сохранять название в списке станций",
                     modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    style = MaterialTheme.typography.bodySmall,
                     color = primaryColor,
                 )
                 Switch(checked = saveNameToStationList, onCheckedChange = null)
@@ -420,12 +425,13 @@ fun StationEditBottomSheet(
 
                 // ── Бейдж стоянки (между прибытием и отправлением) ──
                 // У конечной станции стоянку не показываем — маршрут закончился.
-                val stopMinutes = if (!localIsFinal && localArrival != null && localDeparture != null) {
-                    val arr = localArrival!! - localArrival!! % 60_000L
-                    val dep = localDeparture!! - localDeparture!! % 60_000L
-                    val diff = dep - arr
-                    if (diff > 0) (diff / 60_000).toInt() else null
-                } else null
+                val stopMinutes =
+                    if (!localIsFinal && localArrival != null && localDeparture != null) {
+                        val arr = localArrival!! - localArrival!! % 60_000L
+                        val dep = localDeparture!! - localDeparture!! % 60_000L
+                        val diff = dep - arr
+                        if (diff > 0) (diff / 60_000).toInt() else null
+                    } else null
 
                 if (stopMinutes != null && stopMinutes > 0) {
                     StopDurationDivider(stopMinutes = stopMinutes)
@@ -451,7 +457,9 @@ fun StationEditBottomSheet(
             if (onTrainDataChange != null) {
                 Spacer(modifier = Modifier.height(20.dp))
                 Button(
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
                     shape = Shapes.medium,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceBright,
@@ -473,7 +481,9 @@ fun StationEditBottomSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        TrainDataInput("Вес, т", localWeight, Modifier.weight(1f)) { localWeight = it }
+                        TrainDataInput("Вес, т", localWeight, Modifier.weight(1f)) {
+                            localWeight = it
+                        }
                         TrainDataInput("Оси", localAxle, Modifier.weight(1f)) { localAxle = it }
                         TrainDataInput("У.Д.", localConditionalLength, Modifier.weight(1f)) {
                             localConditionalLength = it
@@ -481,7 +491,9 @@ fun StationEditBottomSheet(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
                         shape = Shapes.medium,
                         onClick = {
                             onTrainDataChange(
@@ -786,14 +798,21 @@ fun SegmentEditBottomSheet(
                     modifier = Modifier.fillMaxWidth(),
                     value = localNotes,
                     onValueChange = { localNotes = it },
-                    textStyle = dataTextStyle.copy(fontWeight = FontWeight.Medium, color = primaryColor),
+                    textStyle = dataTextStyle.copy(
+                        fontWeight = FontWeight.Medium,
+                        color = primaryColor
+                    ),
                     cursorBrush = SolidColor(primaryColor),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (localNotes.text.isEmpty()) {
-                                Text(text = "Например: по неправильному", style = hintStyle, color = hintColor)
+                                Text(
+                                    text = "Например: по неправильному",
+                                    style = hintStyle,
+                                    color = hintColor
+                                )
                             }
                             inner()
                         }
@@ -804,7 +823,9 @@ fun SegmentEditBottomSheet(
             Spacer(modifier = Modifier.height(24.dp))
 
             Button(
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
                 shape = Shapes.medium,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -863,7 +884,10 @@ private fun SegmentStationField(
                     onFilterMenu(newValue.text)
                     onExpandedChange(newValue.text.isNotEmpty())
                 },
-                textStyle = dataTextStyle.copy(fontWeight = FontWeight.Normal, color = primaryColor),
+                textStyle = dataTextStyle.copy(
+                    fontWeight = FontWeight.Normal,
+                    color = primaryColor
+                ),
                 cursorBrush = SolidColor(primaryColor),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -916,10 +940,18 @@ private fun TrainDataInput(
             .background(MaterialTheme.colorScheme.surfaceBright)
             .padding(horizontal = 12.dp, vertical = 9.dp)
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         BasicTextField(
             value = value,
-            onValueChange = { if (it.all { char -> char.isDigit() || char == '.' || char == ',' }) onValueChange(it) },
+            onValueChange = {
+                if (it.all { char -> char.isDigit() || char == '.' || char == ',' }) onValueChange(
+                    it
+                )
+            },
             textStyle = MaterialTheme.typography.bodyLarge.copy(
                 color = MaterialTheme.colorScheme.primary,
                 fontFamily = com.z_company.core.ui.theme.MonoFont,
@@ -930,7 +962,10 @@ private fun TrainDataInput(
             singleLine = true,
             decorationBox = { inner ->
                 Box {
-                    if (value.isBlank()) Text("—", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (value.isBlank()) Text(
+                        "—",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     inner()
                 }
             }
@@ -993,7 +1028,7 @@ private fun TimeBlock(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
 
-        ) {
+            ) {
             // Крупное время по центру
             val timeText = if (timeMillis != null) {
                 dateAndTimeConverter?.getTimeFromDateLong(timeMillis)
