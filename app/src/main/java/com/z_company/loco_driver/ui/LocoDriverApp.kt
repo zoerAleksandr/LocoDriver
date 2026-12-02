@@ -148,6 +148,31 @@ fun LocoDriverApp(
         // Сколько маршрутов ещё можно создать бесплатно — для диалога пробного периода.
         var freeRoutesLeft by remember { mutableStateOf(0) }
 
+        val onAddRouteClick = remember<() -> Unit>(navController, scope, routeHelper) {
+            {
+                scope.launch {
+                    when (val decision = routeHelper.newRouteClick()) {
+                        is RouteActionsHelper.NewRouteResult.NeedSubscribeDialog -> {
+                            showNeedSubscribeDialog = true
+                        }
+                        is RouteActionsHelper.NewRouteResult.AlertSubscribeDialog -> {
+                            freeRoutesLeft = decision.freeRoutesLeft
+                            showAlertSubscribeDialog = true
+                        }
+                        is RouteActionsHelper.NewRouteResult.ShowNewRouteScreen -> {
+                            // Сохраняет состояние вкладки для последующего возврата через нижнюю панель.
+                            val startDest = navController.graph.findStartDestination()
+                            navController.navigate(FormRoute.buildDetailsRoute(null, false)) {
+                                popUpTo(startDest.id) { saveState = true }
+                                launchSingleTop = true
+                            }
+                        }
+                        is RouteActionsHelper.NewRouteResult.Error -> Unit
+                    }
+                }
+            }
+        }
+
         if (showNeedSubscribeDialog) {
             AppAlertDialog(
                 onDismissRequest = { showNeedSubscribeDialog = false },
@@ -324,36 +349,7 @@ fun LocoDriverApp(
                         if (showBottomBar) {
                             BottomNavigationBar(
                                 navController = navController,
-                                onAddClick = {
-                                    scope.launch {
-                                        when (val decision = routeHelper.newRouteClick()) {
-                                            is RouteActionsHelper.NewRouteResult.NeedSubscribeDialog -> {
-                                                showNeedSubscribeDialog = true
-                                            }
-                                            is RouteActionsHelper.NewRouteResult.AlertSubscribeDialog -> {
-                                                freeRoutesLeft = decision.freeRoutesLeft
-                                                showAlertSubscribeDialog = true
-                                            }
-                                            is RouteActionsHelper.NewRouteResult.ShowNewRouteScreen -> {
-                                                // popUpTo до startDest с saveState = true —
-                                                // сохраняет state текущего экрана (Settings/Salary/etc),
-                                                // чтобы потом bottom-nav restoreState мог вернуть его.
-                                                // Без этого баг: Settings → + → Settings не работает,
-                                                // потому что обычный bottom-nav navigate с
-                                                // popUpTo+saveState+restoreState конфликтует
-                                                // с не-сохранённым FormRoute сверху.
-                                                val startDest = navController.graph.findStartDestination()
-                                                navController.navigate(
-                                                    FormRoute.buildDetailsRoute(null, false)
-                                                ) {
-                                                    popUpTo(startDest.id) { saveState = true }
-                                                    launchSingleTop = true
-                                                }
-                                            }
-                                            is RouteActionsHelper.NewRouteResult.Error -> Unit
-                                        }
-                                    }
-                                }
+                                onAddClick = onAddRouteClick,
                             )
                         }
                     },
@@ -365,7 +361,7 @@ fun LocoDriverApp(
                         enterTransition = { fadeIn() },
                         exitTransition = { fadeOut() },
                     ) {
-                        homeGraph(router = appState.router)
+                        homeGraph(router = appState.router, onAddRouteClick = onAddRouteClick)
                     }
                 }
             }

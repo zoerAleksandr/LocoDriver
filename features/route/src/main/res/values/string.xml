@@ -9,6 +9,8 @@
 
     <string name="msg_route_deleted">Маршрут перемещён в корзину</string>
     <string name="msg_empty_route_list">Список маршрутов пуст</string>
+    <string name="home_recent_routes_empty_title">В этом месяце нет маршрутов</string>
+    <string name="home_recent_routes_add_action">Добавить маршрут</string>
 
     <string name="text_btn_dismiss">Отмена</string>
     <string name="text_btn_confirm">Выбрать</string>

@@ -21,7 +21,8 @@ import com.z_company.domain.util.currencySymbol
 
 @Composable
 fun HomeDestination(
-    router: Router
+    router: Router,
+    onAddRouteClick: () -> Unit,
 ) {
     ScreenOpenTrace("home")
     val homeViewModel: HomeViewModel = viewModel()
@@ -113,6 +114,7 @@ fun HomeDestination(
         onChangedPassengerClick = router::showChangePassengerForm,
         onGoClicked = homeViewModel::onGoClicked,
         onAllRouteClick = router::showAllRoute,
+        onAddRouteClick = onAddRouteClick,
         uiState = uiState.uiState,
         saveTimeEvent = homeViewModel.saveTimeEvent,
         isNextDeparture = homeViewModel::isNextDeparture,

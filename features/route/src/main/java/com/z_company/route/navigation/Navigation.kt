@@ -13,6 +13,7 @@ import com.z_company.domain.navigation.Router
 @OptIn(ExperimentalAnimationApi::class)
 fun NavGraphBuilder.homeGraph(
     router: Router,
+    onAddRouteClick: () -> Unit,
 ) {
     navigation(
         route = HomeFeature.route,
@@ -22,7 +23,7 @@ fun NavGraphBuilder.homeGraph(
         composableScreen (
             route = HomeRoute.route,
         ) {
-            HomeDestination(router = router)
+            HomeDestination(router = router, onAddRouteClick = onAddRouteClick)
         }
         composableScreen(
             route = SalaryCalculationRoute.route

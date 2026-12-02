@@ -17,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
@@ -38,6 +39,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -114,6 +116,7 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -146,6 +149,7 @@ import com.z_company.domain.util.TimeCalculationContext
 import com.z_company.domain.util.minus
 import com.z_company.domain.util.toMoneyString
 import com.z_company.loco_driver.ui.theme.LocalMashinistColors
+import com.z_company.loco_driver.ui.theme.MashinistRadius
 import com.z_company.route.R
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
@@ -246,6 +250,7 @@ fun HomeScreen(
     onChangedPassengerClick: (passenger: Passenger) -> Unit,
     onGoClicked: () -> Unit,
     onAllRouteClick: () -> Unit,
+    onAddRouteClick: () -> Unit,
     isNextDeparture: () -> Boolean,
     saveTimeEvent: SharedFlow<String>,
     onCalendar: () -> Unit,
@@ -1552,6 +1557,16 @@ fun HomeScreen(
                 }
 
                 item {
+                    if (listRouteState.isEmpty()) {
+                        EmptyRecentRoutesCard(
+                            onAddRouteClick = onAddRouteClick,
+                            modifier = Modifier
+                                .animateItem()
+                                .padding(horizontal = 8.dp),
+                        )
+                        return@item
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1588,55 +1603,40 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             dateAndTimeConverter?.let {
-                                if (listRouteState.isNotEmpty()) {
-                                    val firstItem = listRouteState.first()
-                                    val route = firstItem.route
-                                    val background = when {
-                                        firstItem.isFuture -> MaterialTheme.colorScheme.surfaceBright
-                                        firstItem.isTransition -> MaterialTheme.colorScheme.surfaceDim
-                                        else -> MaterialTheme.colorScheme.secondary
-                                    }
-
-//                                    val dismissState = rememberDismissState()
-
-                                    ItemHomeScreen(
-                                        modifier = Modifier
-                                            .animateItem()
-                                            .testTag("home_first_route_card"),
-                                        convertTimeToString = viewModel::convertTimeToStringFormat,
-                                        route = route,
-                                        onRequestDelete = {
-                                            routeForRemove = route
-                                            isShowDialogConfirmRemoveRoute = true
-                                        },
-                                        onLongClick = {
-                                            showContextDialog = true
-                                            itemForPreview = firstItem
-                                        },
-                                        containerColor = background,
-                                        onClick = {
-                                            onRouteClick(route.basicData.id)
-                                        },
-                                        dateAndTimeConverter = dateAndTimeConverter,
-                                        isHeavyTrains = listRouteState[0].isHeavyTrains,
-                                        isLongCompositionTrain = listRouteState[0].isLongCompositionTrain,
-                                        isExtendedServicePhaseTrains = listRouteState[0].isExtendedServicePhaseTrains,
-                                        isHolidayTimeInRoute = listRouteState[0].isHoliday,
-                                        number = listRouteState.size,
-                                        monthOfYear = currentMonthOfYear,
-                                        offsetInMoscow = offsetInMoscow,
-                                        timeCalculationContext = timeCalculationContext,
-                                    )
-                                } else {
-                                    Text(
-                                        modifier = Modifier
-                                            .animateItem()
-                                            .fillMaxWidth(),
-                                        textAlign = TextAlign.Center,
-                                        text = "Список пуст\n\nНажмите  +  чтобы добавить маршрут\nили создайте график работы",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
+                                val firstItem = listRouteState.first()
+                                val firstRoute = firstItem.route
+                                val firstBackground = when {
+                                    firstItem.isFuture -> MaterialTheme.colorScheme.surfaceBright
+                                    firstItem.isTransition -> MaterialTheme.colorScheme.surfaceDim
+                                    else -> MaterialTheme.colorScheme.secondary
                                 }
+
+                                ItemHomeScreen(
+                                    modifier = Modifier
+                                        .animateItem()
+                                        .testTag("home_first_route_card"),
+                                    convertTimeToString = viewModel::convertTimeToStringFormat,
+                                    route = firstRoute,
+                                    onRequestDelete = {
+                                        routeForRemove = firstRoute
+                                        isShowDialogConfirmRemoveRoute = true
+                                    },
+                                    onLongClick = {
+                                        showContextDialog = true
+                                        itemForPreview = firstItem
+                                    },
+                                    containerColor = firstBackground,
+                                    onClick = { onRouteClick(firstRoute.basicData.id) },
+                                    dateAndTimeConverter = dateAndTimeConverter,
+                                    isHeavyTrains = firstItem.isHeavyTrains,
+                                    isLongCompositionTrain = firstItem.isLongCompositionTrain,
+                                    isExtendedServicePhaseTrains = firstItem.isExtendedServicePhaseTrains,
+                                    isHolidayTimeInRoute = firstItem.isHoliday,
+                                    number = listRouteState.size,
+                                    monthOfYear = currentMonthOfYear,
+                                    offsetInMoscow = offsetInMoscow,
+                                    timeCalculationContext = timeCalculationContext,
+                                )
                                 if (listRouteState.size > 1) {
                                     val secondItem = listRouteState[1]
                                     val route = secondItem.route
@@ -1795,6 +1795,61 @@ fun HomeScreen(
                     )
                 }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyRecentRoutesCard(
+    onAddRouteClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalMashinistColors.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(MashinistRadius.card),
+        color = colors.surface,
+        contentColor = colors.text,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.home_recent_routes_empty_title),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 19.sp,
+                    lineHeight = 24.sp,
+                    letterSpacing = (-0.3).sp,
+                ),
+            )
+            Button(
+                onClick = onAddRouteClick,
+                shape = Shapes.medium,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accentSoft,
+                    contentColor = colors.text,
+                ),
+                contentPadding = PaddingValues(
+                    horizontal = 14.dp,
+                    vertical = 6.dp,
+                ),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_add_plain_24),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = colors.accent,
+                )
+                Text(
+                    modifier = Modifier.padding(start = 6.dp),
+                    text = stringResource(R.string.home_recent_routes_add_action),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             }
         }
     }
