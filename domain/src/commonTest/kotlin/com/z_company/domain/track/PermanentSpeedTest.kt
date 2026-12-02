@@ -32,6 +32,22 @@ class PermanentSpeedTest {
         assertEquals(60, permanentSpeedForOccupiedRange(ranges, "3", PermanentSpeedCategory.FREIGHT, 1.0, 1.0))
     }
 
+    @Test fun `certificate limit keeps lower track speeds and gaps and removes redundant changes`() {
+        val source = listOf(
+            PermanentSpeedRange("3", 0.0, 1.0, 90, passenger = 115),
+            PermanentSpeedRange("3", 1.0, 2.0, 100, passenger = 120),
+            PermanentSpeedRange("3", 2.0, 3.0, 60, passenger = 70),
+        )
+        val capped = source.withTrainSpeedLimit(75)
+        assertEquals(75, permanentSpeedForOccupiedRange(capped, "3", PermanentSpeedCategory.FREIGHT, 0.5, 1.5))
+        assertEquals(60, permanentSpeedForOccupiedRange(capped, "3", PermanentSpeedCategory.FREIGHT, 1.8, 2.1))
+        assertEquals(75, permanentSpeedForOccupiedRange(capped, "3", PermanentSpeedCategory.PASSENGER, 0.5, 1.5))
+        assertNull(permanentSpeedForOccupiedRange(capped, "3", PermanentSpeedCategory.FREIGHT_EMPTY, 0.5, 1.5))
+        assertEquals(listOf(PermanentSpeedChange(2.0, 75, 60)),
+            permanentSpeedChanges(capped, "3", PermanentSpeedCategory.FREIGHT, 3.0, false))
+        assertEquals(source, source.withTrainSpeedLimit(null))
+    }
+
     @Test fun `future station segments report next speed and whether all remain equal`() {
         val stations = listOf(SectionStation(0.0, "A"), SectionStation(1.0, "B"), SectionStation(2.0, "C"), SectionStation(3.0, "D"))
         val equal = listOf(PermanentSpeedRange("3", 0.0, 3.0, freight = 80))

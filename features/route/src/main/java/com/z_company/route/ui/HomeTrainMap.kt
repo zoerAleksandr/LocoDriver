@@ -143,6 +143,7 @@ internal fun HomeTrainMap(
         onDismiss = onDismiss,
         profileTrains = viewModel.trainMapTrains(),
         profileTrainId = viewModel.currentTrain?.trainId,
+        profileTrainReady = viewModel === loadingVm,
         profileWorkPeriod = profileWorkPeriod ?: viewModel.trainMapWorkPeriod(),
         leg = com.z_company.route.component.servicephase.LegContext(
             title = formUiState.selectedServicePhase?.let { "${it.departureStation} — ${it.arrivalStation}" },

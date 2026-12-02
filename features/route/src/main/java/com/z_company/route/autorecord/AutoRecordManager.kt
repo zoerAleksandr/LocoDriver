@@ -136,7 +136,6 @@ class AutoRecordManager(
      * Работает в фоне и без согласия №1 (координаты никуда не пишутся, в журнал идут время, скорость и км/пикет); null - выключено.
      */
     private val restrictionRecorder: RestrictionJournalRecorder? = null,
-    private val brakeCertificates: com.z_company.domain.brake.storage.BrakeCertificateUseCase? = null,
 ) {
     private val _state = MutableStateFlow(AutoRecordState())
     val state: StateFlow<AutoRecordState> = _state.asStateFlow()
@@ -493,13 +492,6 @@ class AutoRecordManager(
                             model.prefetchLeg()
                             model.projectLegStations()
                             model.refreshJournal()
-                            val trainId = model.train?.id
-                            if (trainId != null) {
-                                brakeCertificates?.let { certificateUseCase ->
-                                    runCatching { certificateUseCase.loadForTrain(trainId) }
-                                        .onSuccess { model.setSpeedCertificate(trainId, it) }
-                                }
-                            }
                         }
                         delay(2_000L)
                     }

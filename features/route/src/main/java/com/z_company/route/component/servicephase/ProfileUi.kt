@@ -55,6 +55,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
@@ -274,7 +275,7 @@ private fun PermanentSpeedCategory.displayLabel(): String = when (this) {
     PermanentSpeedCategory.PASSENGER -> "Пассажирский"
 }
 
-/** Permanent speed for the selected category, not an overall operating limit. */
+/** Скорость выбранного пути и категории с учётом ВУ-45. */
 @Composable
 private fun PermanentSpeedSign(model: ProfileModel, size: Dp, noDataTextWidth: Dp?) {
     val choices = model.permanentSpeedChoices
@@ -283,7 +284,7 @@ private fun PermanentSpeedSign(model: ProfileModel, size: Dp, noDataTextWidth: D
     val speed = choices[model.permanentSpeedCategory]
     Box {
         val chooseCategory = if (choices.isEmpty()) Modifier else Modifier.clickable(
-            onClickLabel = "Выбрать тип поезда и постоянную скорость",
+            onClickLabel = "Выбрать тип поезда",
         ) { expanded = true }
         if (speed == null && noDataTextWidth != null) {
             Box(Modifier.widthIn(max = noDataTextWidth).heightIn(min = 44.dp)
@@ -329,19 +330,21 @@ private fun Pair<PermanentSpeedChange, Double>.toUpcomingSpeed() = UpcomingProfi
 private fun SpeedSignsRow(model: ProfileModel, normalSize: Dp, shrunkSize: Dp, futureSignSize: Dp, showInlineDistance: Boolean,
                           upcoming: UpcomingProfileSpeed?, showNoDataText: Boolean = false) {
     if (!showNoDataText && model.live?.section?.permanentSpeeds.isNullOrEmpty()) return
-    val mainSize by animateDpAsState(
-        targetValue = if (upcoming != null) shrunkSize else normalSize,
-        animationSpec = tween(220), label = "speed-sign-size",
-    )
-    val noDataTextWidth = if (showNoDataText) if (upcoming == null) 120.dp else 56.dp else null
-    PermanentSpeedSign(model, mainSize, noDataTextWidth)
-    androidx.compose.animation.AnimatedVisibility(
-        visible = upcoming != null,
-        enter = fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.5f, animationSpec = tween(220)),
-        exit = fadeOut(animationSpec = tween(180)) + scaleOut(targetScale = 0.5f, animationSpec = tween(180)),
-    ) {
-        if (upcoming != null) {
-            NextProfileSpeedSign(upcoming, showInlineDistance, futureSignSize)
+    key(model.train?.certificateKey, model.certifiedSpeedKmh) {
+        val mainSize by animateDpAsState(
+            targetValue = if (upcoming != null) shrunkSize else normalSize,
+            animationSpec = tween(220), label = "speed-sign-size",
+        )
+        val noDataTextWidth = if (showNoDataText) if (upcoming == null) 120.dp else 56.dp else null
+        PermanentSpeedSign(model, mainSize, noDataTextWidth)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = upcoming != null,
+            enter = fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.5f, animationSpec = tween(220)),
+            exit = fadeOut(animationSpec = tween(180)) + scaleOut(targetScale = 0.5f, animationSpec = tween(180)),
+        ) {
+            if (upcoming != null) {
+                NextProfileSpeedSign(upcoming, showInlineDistance, futureSignSize)
+            }
         }
     }
 }
@@ -382,10 +385,12 @@ private fun speedChangeDistance(km: Double): String {
 private fun nextSpeedOnProfile(model: ProfileModel, live: LiveProfile, window: ProfileWindow): UpcomingProfileSpeed? {
     val permanent = model.nextPermanentSpeedChange?.toUpcomingSpeed()
     val nearest = compareBy<UpcomingProfileSpeed> { it.distanceKm }.thenBy { it.speedKmh ?: Int.MAX_VALUE }
+    val certificateLimit = model.certifiedSpeedKmh
     val temporary = model.position?.takeIf { it.locked && !it.offRoute }?.let { position ->
         val here = live.toView(position.kmAxis)
         model.activeWarnings.asSequence().mapNotNull { zone ->
             val speed = zone.warning.speedKmh?.takeIf { zone.warning.type == WarningType.SPEED && it > 0 } ?: return@mapNotNull null
+            if (certificateLimit != null && speed >= certificateLimit) return@mapNotNull null
             val axisKm = if (live.reversed) zone.toKm else zone.fromKm
             val distance = live.toView(axisKm) - here
             if (distance > 1e-6 && zone.toKm > zone.fromKm) UpcomingProfileSpeed(axisKm, distance, speed, temporary = true)
@@ -401,10 +406,11 @@ private fun ProfileSpeedPanel(
     model: ProfileModel,
     speedKmh: Double?,
     window: ProfileWindow?,
+    speedReady: Boolean,
     onSpeedHint: () -> Unit,
 ) {
     val live = model.live
-    val upcoming = if (window != null && live != null) nextSpeedOnProfile(model, live, window) else null
+    val upcoming = if (speedReady && window != null && live != null) nextSpeedOnProfile(model, live, window) else null
     val shape = RoundedCornerShape(16.dp)
     val labelStyle = Pst.sans.copy(fontSize = 13.sp, lineHeight = 16.sp)
     Column(
@@ -429,6 +435,10 @@ private fun ProfileSpeedPanel(
         }
         HorizontalDivider(color = Pst.border)
         Text("Допустимая", style = labelStyle, color = Pst.textMuted)
+        if (!speedReady) {
+            Text("Проверяем ВУ-45", style = labelStyle, color = Pst.textMuted)
+            return@Column
+        }
         Row(
             modifier = Modifier.heightIn(min = 44.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -444,6 +454,9 @@ private fun ProfileSpeedPanel(
                 color = Pst.textMuted,
                 textAlign = TextAlign.Center,
             )
+        }
+        model.certifiedSpeedKmh?.let { limit ->
+            Text("ВУ-45 · до $limit км/ч", style = labelStyle, color = Pst.textMuted, textAlign = TextAlign.Center)
         }
         if (upcoming != null) {
             HorizontalDivider(color = Pst.border)
@@ -501,7 +514,7 @@ private fun PermanentSpeedChangeStrip(model: ProfileModel, window: ProfileWindow
     val ranges = model.permanentSpeedSeries
     if (ranges.isEmpty()) return
     val category = model.permanentSpeedCategory
-    var spans by remember(ranges) { mutableStateOf<List<ProfileSpeedSpan>?>(null) }
+    var spans by remember(ranges, category) { mutableStateOf<List<ProfileSpeedSpan>?>(null) }
     LaunchedEffect(ranges, category) {
         spans = withContext(Dispatchers.Default) {
             val onTrack = ranges.filter { it.fromKm.isFinite() && it.toKm.isFinite() && it.fromKm < it.toKm }
@@ -574,6 +587,7 @@ internal fun ProfileStrip(
     height: Dp,
     onHide: () -> Unit,
     onExpand: () -> Unit,
+    speedReady: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -616,8 +630,17 @@ internal fun ProfileStrip(
                     modifier = if (reason == ProfileEmpty.TRACK_UNAVAILABLE) Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(6.dp)).padding(4.dp) else Modifier)
             }
         }
-        SpeedSignsRow(model, normalSize = 28.dp, shrunkSize = 22.dp, futureSignSize = 36.dp, showInlineDistance = true,
-            upcoming = stripWindow?.let { model.nextSpeedChangeIn(it) }?.toUpcomingSpeed())
+        if (speedReady) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SpeedSignsRow(model, normalSize = 28.dp, shrunkSize = 22.dp, futureSignSize = 36.dp, showInlineDistance = true,
+                        upcoming = stripWindow?.let { model.nextSpeedChangeIn(it) }?.toUpcomingSpeed())
+                }
+                model.certifiedSpeedKmh?.let { limit ->
+                    Text("ВУ-45 · до $limit", style = Pst.sans.copy(fontSize = 10.sp), color = Pst.textMuted)
+                }
+            }
+        }
         StripButtons("Профиль пути на весь экран", onExpand, "Скрыть профиль пути", onHide, height)
     }
 }
@@ -1189,7 +1212,14 @@ private enum class ProfileUtilityPanel { TRACKS, WARNINGS, TRAIN_LENGTH, CALIBRA
  * График масштабируется щипком и сдвигается пальцем; пока окно двигали вручную, оно не следует за поездом.
  */
 @Composable
-internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: LegContext? = null, gnss: com.z_company.domain.gnss.GnssQuality? = null, speedKmh: Double? = null) {
+internal fun ProfileFullScreen(
+    model: ProfileModel,
+    onDismiss: () -> Unit,
+    speedReady: Boolean,
+    leg: LegContext? = null,
+    gnss: com.z_company.domain.gnss.GnssQuality? = null,
+    speedKmh: Double? = null,
+) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
     var spanKm by rememberSaveable { mutableStateOf(6f) }
     var follow by rememberSaveable { mutableStateOf(true) }
@@ -1420,7 +1450,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                             spanKm = newSpan.toFloat()
                         }
                         Column(Modifier.fillMaxSize()) {
-                            PermanentSpeedChangeStrip(model, window, live)
+                            if (speedReady) PermanentSpeedChangeStrip(model, window, live)
                             ProfileChart(
                                 model, window, detailed = true,
                                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -1479,7 +1509,7 @@ internal fun ProfileFullScreen(model: ProfileModel, onDismiss: () -> Unit, leg: 
                         modifier = Modifier.align(Alignment.BottomEnd),
                     )
                 }
-                ProfileSpeedPanel(model, speedKmh, chartWindow.takeIf { reason == null }) { showSpeedHint = true }
+                ProfileSpeedPanel(model, speedKmh, chartWindow.takeIf { reason == null }, speedReady) { showSpeedHint = true }
             }
             NowRow(
                 model, live.takeIf { reason == null && chartWindow != null },

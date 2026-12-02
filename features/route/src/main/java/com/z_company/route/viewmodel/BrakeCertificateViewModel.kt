@@ -542,7 +542,7 @@ class BrakeCertificateViewModel(application: Application) : AndroidViewModel(app
             val merged = mutableListOf<TurnaroundEntry>()
             // ручные и введённые пользователем записи сохраняются
             val keep = st.turnaround.filter { e ->
-                e.stationId == null || !e.auto || e.densitySec != null || e.readinessTime.isNotBlank() || e.inspectorTab.isNotBlank() ||
+                e.stationId == null || !e.auto || e.compositionChanged || e.densitySec != null || e.readinessTime.isNotBlank() || e.inspectorTab.isNotBlank() ||
                     cands.any { it.stationId == e.stationId }
             }
             merged += keep.map { e ->
@@ -568,17 +568,23 @@ class BrakeCertificateViewModel(application: Application) : AndroidViewModel(app
         it.copy(turnaround = it.turnaround + TurnaroundEntry(id = id, stationName = station, stopClass = stopClass))
     }
 
-    /** Правка веса/осей новой строки состава: потребное и фактическое пересчитываются калькулятором, если не правились вручную. */
-    fun updateTurnaroundComposition(id: String, f: (TurnaroundEntry) -> TurnaroundEntry) = _state.update { st ->
-        val base = st.toInput(requireWeight = false)
-        fun calc(x: TurnaroundEntry) =
-            com.z_company.domain.brake.TurnaroundComposition.compute(base, x.newWeight.toFiniteDoubleOrNull(), x.newAxles.trim().toIntOrNull(), x.changes)
-        st.copy(turnaround = st.turnaround.map { e ->
-            if (e.id != id) e else {
-                val n = f(e)
-                com.z_company.domain.brake.TurnaroundComposition.autoFill(e, n, calc(e), calc(n))
-            }
-        })
+    fun saveTurnaroundBrakeChange(entry: TurnaroundEntry) = _state.update { st ->
+        val current = st.turnaround.firstOrNull { it.id == entry.id }
+        val entries = if (current == null) st.turnaround + entry else st.turnaround.map {
+            if (it.id == current.id) current.copy(
+                stationName = entry.stationName,
+                densitySec = entry.densitySec,
+                testKind = entry.testKind,
+                readinessTime = entry.readinessTime,
+                inspectorTab = entry.inspectorTab,
+                newWeight = entry.newWeight,
+                newAxles = entry.newAxles,
+                newRequired = entry.newRequired,
+                newActual = entry.newActual,
+                changes = entry.changes,
+            ) else it
+        }
+        st.copy(turnaround = entries)
     }
 
     fun updateTurnaround(id: String, f: (TurnaroundEntry) -> TurnaroundEntry) = _state.update {
@@ -1142,7 +1148,7 @@ fun BrakeCertificateData.toUiState(base: BrakeCertificateUiState): BrakeCertific
     var next = 0
     val rowUi = rows.map { BrakeRowUi(id = next++, pressureText = it.pressure, axlesText = it.axles) }.ifEmpty { listOf(BrakeRowUi(id = next++)) }
     return base.copy(
-        categoryId = categoryId, categoryManual = categoryManual ?: true, slope = slope, autoblock3 = base.autoblock3, manualOverride = manualNorm ?: base.manualOverride,
+        categoryId = categoryId, categoryManual = categoryManual ?: true, slope = slope, autoblock3 = autoblock3, manualOverride = manualNorm ?: base.manualOverride,
         stationText = station, issueTimeText = issueTime, dateText = date.ifBlank { base.dateText },
         locoSeriesText = locoSeries, locoNumberText = locoNumber, trainNumberText = trainNumber,
         weightText = weight, totalAxlesText = totalAxles, avgPressureText = avgPressure, rowsMode = rowsMode,

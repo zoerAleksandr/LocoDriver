@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -57,6 +59,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -75,6 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -86,6 +90,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.z_company.domain.brake.BrakeCategory
 import com.z_company.domain.brake.BrakeCertificateCalculator
+import com.z_company.domain.brake.BrakeCertificateInput
 import com.z_company.domain.brake.BrakeCertificateResult
 import com.z_company.domain.brake.BrakeStatusResolver
 import com.z_company.domain.brake.StatusLevel
@@ -95,6 +100,7 @@ import com.z_company.domain.brake.CompositeShare
 import com.z_company.domain.brake.DensityLocoGroup
 import com.z_company.domain.brake.AxleCheck
 import com.z_company.domain.brake.AxleRow
+import com.z_company.domain.brake.AxleRowData
 import com.z_company.domain.brake.BrakeTable
 import com.z_company.domain.brake.LocoBrakeInput
 import com.z_company.domain.onboarding.Vu45TourStep
@@ -109,7 +115,9 @@ import com.z_company.domain.brake.StopClass
 import com.z_company.domain.brake.TrainGroup
 import com.z_company.domain.brake.BrakeStations
 import com.z_company.domain.brake.TimeOfDayInput
+import com.z_company.domain.brake.TurnaroundBrakeCutout
 import com.z_company.domain.brake.TurnaroundComposition
+import com.z_company.domain.brake.TurnaroundCompositionHistory
 import com.z_company.domain.brake.WagonChange
 import com.z_company.domain.brake.TurnaroundDensityCheck
 import com.z_company.domain.brake.TurnaroundReference
@@ -142,6 +150,8 @@ private sealed interface BrakeSheet {
     data object CustomVolume : BrakeSheet
     data object Other : BrakeSheet
     data object RowPressure : BrakeSheet
+    data class BrakeCutout(val entryId: String? = null) : BrakeSheet
+    data class CompositionChange(val entryId: String? = null) : BrakeSheet
     data class Turnaround(val entryId: String) : BrakeSheet
     data class ManualDensity(val kind: TimerKind) : BrakeSheet
     data class Help(val key: String) : BrakeSheet
@@ -226,6 +236,12 @@ fun BrakeCertificateScreen(
     val input = remember(state) { state.toInput() }
     val result = remember(input) { input?.let(BrakeCertificateCalculator::calculate) }
     val turnaroundApplies = TurnaroundPlanner.applies(category)
+    val compositionInput = remember(state) { state.toInput(requireWeight = false) }
+    val composition = remember(compositionInput, turnaroundApplies, state.rowsMode, state.turnaround) {
+        compositionInput?.takeIf { turnaroundApplies }?.let {
+            TurnaroundCompositionHistory.resolve(it, state.rowsMode, state.turnaround)
+        }
+    }
 
     // Экран не гаснет, пока идёт замер плотности.
     val anyRunning = state.timerII.running || state.timerIV.running || state.timerRoute.running
@@ -289,7 +305,7 @@ fun BrakeCertificateScreen(
                     anchors = tourAnchors,
                 )
                 0 -> BlankTab(
-                    state, category, result, viewModel, side, turnaroundApplies,
+                    state, category, result, composition, viewModel, side, turnaroundApplies,
                     onSide = { side = it },
                     onSheet = { sheet = it },
                     onOpenMeasure = { tab = 2 },
@@ -370,6 +386,8 @@ fun BrakeCertificateScreen(
         BrakeSheet.CustomVolume -> CustomVolumeSheet(state, viewModel, onDismiss = { sheet = null })
         BrakeSheet.Other -> OtherSheet(state, category, viewModel, onDismiss = { sheet = null })
         BrakeSheet.RowPressure -> RowSheet(state, viewModel, onDismiss = { sheet = null })
+        is BrakeSheet.BrakeCutout -> BrakeCutoutSheet(state, s.entryId, viewModel, onDismiss = { sheet = null })
+        is BrakeSheet.CompositionChange -> CompositionChangeSheet(state, s.entryId, viewModel, onDismiss = { sheet = null })
         is BrakeSheet.ManualDensity -> ManualDensitySheet(
             state, s.kind, viewModel, onDismiss = { sheet = null },
             onOpenMeasure = { measureKind = it.name; tab = 2; sheet = null },
@@ -760,16 +778,18 @@ private fun DeficitBlock(result: BrakeCertificateResult, category: BrakeCategory
 
 /** Закреплённая компактная строка результата (Бланк; Расчёт с клавиатурой): h56, r16. */
 @Composable
-private fun VuSpeedBar(result: BrakeCertificateResult?) {
+private fun VuSpeedBar(result: BrakeCertificateResult?, afterComposition: Boolean = false) {
     val t = vuColors()
-    val has = BrakeStatusResolver.isCalculated(result)
+    val has = if (afterComposition) result != null else BrakeStatusResolver.isCalculated(result)
     val status = BrakeStatusResolver.resolve(result, has)
     val sp = result?.speed
     val shape = RoundedCornerShape(16.dp)
     if (!has) {
         // Расчёт ещё не выполнен: без прочерка и «— км/ч», на всю плашку - пояснение нейтральным цветом
         Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(t.surface, shape).padding(horizontal = 16.dp, vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
-            Text("Расчёт скорости будет выполнен после ввода веса, осей и нажатия на ось", fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, color = t.muted)
+            val hint = if (afterComposition) "Для расчёта скорости заполните вес, оси и фактическое нажатие в записи на обороте."
+                else "Расчёт скорости будет выполнен после ввода веса, осей и нажатия на ось"
+            Text(hint, fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, color = t.muted)
         }
         return
     }
@@ -804,11 +824,17 @@ private fun VuSpeedBar(result: BrakeCertificateResult?) {
             Text("км/ч", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = speedColor, modifier = Modifier.padding(start = 4.dp, bottom = 3.dp))
         }
         Box(Modifier.fillMaxHeight().padding(vertical = 12.dp).width(1.dp).background(t.border))
+        val calculationPressure = (sp as? SpeedLimit.Allowed)?.calculationPressurePer100
+        val headline = if (calculationPressure != null) {
+            "${status.headline.substringBefore(';')} (расчёт по $calculationPressure тс)"
+        } else if (sp is SpeedLimit.Allowed && sp.reducedFrom != null) {
+            status.headline.substringBefore(" (")
+        } else status.headline
         Text(
-            InstructionRef.annotate(status.headline),
+            InstructionRef.annotate(headline),
             Modifier.weight(1f), fontSize = if (belowMin || warn) 13.sp else 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = if (belowMin || warn) 15.sp else 17.sp,
             color = when (status.level) { StatusLevel.NONE -> t.muted; StatusLevel.OK -> t.success; StatusLevel.WARNING -> t.text; StatusLevel.DANGER -> t.danger },
-            maxLines = if (belowMin || warn) 3 else 2,
+            maxLines = if (belowMin || warn || calculationPressure != null) 3 else 2,
         )
     }
 }
@@ -821,6 +847,7 @@ private fun BlankTab(
     state: BrakeCertificateUiState,
     category: BrakeCategory,
     result: BrakeCertificateResult?,
+    composition: TurnaroundCompositionHistory.Saved?,
     vm: BrakeCertificateViewModel,
     side: Int,
     turnaroundApplies: Boolean,
@@ -831,7 +858,15 @@ private fun BlankTab(
 ) {
     val effSide = if (turnaroundApplies) side else 0
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).coachAnchor(anchors.getValue(Vu45TourStep.SPEED))) { VuSpeedBar(result) }
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).coachAnchor(anchors.getValue(Vu45TourStep.SPEED))) {
+            if (composition != null) {
+                VuTag(
+                    if (composition.entry.isBrakeCutout) "После отключения тормозов" else "После изменения состава",
+                    Modifier.padding(start = 16.dp, bottom = 4.dp),
+                )
+            }
+            VuSpeedBar(if (composition == null) result else composition.result, afterComposition = composition != null)
+        }
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -1293,11 +1328,22 @@ private fun BackBody(state: BrakeCertificateUiState, vm: BrakeCertificateViewMod
             Text("Записей нет", Modifier.padding(14.dp), fontSize = 14.sp, color = t.muted)
         }
         state.turnaround.forEach { e ->
-            Column(Modifier.fillMaxWidth().clickable { onSheet(BrakeSheet.Turnaround(e.id)) }.vuCellBorders(line, right = false, bottom = true)) {
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            val editor = when {
+                e.isBrakeCutout -> BrakeSheet.BrakeCutout(e.id)
+                e.isCompositionNote -> BrakeSheet.CompositionChange(e.id)
+                else -> BrakeSheet.Turnaround(e.id)
+            }
+            Column(Modifier.fillMaxWidth().vuCellBorders(line, right = false, bottom = true)) {
+                Row(Modifier.fillMaxWidth().clickable { onSheet(editor) }.height(IntrinsicSize.Min)) {
                     Box(Modifier.weight(1.25f).fillMaxHeight().vuCellBorders(line, right = true, bottom = false).padding(horizontal = 8.dp, vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
                         Column {
-                            Text(e.stationName.ifBlank { "станция" }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = if (e.stationName.isBlank()) t.faint else t.accent, lineHeight = 18.sp)
+                            Text(
+                                e.stationName.ifBlank { "станция" }, fontSize = 15.sp,
+                                color = if (e.stationName.isBlank()) t.faint else t.text, lineHeight = 18.sp,
+                            )
+                            if (e.isBrakeChangeNote || e.compositionChanged) {
+                                Text(e.changeTitle, fontSize = 12.sp, color = t.danger, lineHeight = 15.sp)
+                            }
                             val period = if (e.arrivalMs != null) hhmm(e.arrivalMs!!) + "–" + (e.departureMs?.let { hhmm(it) } ?: "…") else ""
                             if (period.isNotEmpty()) Text((if (e.stopClass == StopClass.OVER_30) "> 30 мин · " else "> 5 мин · ") + period, fontFamily = VuMono, fontSize = 11.sp, color = t.muted)
                         }
@@ -1307,7 +1353,9 @@ private fun BackBody(state: BrakeCertificateUiState, vm: BrakeCertificateViewMod
                     }
                     Box(Modifier.weight(1.0f).fillMaxHeight().vuCellBorders(line, right = true, bottom = false).padding(horizontal = 8.dp, vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
                         val d = e.densitySec
-                        if (d == null) Text("замерить", fontSize = 12.sp, color = t.faint)
+                        if (d == null) {
+                            if (e.acceptsDensity) Text("замерить", fontSize = 12.sp, color = t.faint)
+                        }
                         else {
                             val info = refs[e.id]
                             val r = TurnaroundDensityCheck.check(d, info?.ref?.seconds)
@@ -1333,18 +1381,143 @@ private fun BackBody(state: BrakeCertificateUiState, vm: BrakeCertificateViewMod
                         Text(TimeOfDayInput.display(e.readinessTime), fontFamily = VuMono, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = t.accent)
                     }
                 }
-                e.compositionSummary?.let { Text(it, Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp), fontSize = 12.sp, color = t.muted, lineHeight = 16.sp) }
+                e.compositionSummary?.let {
+                    val summaryEditor = if (e.isBrakeChangeNote) editor else BrakeSheet.CompositionChange(e.id)
+                    Text(it,
+                        Modifier.fillMaxWidth().clickable { onSheet(summaryEditor) }.padding(8.dp),
+                        fontSize = 12.sp, color = t.accent, lineHeight = 16.sp)
+                }
             }
         }
         if (state.turnaround.any { it.densitySec != null && refs[it.id]?.ref == null && refs[it.id]?.becomesReference != true }) {
             VuHint("Нет эталона: запишите замер II на лицевой стороне справки.", Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp))
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             VuBtn("+ Добавить отметку", {
                 val id = vm.newTurnaroundId()
                 vm.addTurnaround(StopClass.OVER_5, state.trainStationNames.lastOrNull().orEmpty(), id)
                 onSheet(BrakeSheet.Turnaround(id))
             }, kind = VuBtnKind.Text, h = 48.dp)
+            VuBtn("Отцепка / прицепка", { onSheet(BrakeSheet.CompositionChange()) }, Modifier.fillMaxWidth(), kind = VuBtnKind.Tonal)
+            VuBtn("Отключить тормоза", { onSheet(BrakeSheet.BrakeCutout()) }, Modifier.fillMaxWidth(), kind = VuBtnKind.Tonal)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BrakeCutoutSheet(
+    state: BrakeCertificateUiState,
+    entryId: String?,
+    vm: BrakeCertificateViewModel,
+    onDismiss: () -> Unit,
+) {
+    val t = vuColors()
+    val original = state.turnaround.firstOrNull { it.id == entryId }
+    val front = remember(state) { state.toInput(requireWeight = false) }
+    val previous = remember(front, state.rowsMode, state.turnaround, original) {
+        state.previousBrakeChange(front, original)
+    }
+    val base = if (previous == null) front else previous.input
+    val rowsMode = previous?.rowsMode ?: state.rowsMode
+    val frontPressures = state.frontPressures()
+    val initialPressure = frontPressures.singleOrNull()?.let(::fmtP).orEmpty()
+    val pressures = if (rowsMode) base?.rows.orEmpty().map { it.pressurePerAxle }.distinct().filter { it > 0.0 }.sorted() else frontPressures
+    val focusManager = LocalFocusManager.current
+    val resultRequester = remember { BringIntoViewRequester() }
+    var draft by remember(entryId) {
+        mutableStateOf(original ?: TurnaroundEntry(id = TurnaroundEntry.BRAKE_CUTOUT_PREFIX + vm.newTurnaroundId()))
+    }
+    var densityText by remember(entryId) { mutableStateOf(original?.densitySec?.let(::fmtP).orEmpty()) }
+    var rows by remember(entryId) {
+        mutableStateOf(original?.changes?.map { AxleRowData(it.pressureText, it.axlesText) }?.takeIf { it.isNotEmpty() }
+            ?: listOf(AxleRowData(pressure = initialPressure)))
+    }
+    var result by remember(base, rowsMode, rows, densityText) { mutableStateOf<TurnaroundBrakeCutout.Result?>(null) }
+    fun calculate(): TurnaroundBrakeCutout.Result = if (previous != null && base == null) {
+        TurnaroundBrakeCutout.Result.Invalid("Заполните вес, оси и фактическое нажатие в предыдущей записи.")
+    } else TurnaroundBrakeCutout.calculate(base, rows, rowsMode)
+
+    fun submit(save: Boolean) {
+        focusManager.clearFocus()
+        val density = densityText.toFiniteDoubleOrNull()
+        val outcome = if (save && densityText.isNotBlank() && (density == null || density <= 0.0)) {
+            TurnaroundBrakeCutout.Result.Invalid("Укажите положительную плотность в секундах.")
+        } else calculate()
+        if (save && outcome is TurnaroundBrakeCutout.Result.Calculated && base != null) {
+            val entry = draft.copy(stationName = draft.stationName.trim(), densitySec = density)
+            vm.saveTurnaroundBrakeChange(TurnaroundBrakeCutout.record(entry, base, rows, outcome))
+            onDismiss()
+        } else {
+            result = outcome
+        }
+    }
+    VuSheet(
+        title = "Отключить тормоза",
+        sub = if (previous == null) "Расчёт по данным лицевой стороны справки" else "Расчёт от предыдущего состояния состава",
+        onDismiss = onDismiss,
+        footer = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                VuBtn("Рассчитать нажатие", { submit(save = false) }, Modifier.fillMaxWidth(), kind = VuBtnKind.Tonal)
+                VuBtn(if (original == null) "Добавить изменения в справку" else "Сохранить изменения",
+                    { submit(save = true) }, Modifier.fillMaxWidth(), h = 56.dp)
+            }
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            VuHint("Укажите общее число отключённых осей для каждого нажатия.")
+            rows.forEachIndexed { index, row ->
+                val update = { updated: AxleRowData ->
+                    rows = rows.toMutableList().apply { set(index, updated) }
+                }
+                Column(
+                    Modifier.fillMaxWidth().border(1.dp, t.border, RoundedCornerShape(12.dp)).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (rows.size > 1) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) { VuTag("Группа ${index + 1}") }
+                            VuBtn("Удалить", { rows = rows.filterIndexed { i, _ -> i != index } }, kind = VuBtnKind.Text)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        VuInput("Отключено осей", row.axles, Modifier.weight(1f), onChange = { update(row.copy(axles = it)) }, keyboard = KeyboardType.Number, sunk = true)
+                        VuInput("Нажатие на ось, тс", row.pressure, Modifier.weight(1f), onChange = { update(row.copy(pressure = it)) }, sunk = true)
+                    }
+                    PressureChoices(pressures, row.pressure.toFiniteDoubleOrNull()) { update(row.copy(pressure = it)) }
+                }
+            }
+            VuBtn("Добавить группу осей", { rows = rows + AxleRowData(pressure = initialPressure) }, kind = VuBtnKind.Text)
+            TurnaroundOperationFields(state, draft, densityText, onDensityChange = { densityText = it }, onChange = { draft = it(draft) })
+            result?.let { outcome ->
+                Column(Modifier.fillMaxWidth().bringIntoViewRequester(resultRequester), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when (outcome) {
+                        is TurnaroundBrakeCutout.Result.Invalid -> VuHint(outcome.message, color = t.danger)
+                        is TurnaroundBrakeCutout.Result.Calculated -> BrakeCutoutResult(outcome)
+                    }
+                }
+                LaunchedEffect(outcome) { resultRequester.bringIntoView() }
+            }
+            if (original != null) VuBtn("Удалить запись", { vm.removeTurnaround(original.id); onDismiss() }, kind = VuBtnKind.Text)
+        }
+    }
+}
+
+@Composable
+private fun BrakeCutoutResult(outcome: TurnaroundBrakeCutout.Result.Calculated) {
+    val result = outcome.brakes
+    VuTag("После отключения")
+    VuHint("Осей вагонов с действующими тормозами: ${outcome.remainingBrakedAxles}")
+    VuHint("Фактическое нажатие: ${fmt(result.actualPressure)} тс · потребное: ${fmt(result.requiredPressure)} тс")
+    VuTag("Допускаемая скорость по тормозному нажатию")
+    when (val speed = result.speed) {
+        is SpeedLimit.Allowed -> {
+            if (speed.conditional) VuWarnVerdict("${speed.kmh} км/ч") else VuVerdict(true, "${speed.kmh} км/ч")
+            VuHint(InstructionRef.annotate(speed.condition ?: speed.note))
+        }
+        is SpeedLimit.NotDetermined -> {
+            VuVerdict(false, "Скорость по таблицам не определена")
+            VuHint(InstructionRef.annotate(speed.reason))
         }
     }
 }
@@ -1352,6 +1525,210 @@ private fun BackBody(state: BrakeCertificateUiState, vm: BrakeCertificateViewMod
 private fun formatDeviation(pct: Double): String {
     val r = Math.round(pct).toInt()
     return (if (r < 0) "\u2212" else if (r > 0) "+" else "") + kotlin.math.abs(r) + " %"
+}
+
+private fun BrakeCertificateUiState.frontPressures(): List<Double> =
+    if (rowsMode) effectiveRows().mapNotNull { it.pressureText.toFiniteDoubleOrNull() }.distinct().sorted()
+    else listOfNotNull(avgPressureText.toFiniteDoubleOrNull()?.takeIf { it > 0.0 })
+
+private fun BrakeCertificateUiState.previousBrakeChange(
+    front: BrakeCertificateInput?,
+    original: TurnaroundEntry?,
+): TurnaroundCompositionHistory.Saved? {
+    val entries = when {
+        original == null -> turnaround
+        original.isBrakeChangeNote -> turnaround.takeWhile { it.id != original.id }
+        else -> return null
+    }
+    return front?.let { TurnaroundCompositionHistory.resolve(it, rowsMode, entries) }
+}
+
+@Composable
+private fun TurnaroundOperationFields(
+    state: BrakeCertificateUiState,
+    entry: TurnaroundEntry,
+    densityText: String,
+    onDensityChange: (String) -> Unit,
+    onChange: ((TurnaroundEntry) -> TurnaroundEntry) -> Unit,
+) {
+    TurnaroundStationField(state, entry.stationName) { station -> onChange { it.copy(stationName = station) } }
+    VuInput("Плотность, с", densityText, onChange = onDensityChange, unit = "с", sunk = true)
+    TurnaroundTestKindField(entry.testKind) { kind -> onChange { it.copy(testKind = kind) } }
+    TurnaroundSignatureFields(entry, onChange)
+}
+
+@Composable
+private fun TurnaroundStationField(state: BrakeCertificateUiState, station: String, onChange: (String) -> Unit) {
+    val suggestions = remember(state.trainStationNames, state.knownStationNames) {
+        BrakeStations.merge(state.trainStationNames, state.knownStationNames)
+    }
+    VuStationSuggest(station, suggestions, onPick = onChange, showOnFocus = true) {
+        VuInput("Станция", station, onChange = onChange, text = true, sunk = true)
+    }
+}
+
+@Composable
+private fun TurnaroundTestKindField(kind: String, onChange: (String) -> Unit) {
+    VuTag("Вид опробования")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        VuChip("—", kind.isEmpty(), { onChange("") }, Modifier.weight(1f))
+        VuChip("ТП", kind == TurnaroundEntry.KIND_FULL, { onChange(TurnaroundEntry.KIND_FULL) }, Modifier.weight(1f))
+        VuChip("СП", kind == TurnaroundEntry.KIND_SHORT, { onChange(TurnaroundEntry.KIND_SHORT) }, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun TurnaroundSignatureFields(entry: TurnaroundEntry, onChange: ((TurnaroundEntry) -> TurnaroundEntry) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        VuTimeField(entry.readinessTime, { time -> onChange { it.copy(readinessTime = time) } }, Modifier.weight(1f), label = "Время опробования")
+        VuInput("Подпись (таб. №)", entry.inspectorTab, Modifier.weight(1f),
+            onChange = { tab -> onChange { it.copy(inspectorTab = tab) } }, keyboard = KeyboardType.Number, sunk = true)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CompositionChangeSheet(
+    state: BrakeCertificateUiState,
+    entryId: String?,
+    vm: BrakeCertificateViewModel,
+    onDismiss: () -> Unit,
+) {
+    val original = state.turnaround.firstOrNull { it.id == entryId }
+    val t = vuColors()
+    val focusManager = LocalFocusManager.current
+    val errorRequester = remember { BringIntoViewRequester() }
+    val front = remember(state) { state.toInput(requireWeight = false) }
+    val previous = remember(front, state.rowsMode, state.turnaround, original) {
+        state.previousBrakeChange(front, original)
+    }
+    val base = if (previous == null) front else previous.input
+    val detailedRows = previous?.rowsMode ?: state.rowsMode
+    val frontPressures = state.frontPressures()
+    val initialPressure = frontPressures.singleOrNull()?.let(::fmtP).orEmpty()
+    val pressures = if (detailedRows) base?.rows.orEmpty().map { it.pressurePerAxle }.distinct().sorted()
+        else (frontPressures + base?.rows.orEmpty().map { it.pressurePerAxle }.filter { it == 0.0 }).distinct().sorted()
+    var draft by remember(entryId) {
+        mutableStateOf(original ?: TurnaroundEntry(
+            id = TurnaroundEntry.COMPOSITION_NOTE_PREFIX + vm.newTurnaroundId(),
+            changes = listOf(WagonChange(id = vm.newTurnaroundId(), pressureText = initialPressure)),
+        ))
+    }
+    var densityText by remember(entryId) { mutableStateOf(original?.densitySec?.let { fmtP(it) }.orEmpty()) }
+    var showHelp by remember { mutableStateOf(false) }
+    var failedAttempts by remember { mutableIntStateOf(0) }
+
+    fun calculate(entry: TurnaroundEntry): TurnaroundComposition.Result? =
+        TurnaroundComposition.compute(
+            base, entry.newWeight.toFiniteDoubleOrNull(), entry.newAxles.trim().toIntOrNull(), entry.changes, detailedRows,
+        )
+
+    val calc = remember(base, detailedRows, draft) { calculate(draft) }
+    fun edit(transform: (TurnaroundEntry) -> TurnaroundEntry) {
+        val before = draft
+        val updated = transform(before)
+        val previous = calculate(before)
+        val automaticAxles = updated.newAxles == before.newAxles && before.newAxles == previous?.axlesText
+        val recalculation = if (automaticAxles) updated.copy(newAxles = "") else updated
+        draft = TurnaroundComposition.autoFill(before, updated, previous, calculate(recalculation), preciseActual = true)
+    }
+
+    val actualIsManual = TurnaroundComposition.isManual(draft.newActual, calc?.preciseActualText) &&
+        draft.newActual != calc?.actualText
+    val density = densityText.toFiniteDoubleOrNull()
+    val savedDraft = draft.copy(
+        stationName = draft.stationName.trim(),
+        densitySec = density,
+        newActual = if (draft.newActual.isNotBlank() && !actualIsManual) calc?.preciseActualText ?: draft.newActual else draft.newActual,
+        changes = draft.changes.filter { it.isValid }.ifEmpty { draft.changes.take(1) },
+    )
+    val preview = remember(front, savedDraft) {
+        front?.let { TurnaroundCompositionHistory.resolve(it, false, listOf(savedDraft))?.result }
+    }
+    val error = when {
+        (draft.newWeight.toFiniteDoubleOrNull() ?: 0.0) <= 0.0 -> "Укажите новый вес состава."
+        draft.changes.any { !it.isValid && (it.axlesText.isNotBlank() ||
+            (it.pressureText.isNotBlank() && it.pressureText != initialPressure)) } ->
+            "Заполните число осей и нажатие в каждой начатой строке."
+        (draft.newAxles.trim().toIntOrNull() ?: 0) <= 0 -> "Укажите новое число осей состава."
+        (draft.newRequired.toFiniteDoubleOrNull() ?: 0.0) <= 0.0 -> "Укажите потребное нажатие."
+        densityText.isNotBlank() && (density == null || density <= 0.0) -> "Укажите положительную плотность в секундах."
+        calc?.warnings?.isNotEmpty() == true && !actualIsManual ->
+            "Сверьте группы осей или введите фактическое нажатие нового состава вручную."
+        preview == null -> "Проверьте фактическое нажатие нового состава."
+        else -> null
+    }
+
+    if (showHelp) CompositionHelpSheet { showHelp = false }
+    VuSheet(
+        title = "Отцепка / прицепка",
+        sub = if (previous == null) "Расчёт по данным лицевой стороны справки" else "Расчёт от предыдущего состава",
+        onDismiss = onDismiss,
+        footer = {
+            VuBtn(if (original == null) "Добавить изменения в справку" else "Сохранить изменения", {
+                focusManager.clearFocus()
+                if (error == null) {
+                    vm.saveTurnaroundBrakeChange(savedDraft)
+                    onDismiss()
+                } else {
+                    failedAttempts++
+                }
+            }, Modifier.fillMaxWidth(), h = 56.dp)
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (failedAttempts > 0 && error != null) {
+                VuHint(error, Modifier.bringIntoViewRequester(errorRequester), color = t.danger)
+                LaunchedEffect(failedAttempts) { errorRequester.bringIntoView() }
+            }
+            VuInput("Новый вес состава, т", draft.newWeight, onChange = { value -> edit { it.copy(newWeight = value) } }, unit = "т", sunk = true)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                VuTag("Изменения состава", Modifier.weight(1f))
+                VuHelp({ showHelp = true }, touch = 32.dp)
+            }
+            draft.changes.forEach { change ->
+                key(change.id) {
+                    WagonChangeRow(
+                        change,
+                        available = if (detailedRows) calc?.available.orEmpty() else emptyList(),
+                        pressures = pressures,
+                        onChange = { replacement -> edit { entry -> entry.copy(changes = entry.changes.map { if (it.id == change.id) replacement else it }) } },
+                        onRemove = { edit { entry -> entry.copy(changes = entry.changes.filterNot { it.id == change.id }) } },
+                    )
+                }
+            }
+            VuBtn("Добавить группу осей", {
+                edit { it.copy(changes = it.changes + WagonChange(id = vm.newTurnaroundId(), pressureText = initialPressure)) }
+            }, kind = VuBtnKind.Text)
+            calc?.warnings?.forEach { VuHint(it, color = t.danger) }
+            VuInput("Всего осей нового состава", draft.newAxles, onChange = { value -> edit { it.copy(newAxles = value) } }, keyboard = KeyboardType.Number, sunk = true)
+            val requiredIsManual = TurnaroundComposition.isManual(draft.newRequired, calc?.requiredText)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                VuInput(if (requiredIsManual) "Потребное, тс · правка" else "Потребное, тс", draft.newRequired, Modifier.weight(1f),
+                    onChange = { value -> edit { it.copy(newRequired = value) } }, sunk = true)
+                VuInput(if (actualIsManual) "Фактическое, тс · правка" else "Фактическое, тс", draft.newActual, Modifier.weight(1f),
+                    onChange = { value -> edit { it.copy(newActual = value) } }, sunk = true)
+            }
+            if (calc != null && (actualIsManual || requiredIsManual || TurnaroundComposition.isManual(draft.newAxles, calc.axlesText))) {
+                VuBtn("Вернуть расчётные значения", {
+                    val reset = draft.copy(newAxles = calc.axlesText ?: draft.newAxles)
+                    edit { reset.copy(newRequired = calculate(reset)?.requiredText ?: draft.newRequired, newActual = calc.preciseActualText ?: draft.newActual) }
+                }, Modifier.fillMaxWidth(), kind = VuBtnKind.Tonal)
+            }
+            if (calc?.normChanged == true) VuHint("Норма изменилась с ${calc.normBefore} до ${calc.normAfter} тс на 100 тс веса.")
+            if (requiredIsManual) VuHint("Скорость рассчитывается по норме категории нового состава.")
+            calc?.requiredManualAxles?.let { count -> VuHint("Потребное число ручных тормозных осей · $count") }
+            if (preview != null && error == null) {
+                VuTag("После изменения состава")
+                VuSpeedBar(preview, afterComposition = true)
+                (preview.speed as? SpeedLimit.Allowed)?.condition?.let { VuHint(it) }
+            }
+            TurnaroundOperationFields(state, draft, densityText, onDensityChange = { densityText = it }, onChange = { draft = it(draft) })
+            if (original?.isCompositionNote == true) {
+                VuBtn("Удалить запись", { vm.removeTurnaround(original.id); onDismiss() }, kind = VuBtnKind.Text)
+            }
+        }
+    }
 }
 
 @Composable
@@ -1381,9 +1758,8 @@ private fun TurnaroundSheet(
                 VuChip("более 30 мин", e.stopClass == StopClass.OVER_30, { vm.updateTurnaround(entryId) { it.copy(stopClass = StopClass.OVER_30) } }, Modifier.weight(1f))
             }
             if (e.arrivalMs != null) VuHint("Стоянка: ${hhmm(e.arrivalMs!!)} – ${e.departureMs?.let { hhmm(it) } ?: "идёт"}")
-            val suggestions = remember(state.trainStationNames, state.knownStationNames) { BrakeStations.merge(state.trainStationNames, state.knownStationNames) }
-            VuStationSuggest(e.stationName, suggestions, onPick = { n -> vm.updateTurnaround(entryId) { it.copy(stationName = n) } }) {
-                VuInput("Станция", e.stationName, onChange = { v -> vm.updateTurnaround(entryId) { it.copy(stationName = v) } }, text = true, sunk = true)
+            TurnaroundStationField(state, e.stationName) { station ->
+                vm.updateTurnaround(entryId) { it.copy(stationName = station) }
             }
             VuInput(
                 "Плотность, с", e.densitySec?.let { fmt(it) } ?: "",
@@ -1408,79 +1784,12 @@ private fun TurnaroundSheet(
                     }
                 }
             }
-            VuTag("Вид опробования")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VuChip("—", e.testKind.isEmpty(), { vm.updateTurnaround(entryId) { it.copy(testKind = "") } }, Modifier.weight(1f))
-                VuChip("ТП", e.testKind == TurnaroundEntry.KIND_FULL, { vm.updateTurnaround(entryId) { it.copy(testKind = TurnaroundEntry.KIND_FULL) } }, Modifier.weight(1f))
-                VuChip("СП", e.testKind == TurnaroundEntry.KIND_SHORT, { vm.updateTurnaround(entryId) { it.copy(testKind = TurnaroundEntry.KIND_SHORT) } }, Modifier.weight(1f))
+            TurnaroundTestKindField(e.testKind) { kind ->
+                vm.updateTurnaround(entryId) { it.copy(testKind = kind) }
             }
             VuHint("ТП - технологическе проба, СП - сокращённая проба. «—» - опробования не было, только замер плотности.")
             VuTag("Подпись и время")
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-VuTimeField(e.readinessTime, { v -> vm.updateTurnaround(entryId) { it.copy(readinessTime = v) } }, Modifier.weight(1f), label = "Время опробования")
-                VuInput("Подпись (таб. №)", e.inspectorTab, Modifier.weight(1f), onChange = { v -> vm.updateTurnaround(entryId) { it.copy(inspectorTab = v) } }, keyboard = KeyboardType.Number, sunk = true)
-            }
-            var compHelp by remember { mutableStateOf(false) }
-            var compOpen by remember(entryId) { mutableStateOf(e.changes.isNotEmpty() || e.newWeight.isNotBlank() || e.newAxles.isNotBlank() || e.newRequired.isNotBlank() || e.newActual.isNotBlank()) }
-            if (compHelp) CompositionHelpSheet(onDismiss = { compHelp = false })
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
-                compOpen = !compOpen
-                // первая строка изменений открыта сразу
-                if (compOpen && e.changes.isEmpty()) vm.updateTurnaroundComposition(entryId) { en -> en.copy(changes = en.changes + WagonChange(id = vm.newTurnaroundId())) }
-            }, verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { VuTag("При изменении состава и веса поезда") }
-                VuHelp({ compHelp = true }, touch = 32.dp)
-                Text(if (compOpen) "▴" else "▾", Modifier.padding(horizontal = 12.dp), fontSize = 14.sp, color = t.muted)
-            }
-            if (compOpen) {
-            VuHint("Прицепка или отцепка вагонов: введите новый вес и добавьте строки изменений (сколько осей с каким нажатием отцеплено или прицеплено) - число осей, потребное и фактическое нажатие рассчитаются сами (можно поправить). Если состав не менялся - оставьте пустым.")
-            val calc = remember(state, e.newWeight, e.newAxles, e.changes) {
-                TurnaroundComposition.compute(state.toInput(requireWeight = false), e.newWeight.toFiniteDoubleOrNull(), e.newAxles.trim().toIntOrNull(), e.changes)
-            }
-            VuInput("Вес поезда, т", e.newWeight, onChange = { v -> vm.updateTurnaroundComposition(entryId) { it.copy(newWeight = v) } }, unit = "т", sunk = true)
-            VuTag("Что изменилось в составе")
-            e.changes.forEach { c ->
-                WagonChangeRow(
-                    c,
-                    available = calc?.available.orEmpty(),
-                    onChange = { n -> vm.updateTurnaroundComposition(entryId) { en -> en.copy(changes = en.changes.map { if (it.id == c.id) n else it }) } },
-                    onRemove = { vm.updateTurnaroundComposition(entryId) { en -> en.copy(changes = en.changes.filterNot { it.id == c.id }) } },
-                )
-            }
-            VuBtn("Добавить изменения состава", { vm.updateTurnaroundComposition(entryId) { en -> en.copy(changes = en.changes + WagonChange(id = vm.newTurnaroundId())) } }, kind = VuBtnKind.Text, h = 48.dp)
-            calc?.warnings?.forEach { w -> VuHint(w) }
-            VuInput("Всего осей", e.newAxles, onChange = { v -> vm.updateTurnaroundComposition(entryId) { it.copy(newAxles = v) } }, keyboard = KeyboardType.Number, sunk = true)
-            val reqManual = TurnaroundComposition.isManual(e.newRequired, calc?.requiredText)
-            val actManual = TurnaroundComposition.isManual(e.newActual, calc?.actualText)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                VuInput(if (reqManual) "Потребное, тс · правка" else if (calc?.requiredText != null && e.newRequired.isNotBlank()) "Потребное, тс · расчёт" else "Потребное, тс", e.newRequired, Modifier.weight(1f), onChange = { v -> vm.updateTurnaround(entryId) { it.copy(newRequired = v) } }, sunk = true)
-                VuInput(if (actManual) "Фактическое, тс · правка" else if (calc?.actualText != null && e.newActual.isNotBlank()) "Фактическое, тс · расчёт" else "Фактическое, тс", e.newActual, Modifier.weight(1f), onChange = { v -> vm.updateTurnaround(entryId) { it.copy(newActual = v) } }, sunk = true)
-            }
-            if (calc != null && (reqManual || actManual)) {
-                VuBtn("Пересчитать", { vm.updateTurnaround(entryId) { it.copy(newRequired = calc.requiredText ?: it.newRequired, newActual = calc.actualText ?: it.newActual) } }, Modifier.fillMaxWidth(), kind = VuBtnKind.Tonal, h = 48.dp)
-            }
-            if (calc != null) {
-                if (calc.normChanged) VuHint("Норма изменилась: было ${calc.normBefore}, стало ${calc.normAfter} тс на 100 тс веса (${calc.category.title}).")
-                if (calc.actual != null && calc.frontActual != null) {
-                    VuHint("Фактическое = лицевое ${fmt(calc.frontActual!!, 1)} тс" + (if (calc.attachedTc > 0) " + прицеплено ${fmt(calc.attachedTc, 1)}" else "") + (if (calc.detachedTc > 0) " − отцеплено ${fmt(calc.detachedTc, 1)}" else "") + ".")
-                } else if ((e.newWeight.isNotBlank() || e.newAxles.isNotBlank()) && e.newActual.isBlank()) {
-                    VuHint("Введите фактическое нажатие или добавьте строки прицепленных/отцепленных вагонов.")
-                }
-                calc.requiredManualAxles?.let { m -> VuHint("Ручных тормозных осей потребно: $m" + (calc.manualAxlesBefore?.takeIf { it != m }?.let { " (было $it)" } ?: "") + " - по табл. 4 прил. 2 на новый вес.") }
-                val reqE = e.newRequired.toFiniteDoubleOrNull()
-                val actE = e.newActual.toFiniteDoubleOrNull()
-                val shownAct = actE ?: calc.actual
-                val shownReq = reqE ?: calc.required
-                if (shownAct != null && shownReq != null) {
-                    if (calc.enough(reqE, actE) == true) VuVerdict(true, "Нажатия достаточно: ${fmt(shownAct, 1)} из ${fmt(shownReq, 1)} тс")
-                    else VuVerdict(false, "Нажатия не хватает: ${fmt(shownAct, 1)} из ${fmt(shownReq, 1)} тс")
-                }
-            } else if (e.newWeight.isNotBlank() || e.newAxles.isNotBlank() || e.changes.isNotEmpty()) {
-                VuHint("Заполните вес и нажатия на лицевой стороне - тогда нажатие рассчитается автоматически; пока можно ввести значения вручную.")
-            }
-            }
-            Spacer(Modifier.height(2.dp))
-            Text("", color = t.muted)
+            TurnaroundSignatureFields(e) { vm.updateTurnaround(entryId, it) }
         }
     }
 }
@@ -1666,7 +1975,7 @@ private fun MeasureTab(
         if (pickSheet) {
             VuSheet(title = "Куда записать замер", sub = "Запись оборота для плотности «В пути»", onDismiss = { pickSheet = false }) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    state.turnaround.forEach { e ->
+                    state.turnaround.filter { it.acceptsDensity }.forEach { e ->
                         TargetRow(
                             title = turnaroundLabel(e),
                             sub = e.densitySec?.let { "плотность уже записана: ${fmt(it)} с" },
@@ -1867,13 +2176,34 @@ private fun ReferenceTab(state: BrakeCertificateUiState, category: BrakeCategory
 
 /** Подпись записи оборота: станция (или «станция не указана») и время. */
 private fun turnaroundLabel(e: TurnaroundEntry): String {
-    val name = e.stationName.ifBlank { "станция не указана" }
+    val name = e.stationName.ifBlank { if (e.isBrakeChangeNote) e.changeTitle else "станция не указана" }
     return if (e.readinessTime.isNotBlank()) "$name, ${e.readinessTime}" else name
 }
 
-/** Строка изменения состава: отцеплено/прицеплено, нажатие на ось (значения как на лицевой таблице или своё) и число осей. */
 @Composable
-private fun WagonChangeRow(c: WagonChange, available: List<AxleRow>, onChange: (WagonChange) -> Unit, onRemove: () -> Unit) {
+private fun PressureChoices(pressures: List<Double>, selected: Double?, onPick: (String) -> Unit) {
+    if (pressures.isEmpty()) return
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState(), reverseScrolling = true),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            pressures.forEach { pressure ->
+                val label = fmtP(pressure)
+                VuChip(label, pressure == selected, { onPick(label) }, small = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WagonChangeRow(
+    c: WagonChange,
+    available: List<AxleRow>,
+    pressures: List<Double>,
+    onChange: (WagonChange) -> Unit,
+    onRemove: () -> Unit,
+) {
     val t = vuColors()
     Column(Modifier.fillMaxWidth().border(1.dp, t.border, RoundedCornerShape(12.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1885,14 +2215,11 @@ private fun WagonChangeRow(c: WagonChange, available: List<AxleRow>, onChange: (
             VuInput("Осей", c.axlesText, Modifier.weight(1f), onChange = { v -> onChange(c.copy(axlesText = v)) }, keyboard = KeyboardType.Number, sunk = true)
             VuInput("Нажатие на ось, тс", c.pressureText, Modifier.weight(1f), onChange = { v -> onChange(c.copy(pressureText = v)) }, sunk = true)
         }
-        // Отцепить можно только то, что есть на лицевой (нажатия с осями); прицепить - любое из печатных значений.
-        if (!c.attached && available.isEmpty()) VuHint("На лицевой нет нажатий с осями - заполните таблицу нажатий, тогда здесь можно будет выбрать, что отцепить.")
-        else if (!c.attached) available.firstOrNull { it.pressurePerAxle == c.pressure }?.let { VuHint("На лицевой по ${fmt(it.pressurePerAxle)} тс/ось: ${it.axles} осей") }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            (if (c.attached) PRINTED else available.map { it.pressurePerAxle }).forEach { p ->
-                val txt = fmt(p)
-                VuChip(txt, c.pressure == p, { onChange(c.copy(pressureText = txt)) }, small = true)
-            }
+        PressureChoices(if (c.attached) pressures.filter { it > 0.0 } else pressures, c.pressure) {
+            onChange(c.copy(pressureText = it))
+        }
+        if (!c.attached) available.firstOrNull { it.pressurePerAxle == c.pressure }?.let {
+            VuHint("В исходном составе по ${fmtP(it.pressurePerAxle)} тс/ось · ${it.axles} осей", Modifier.fillMaxWidth(), align = TextAlign.End)
         }
     }
 }
@@ -1904,8 +2231,8 @@ private fun CompositionHelpSheet(onDismiss: () -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Потребное нажатие = N × Q / 100, дробное значение округляется до ближайшего большего целого (п. 8 прил. М Инструкции 808-2022). Q - новый вес поезда, который вводите вы (с учётом локомотива, если он учитывается), N - норма на 100 тс веса.", fontSize = 14.sp, color = t.text, lineHeight = 20.sp)
             Text("N берётся заново по категории поезда (табл. 1 прил. 2 Правил ТО тормозного оборудования). У порожних поездов категория зависит от числа осей: до 350 осей - 55, от 350 до 400 включительно - 44, более 400 до 520 - 33 тс на 100 тс веса. Поэтому после прицепки или отцепки вагонов норма может измениться - тогда это показано отдельной строкой.", fontSize = 14.sp, color = t.text, lineHeight = 20.sp)
-            Text("Фактическое нажатие считается по осям (табл. 3 прил. 2: нажатие на ось × число осей): фактическое лицевой стороны + прицеплено (оси × нажатие) − отцеплено (оси × нажатие). Число осей: оси лицевой ± оси строк. Для каждой группы вагонов добавьте строку: «Отцеплено»/«Прицеплено», нажатие на ось и число осей. Если отцепленного нажатия нет на лицевой, расчёт всё равно идёт по введённому, но показывается предупреждение.", fontSize = 14.sp, color = t.text, lineHeight = 20.sp)
-            Text("Если строк нет, фактическое вводится вручную. Ручная правка помечается «правка», «Пересчитать» возвращает расчёт по строкам.", fontSize = 14.sp, color = t.text, lineHeight = 20.sp)
+            Text("Первое изменение считается от лицевой стороны, следующие — от предыдущей записи. Фактическое нажатие по табл. 3 прил. 2 равно исходному плюс нажатие прицепленных осей минус нажатие отцепленных. Для каждой группы укажите число осей и нажатие на ось.", fontSize = 14.sp, color = t.text, lineHeight = 20.sp)
+            Text("При расхождении с исходной таблицей сверьте группы или введите фактическое нажатие вручную. Кнопка «Вернуть расчётные значения» восстанавливает итог по группам.", fontSize = 14.sp, color = t.text, lineHeight = 20.sp)
             Text("Ручные тормозные оси: вес × норма по табл. 4 прил. 2 (не менее 0,6 оси на 100 тс веса, п. 7.2), округление вверх - пересчитывается по новому весу.", fontSize = 14.sp, color = t.text, lineHeight = 20.sp)
             Text("Пример. На лицевой 220 осей, фактическое 1500 тс. Отцепили 20 осей по 7 тс/ось: −140 тс, осталось 200 осей. Прицепили 10 осей по 5 тс/ось: +50 тс, стало 210 осей. Итого фактическое = 1500 − 140 + 50 = 1410 тс. Для порожнего поезда на 360 осей (N = 44) отцепка 20 осей даёт 340 осей и N = 55 - норма выросла. Расчёт справочный; окончательно - по Правилам и Инструкции.", fontSize = 14.sp, color = t.muted, lineHeight = 20.sp)
         }

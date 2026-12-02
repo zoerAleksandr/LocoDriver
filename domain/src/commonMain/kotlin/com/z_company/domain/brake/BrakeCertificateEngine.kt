@@ -60,6 +60,17 @@ object BrakeCertificateEngine {
 
     fun calculate(d: BrakeCertificateData): BrakeCertificateResult? = input(d)?.let { BrakeCertificateCalculator.calculate(it) }
 
+    /** Итог бланка: последняя запись оборота задаёт текущее состояние состава, если оборот ведётся. */
+    fun blankSpeedKmh(d: BrakeCertificateData): Int? {
+        val base = input(d, requireWeight = false) ?: return null
+        val saved = if (TurnaroundPlanner.applies(base.category)) {
+            TurnaroundCompositionHistory.resolve(base, d.rowsMode, d.turnaround)
+        } else null
+        val result = if (saved != null) saved.result
+            else base.takeIf { it.compositionWeight > 0.0 }?.let(BrakeCertificateCalculator::calculate)
+        return BrakeStatusResolver.speedKmh(result)
+    }
+
     /** Строки таблицы нажатий «как в бланке»: в режиме таблицы - введённые полностью строки, иначе одна строка из среднего нажатия. */
     fun effectiveRows(d: BrakeCertificateData): List<AxleRowData> =
         if (d.rowsMode) d.rows.filter { it.filled() }

@@ -622,6 +622,7 @@ internal fun VuStationSuggest(
     suggestions: List<String>,
     onPick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    showOnFocus: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val t = vuColors()
@@ -629,11 +630,15 @@ internal fun VuStationSuggest(
     var dismissed by remember(value) { mutableStateOf(false) }
     // значение на момент получения фокуса: список показывается, когда ввод начался (значение изменилось), а не сразу по фокусу
     var valueAtFocus by remember { mutableStateOf<String?>(null) }
-    val items = remember(value, suggestions) { BrakeStations.filter(suggestions, value) }
+    val showInitialList = showOnFocus && value == valueAtFocus
+    val items = remember(value, suggestions, showInitialList) {
+        if (showInitialList) suggestions else BrakeStations.filter(suggestions, value)
+    }
     val isExact = remember(value, suggestions) { BrakeStations.isExact(suggestions, value) }
     Box(modifier.onFocusChanged { focused = it.hasFocus; if (focused) { dismissed = false; valueAtFocus = value } else valueAtFocus = null }) {
         content()
-        if (focused && !dismissed && value != valueAtFocus && items.isNotEmpty() && !isExact) {
+        if (focused && !dismissed && items.isNotEmpty() &&
+            (showInitialList || (value != valueAtFocus && !isExact))) {
             DropdownMenu(
                 expanded = true,
                 onDismissRequest = { dismissed = true },

@@ -183,7 +183,7 @@ class LegSectionProfileTest {
                 model.legEnds = leg.from to leg.to
                 model.stopPoints = stops
                 model.stopNames = stops.map { it.name }
-                model.initTrains(listOf(ProfileTrain(TRAIN, "101", null, "route")), TRAIN)
+                model.updateTrain(ProfileTrain(TRAIN, "101", null, "route"))
                 model.load()
                 val loop = scope.launch {
                     while (isActive) {

@@ -18,6 +18,11 @@ VALUES (?, ?, ?, ?, ?, ?);
 getByTrain:
 SELECT * FROM BrakeCertificate WHERE trainId = :trainId ORDER BY updatedAt DESC LIMIT 1;
 
+getByTrainOnRoute:
+SELECT * FROM BrakeCertificate
+WHERE routeId = :routeId AND trainId = :trainId
+ORDER BY updatedAt DESC, certificateId DESC LIMIT 1;
+
 listByRoute:
 SELECT * FROM BrakeCertificate WHERE routeId = :routeId;
 

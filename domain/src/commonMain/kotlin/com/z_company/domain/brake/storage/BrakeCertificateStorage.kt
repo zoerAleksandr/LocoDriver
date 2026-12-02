@@ -4,6 +4,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import com.z_company.domain.brake.BrakeCertificateData
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Справка ВУ-45 в локальном хранилище: одна текущая справка на поезд (`trainId`) рейса (`routeId`).
@@ -31,6 +34,7 @@ data class BrakeCertificateSync(
 
 interface BrakeCertificateRepository {
     fun getByTrain(trainId: String): StoredBrakeCertificate?
+    fun observeByTrainOnRoute(routeId: String, trainId: String): Flow<StoredBrakeCertificate?>
     fun listByRoute(routeId: String, includeDeleted: Boolean = false): List<StoredBrakeCertificate>
     fun upsert(cert: StoredBrakeCertificate)
     fun getById(certificateId: String): StoredBrakeCertificate?
@@ -70,6 +74,14 @@ class BrakeCertificateUseCase(
         return runCatching { json.decodeFromString(BrakeCertificateData.serializer(), stored.payload) }
             .getOrNull()?.copy(id = stored.certificateId, updatedAt = stored.updatedAt)
     }
+
+    fun observeForTrain(routeId: String, trainId: String): Flow<BrakeCertificateData?> =
+        repository.observeByTrainOnRoute(routeId, trainId).map { stored ->
+            stored?.takeIf { !it.isDeleted && it.routeId == routeId && it.trainId == trainId }
+                ?.let(::decode)
+                ?.takeIf { (it.routeId == null || it.routeId == routeId) && (it.trainId == null || it.trainId == trainId) }
+                ?.copy(routeId = routeId, trainId = trainId)
+        }.distinctUntilChanged()
 
     /** Сохраняет справку поезда. Возвращает сохранённую (с id и updatedAt). [data.id] пуст - id создаётся. */
     fun save(data: BrakeCertificateData, routeId: String, trainId: String, newId: () -> String): BrakeCertificateData {

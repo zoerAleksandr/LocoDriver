@@ -1,6 +1,7 @@
 package com.z_company.domain.brake
 
 import com.z_company.domain.entities.route.Station
+import com.z_company.domain.util.toFiniteDoubleOrNull
 import kotlinx.serialization.Serializable
 
 /** Класс стоянки для оборота справки: более 5 минут / более 30 минут. */
@@ -82,9 +83,27 @@ data class TurnaroundEntry(
     val newAxles: String = "",
     val newRequired: String = "",
     val newActual: String = "",
-    /** Строки изменения состава (прицеплено/отцеплено вагонов с нажатием на ось и числом осей); пусто у старых записей. */
+    /** Группы осей с нажатием. В записи отключения содержат оси с выключенными тормозами. */
     val changes: List<WagonChange> = emptyList(),
 ) {
+    val isCompositionNote: Boolean get() = id.startsWith(COMPOSITION_NOTE_PREFIX)
+    val isBrakeCutout: Boolean get() = id.startsWith(BRAKE_CUTOUT_PREFIX)
+    val isBrakeChangeNote: Boolean get() = isCompositionNote || isBrakeCutout
+    val acceptsDensity: Boolean
+        get() = !isBrakeChangeNote || stationName.isNotBlank() || testKind.isNotBlank() ||
+            densitySec != null || readinessTime.isNotBlank() || inspectorTab.isNotBlank()
+
+    val changeTitle: String
+        get() {
+            if (isBrakeCutout) return "Отключение тормозов"
+            val directions = changes.filter { it.isValid }.ifEmpty { changes }.map { it.attached }.distinct()
+            return when (directions.singleOrNull()) {
+                true -> "Прицепка"
+                false -> "Отцепка"
+                null -> if (directions.isEmpty()) "Изменение состава" else "Отцепка / прицепка"
+            }
+        }
+
     /** Состав и вес поезда изменились: заполнены графы 3-6 оборота. */
     val compositionChanged: Boolean get() = newWeight.isNotBlank() || newAxles.isNotBlank() || newRequired.isNotBlank() || newActual.isNotBlank()
 
@@ -97,7 +116,11 @@ data class TurnaroundEntry(
             val weight = newWeight.trim().takeIf { it.isNotEmpty() }?.let { "Новый вес $it т." + (newAxles.trim().takeIf { a -> a.isNotEmpty() }?.let { a -> " ($a осей)" } ?: "") }
                 ?: newAxles.trim().takeIf { it.isNotEmpty() }?.let { "Осей: ($it осей)" }
             val parts = buildList {
-                weight?.let { add(it) }
+                if (isBrakeCutout) {
+                    val disabled = changes.sumOf { it.axles?.toLong() ?: 0L }.takeIf { it > 0 }
+                    if (disabled != null) add("Отключено осей · $disabled")
+                    else newAxles.trim().takeIf { it.isNotEmpty() }?.let { add("Всего осей · $it") }
+                } else weight?.let { add(it) }
                 if (newRequired.isNotBlank()) add("Потребное ${newRequired.trim()} тс")
                 if (newActual.isNotBlank()) add("Фактическое ${newActual.trim()} тс")
             }
@@ -114,6 +137,8 @@ data class TurnaroundEntry(
         }
 
     companion object {
+        const val COMPOSITION_NOTE_PREFIX = "composition-"
+        const val BRAKE_CUTOUT_PREFIX = "cutout-"
         const val KIND_FULL = "полное"
         const val KIND_SHORT = "сокращённое"
         /** Вид по умолчанию - пусто (опробования не было). */
@@ -130,7 +155,7 @@ data class WagonChange(
     val pressureText: String = "",
     val axlesText: String = "",
 ) {
-    val pressure: Double? get() = pressureText.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 }
+    val pressure: Double? get() = pressureText.toFiniteDoubleOrNull()?.takeIf { it > 0 || (it == 0.0 && !attached) }
     val axles: Int? get() = axlesText.trim().toIntOrNull()?.takeIf { it > 0 }
     /** Строка учитывается в расчёте, только если заданы и нажатие, и число осей. */
     val isValid: Boolean get() = pressure != null && axles != null
@@ -165,10 +190,10 @@ object TurnaroundTarget {
         if (targetId == NEW_ENTRY) return TurnaroundPick.CreateNew
         if (targetId != null) {
             // явный выбор пользователя уважается и для записи с плотностью (повторный замер): замену подтверждает интерфейс
-            val t = entries.firstOrNull { it.id == targetId }
+            val t = entries.firstOrNull { it.id == targetId && it.acceptsDensity }
             if (t != null) return TurnaroundPick.Existing(t.id)
         }
-        val candidates = entries.withIndex().filter { it.value.densitySec == null }
+        val candidates = entries.withIndex().filter { it.value.acceptsDensity && it.value.densitySec == null }
         if (candidates.isEmpty()) return TurnaroundPick.CreateNew
         val best = candidates.minWithOrNull(
             compareBy<IndexedValue<TurnaroundEntry>> { distanceMs(it.value, nowMs) }
@@ -312,6 +337,7 @@ object TurnaroundComposition {
         }
         val requiredText: String? get() = required?.toLong()?.toString()
         val actualText: String? get() = actual?.let { fmt1(it) }
+        val preciseActualText: String? get() = actual?.takeIf { it.isFinite() }?.let { fmtP(kotlin.math.round(it * 1e8) / 1e8) }
         val axlesText: String? get() = derivedAxles?.toString()
     }
 
@@ -321,7 +347,7 @@ object TurnaroundComposition {
     }
 
     /** [base] - вход лицевой стороны (категория, локомотив, строки нажатий); null - расчёт невозможен. */
-    fun compute(base: BrakeCertificateInput?, newWeight: Double?, newAxlesEntered: Int?, changes: List<WagonChange>): Result? {
+    fun compute(base: BrakeCertificateInput?, newWeight: Double?, newAxlesEntered: Int?, changes: List<WagonChange>, detailedRows: Boolean = true): Result? {
         if (base == null) return null
         val valid = changes.filter { it.isValid }
         // Число осей лицевой: введённое «Всего осей» (enteredAxles), иначе сумма по строкам таблицы нажатий.
@@ -330,15 +356,17 @@ object TurnaroundComposition {
         val frontActual = if (base.rows.isEmpty()) null else frontComposition + (base.loco?.let { it.pressurePerAxle * it.axles } ?: 0.0)
         val attachedTc = valid.filter { it.attached }.sumOf { it.pressure!! * it.axles!! }
         val detachedTc = valid.filter { !it.attached }.sumOf { it.pressure!! * it.axles!! }
-        val derivedAxles = if (valid.isEmpty()) null else frontAxles + valid.sumOf { (if (it.attached) 1 else -1) * it.axles!! }
+        val derivedAxles = if (valid.isEmpty()) null else (frontAxles + valid.sumOf {
+            (if (it.attached) 1L else -1L) * it.axles!!
+        }).takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
         val actual = if (valid.isEmpty() || frontActual == null) null else frontActual + attachedTc - detachedTc
 
         val warnings = mutableListOf<String>()
-        valid.filter { !it.attached }.groupBy { it.pressure!! }.forEach { (p, list) ->
-            val want = list.sumOf { it.axles!! }
-            val have = base.rows.filter { kotlin.math.abs(it.pressurePerAxle - p) < EPS }.sumOf { it.axles }
-            if (have == 0) warnings += "Такого нажатия (${fmtP(p)} тс/ось) нет на лицевой"
-            else if (want > have) warnings += "Отцеплено $want осей по ${fmtP(p)} тс/ось, на лицевой только $have"
+        if (detailedRows) valid.filter { !it.attached }.groupBy { it.pressure!! }.forEach { (p, list) ->
+            val want = list.sumOf { it.axles!!.toLong() }
+            val have = base.rows.filter { kotlin.math.abs(it.pressurePerAxle - p) < EPS }.sumOf { it.axles.toLong() }
+            if (have == 0L) warnings += "Такого нажатия (${fmtP(p)} тс/ось) нет в исходном составе"
+            else if (want > have) warnings += "Отцеплено $want осей по ${fmtP(p)} тс/ось, в исходном составе только $have"
         }
         if (derivedAxles != null && derivedAxles < 0) warnings += "Отцеплено осей больше, чем в составе"
 
@@ -362,17 +390,19 @@ object TurnaroundComposition {
      * После правки веса/осей/строк: число осей, потребное и фактическое пересчитываются, если не правились вручную
      * (были пусты или равнялись прежнему расчёту [prev]) и сама правка относится не к этому полю; вручную введённое значение сохраняется.
      */
-    fun autoFill(prevEntry: TurnaroundEntry, next: TurnaroundEntry, prev: Result?, new: Result?): TurnaroundEntry {
+    fun autoFill(prevEntry: TurnaroundEntry, next: TurnaroundEntry, prev: Result?, new: Result?, preciseActual: Boolean = false): TurnaroundEntry {
         if (new == null) return next
-        fun pick(prevVal: String, nextVal: String, prevCalc: String?, newCalc: String?): String {
+        fun pick(prevVal: String, nextVal: String, prevCalc: String?, newCalc: String?, legacyCalc: String? = null): String {
             val untouched = nextVal == prevVal
-            val wasAuto = prevVal.isBlank() || (prevCalc != null && prevVal.trim() == prevCalc)
-            return if (untouched && wasAuto) (newCalc ?: if (prevCalc != null && prevVal.trim() == prevCalc) "" else nextVal) else nextVal
+            val matched = prevVal.trim() == prevCalc || prevVal.trim() == legacyCalc
+            return if (untouched && (prevVal.isBlank() || matched)) (newCalc ?: if (matched) "" else nextVal) else nextVal
         }
         return next.copy(
             newAxles = pick(prevEntry.newAxles, next.newAxles, prev?.axlesText, new.axlesText),
             newRequired = pick(prevEntry.newRequired, next.newRequired, prev?.requiredText, new.requiredText),
-            newActual = pick(prevEntry.newActual, next.newActual, prev?.actualText, new.actualText),
+            newActual = if (preciseActual) {
+                pick(prevEntry.newActual, next.newActual, prev?.preciseActualText, new.preciseActualText, prev?.actualText)
+            } else pick(prevEntry.newActual, next.newActual, prev?.actualText, new.actualText),
         )
     }
 

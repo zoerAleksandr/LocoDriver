@@ -28,6 +28,15 @@ class BrakeCertificateCalculatorTest {
     private fun speed(r: BrakeCertificateResult) = (r.speed as SpeedLimit.Allowed).kmh
 
     @Test
+    fun reducedSpeedReportsPressureAfterRoundingTheShortageUp() {
+        val result = freight(1_000.0, 100, 3.155)
+        near(result.shortagePer100, 1.45)
+        val limit = result.speed as SpeedLimit.Allowed
+        assertEquals(75, limit.kmh)
+        assertEquals(31, limit.calculationPressurePer100)
+    }
+
+    @Test
     fun requiredPressure_exampleFromInstruction() {
         // Пример из учебного материала: Q = 3040 тс, 33 тс на 100 тс -> 1003,2 тс; по 808-2022 (прил. М, п. 8) округляется вверх до 1004
         val r = freight(3040.0, 128, 8.5)

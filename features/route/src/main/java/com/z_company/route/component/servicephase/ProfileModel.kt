@@ -8,6 +8,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import com.z_company.domain.brake.BrakeCertificateData
+import com.z_company.domain.brake.BrakeCertificateEngine
+import com.z_company.domain.brake.storage.BrakeCertificateUseCase
 import com.z_company.domain.track.Calibration
 import com.z_company.domain.track.ActiveTrackChoice
 import com.z_company.domain.track.AlternativeRouteComposer
@@ -19,6 +23,7 @@ import com.z_company.domain.track.inventoryFor
 import com.z_company.domain.track.trackChoiceRules
 import com.z_company.domain.track.resolveTrackInventory
 import com.z_company.domain.track.profileAvailable
+import com.z_company.domain.track.withTrainSpeedLimit
 import com.z_company.domain.track.TrainParity
 import com.z_company.domain.track.EdgeTraversal
 import com.z_company.domain.track.Branches
@@ -69,8 +74,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -223,7 +230,13 @@ internal data class ProfileTrain(
     val loco: ProfileTrainLoco? = null,
     /** Станции поезда по порядку (список «Поезда») с записанными временами. */
     val stations: List<ProfileTrainStation> = emptyList(),
-)
+) {
+    val certificateKey: Pair<String, String>?
+        get() = (routeId to id).takeIf { routeId.isNotBlank() && routeId != com.z_company.route.Const.NULLABLE_ID && id.isNotBlank() }
+}
+
+internal fun profileTrainForMap(trains: List<ProfileTrain>, trainId: String?): ProfileTrain? =
+    if (trainId == null) trains.lastOrNull() else trains.singleOrNull { it.id == trainId }
 
 /** Что показывать вместо графика, когда рисовать нечего. */
 internal enum class ProfileEmpty { LOADING, NO_LOCATION, NO_SECTIONS, OFF_RAILS, NO_NEARBY, NO_DATA, NEED_LOGIN, TRACK_CHOICE, TRACK_UNAVAILABLE }
@@ -252,6 +265,7 @@ internal class ProfileModel(
     private val sessionStore: ProfileSessionStore? = null,
     /** Участок плеча поезда: один и тот же участок для профиля плеча и всех экранов ДУ-61 ([ensureLegSection]). */
     private val legSections: LegSectionResolver? = null,
+    private val certificates: BrakeCertificateUseCase? = null,
 ) {
     /** Не вошёл в аккаунт: участки отдаются только вошедшему (25.10.2026), кэш прежнего аккаунта не показываем. */
     var needLogin by mutableStateOf(false)
@@ -273,11 +287,9 @@ internal class ProfileModel(
     var chooseError by mutableStateOf<String?>(null)
         private set
 
-    /** Поезда маршрута и выбранный из них: по длине рисуется линия поезда на профиле. */
-    var trains by mutableStateOf<List<ProfileTrain>>(emptyList())
-    var selectedTrainId by mutableStateOf<String?>(null)
-        private set
-    val train: ProfileTrain? get() = trains.firstOrNull { it.id == selectedTrainId } ?: trains.firstOrNull()
+    private var selectedTrain by mutableStateOf<ProfileTrain?>(null)
+    /** Поезд, с которым открыта карта. */
+    val train: ProfileTrain? get() = selectedTrain
     val trainLengthKm: Double? get() = trainLengthM(train)?.let { it / 1000.0 }
     private var workPeriod by mutableStateOf<ProfileWorkPeriod?>(null)
     private var standaloneLength by mutableStateOf<StandaloneTrainLength?>(null)
@@ -336,25 +348,46 @@ internal class ProfileModel(
     internal fun shutdownVoice() { voice?.shutdown() }
 
     private var manualSpeedCategory by mutableStateOf<Pair<String, com.z_company.domain.track.PermanentSpeedCategory>?>(null)
-    private var speedCertificate by mutableStateOf<Pair<String, com.z_company.domain.brake.BrakeCertificateData?>?>(null)
-    // Без поезда категория хранится под пустым ключом (просмотр профиля); дефолт - грузовой.
-    private val categoryKey: String get() = train?.id ?: ""
+    private data class TrainCertificate(val key: Pair<String, String>, val data: BrakeCertificateData?, val speedKmh: Int?)
+    private var speedCertificate by mutableStateOf<TrainCertificate?>(null)
+    private val currentSpeedCertificate: TrainCertificate? get() = speedCertificate?.takeIf { it.key == train?.certificateKey }
+    val awaitingSpeedCertificate: Boolean get() = certificates != null && train?.certificateKey != null && currentSpeedCertificate == null
+    val certifiedSpeedKmh: Int? get() = currentSpeedCertificate?.speedKmh
+    // Без поезда категория хранится под отдельным ключом (просмотр профиля); дефолт - грузовой.
+    private val categoryKey: String get() = train?.let { "${it.routeId}|${it.id}" }.orEmpty()
 
     val permanentSpeedCategory: com.z_company.domain.track.PermanentSpeedCategory
         get() = manualSpeedCategory?.takeIf { it.first == categoryKey }?.second
-            ?: com.z_company.domain.track.defaultPermanentSpeedCategory(train?.number, speedCertificate?.takeIf { it.first == train?.id }?.second)
+            ?: com.z_company.domain.track.defaultPermanentSpeedCategory(train?.number, currentSpeedCertificate?.data)
 
     fun choosePermanentSpeedCategory(category: com.z_company.domain.track.PermanentSpeedCategory) {
         manualSpeedCategory = categoryKey to category
     }
-    fun setSpeedCertificate(trainId: String, certificate: com.z_company.domain.brake.BrakeCertificateData?) {
-        if (train?.id == trainId) speedCertificate = trainId to certificate
+    init {
+        if (certificates != null) scope.launch {
+            snapshotFlow { train?.certificateKey }.collectLatest { key ->
+                if (key == null) return@collectLatest
+                val (routeId, trainId) = key
+                certificates.observeForTrain(routeId, trainId)
+                    .retryWhen { _, _ ->
+                        if (train?.certificateKey == key) speedCertificate = null
+                        delay(2_000)
+                        true
+                    }
+                    .collect { data ->
+                        val speed = data?.let(BrakeCertificateEngine::blankSpeedKmh)
+                        if (train?.certificateKey == key) speedCertificate = TrainCertificate(key, data, speed)
+                    }
+            }
+        }
     }
 
     val permanentSpeedSeries by androidx.compose.runtime.derivedStateOf {
+        if (awaitingSpeedCertificate) return@derivedStateOf emptyList()
         val section = live?.section ?: return@derivedStateOf emptyList()
         val track = inventoryView?.selected ?: return@derivedStateOf emptyList()
         com.z_company.domain.track.permanentSpeedsAlongTrack(section.permanentSpeeds, section.trackRanges, track)
+            .withTrainSpeedLimit(certifiedSpeedKmh)
     }
 
     /**
@@ -520,18 +553,10 @@ internal class ProfileModel(
             }
         }
     }
-    fun chooseTrain(id: String) {
-        val before = train?.let { it.id to it.number }
-        selectedTrainId = id
-        if (before != train?.let { it.id to it.number }) refreshTrackChoice()
-    }
-    fun initTrains(list: List<ProfileTrain>, initialId: String?) {
-        val before = train?.let { it.id to it.number }
-        trains = list
-        if (selectedTrainId == null || list.none { it.id == selectedTrainId }) {
-            selectedTrainId = initialId?.takeIf { id -> list.any { it.id == id } } ?: list.lastOrNull()?.id
-        }
-        if (before != train?.let { it.id to it.number }) refreshTrackChoice()
+    fun updateTrain(selected: ProfileTrain?) {
+        val before = train
+        selectedTrain = selected
+        if (before?.id != selected?.id || before?.routeId != selected?.routeId || before?.number != selected?.number) refreshTrackChoice()
     }
 
     private fun refreshTrackChoice() {
@@ -1673,7 +1698,7 @@ internal class ProfileModel(
      */
     private fun announcePermanentSpeed(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, moving: Boolean, nowMs: Long) {
         val settings = voiceCategory(VoiceCategory.PERMANENT_SPEED)
-        val passageKey = "${s.id}|$dir|${train?.id}"
+        val passageKey = "${s.id}|$dir|$categoryKey|$certifiedSpeedKmh"
         val previous = previousSpeedHeadKm.takeIf { speedPassageKey == passageKey }
         val passageChanged = speedPassageKey != passageKey
         speedPassageKey = passageKey
@@ -3004,8 +3029,8 @@ internal class ProfileModel(
 }
 
 /**
- * Модель профиля на жизнь карты; живой фикс подаётся с каждым обновлением геолокации. [trains] - поезда маршрута (линия
- * поезда на профиле), [trainId] - с каким поездом открыта карта (иначе последний в списке). [fixAtMs] - время фикса;
+ * Модель профиля на жизнь карты; живой фикс подаётся с каждым обновлением геолокации. [train] - поезд выбранной карты.
+ * [fixAtMs] - время фикса;
  * [fixReceivedAtMs] - когда он поступил по часам телефона (null - позиция восстановлена из кэша, для озвучки не свежая).
  */
 @Composable
@@ -3014,8 +3039,7 @@ internal fun rememberProfileModel(
     speedKmh: Double?,
     fixAtMs: Long,
     stops: List<TrainMapStop>,
-    trains: List<ProfileTrain> = emptyList(),
-    trainId: String? = null,
+    train: ProfileTrain? = null,
     legEnds: Pair<String, String>? = null,
     workPeriod: ProfileWorkPeriod? = null,
     fixReceivedAtMs: Long? = null,
@@ -3026,7 +3050,7 @@ internal fun rememberProfileModel(
     val autoRecordManager: com.z_company.route.autorecord.AutoRecordManager = koinInject()
     val railLookup: com.z_company.domain.util.RailStationLookup = koinInject()
     val journal: com.z_company.domain.track.RestrictionJournalStore = koinInject()
-    val certificates: com.z_company.domain.brake.storage.BrakeCertificateUseCase = koinInject()
+    val certificates: BrakeCertificateUseCase = koinInject()
     val locoSeries: com.z_company.domain.repositories.LocomotiveSeriesRepository = koinInject()
     val legSections: LegSectionResolver = koinInject()
     val model = remember(workPeriod?.routeId) {
@@ -3036,7 +3060,7 @@ internal fun rememberProfileModel(
             ProfileModel(
                 repo, ProfileCalibrationStore(context), modelScope, railLookup, TrackWarningStore(context), voice, voiceSettings, journal,
                 lengthStore = TrainLengthStore(context), declineStore = OfferDeclineStore(context), locoSeries = locoSeries,
-                sessionStore = ProfileSessionStore(context), legSections = legSections,
+                sessionStore = ProfileSessionStore(context), legSections = legSections, certificates = certificates,
                 onMeasureTrainLengthPassed = {
                     val vibrator = context.getSystemService(android.os.Vibrator::class.java)
                     if (vibrator != null) {
@@ -3061,19 +3085,8 @@ internal fun rememberProfileModel(
     LaunchedEffect(model, workPeriod) {
         if (workPeriod == null) model.followWorkPeriod(null)
     }
-    LaunchedEffect(trains, trainId) { model.initTrains(trains, trainId) }
+    LaunchedEffect(model, train) { model.updateTrain(train) }
     LaunchedEffect(Unit) { if (workPeriod == null) model.load() }
-    LaunchedEffect(model.train?.id) {
-        if (workPeriod != null) return@LaunchedEffect
-        val id = model.train?.id ?: return@LaunchedEffect
-        while (true) {
-            val certificate = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { certificates.loadForTrain(id) }
-            }
-            certificate.onSuccess { model.setSpeedCertificate(id, it) }
-            kotlinx.coroutines.delay(2_000)
-        }
-    }
     // Журнал поезда меняют и другие экраны (раздел «Поезд», фоновая запись): профиль и карта читают его заново.
     LaunchedEffect(model, model.train?.id) {
         if (workPeriod != null) return@LaunchedEffect

@@ -33,6 +33,14 @@ class BrakeCertificateMappingTest {
     }
 
     @Test
+    fun persistedAutoblockTakesPrecedenceOverTheDefaultForNewCertificates() {
+        val savedWithAutoblock = BrakeCertificateUiState(autoblock3 = true).toData()
+        val savedWithoutAutoblock = BrakeCertificateUiState(autoblock3 = false).toData()
+        assertTrue(savedWithAutoblock.toUiState(BrakeCertificateUiState(autoblock3 = false)).autoblock3)
+        assertEquals(false, savedWithoutAutoblock.toUiState(BrakeCertificateUiState(autoblock3 = true)).autoblock3)
+    }
+
+    @Test
     fun defaults_compositeIsK100_autoblockOff() {
         assertEquals(com.z_company.domain.brake.CompositeShare.P100, BrakeCertificateViewModel.DEFAULT_COMPOSITE)
         assertEquals(com.z_company.domain.brake.CompositeShare.P100, BrakeCertificateUiState().compositeShare)

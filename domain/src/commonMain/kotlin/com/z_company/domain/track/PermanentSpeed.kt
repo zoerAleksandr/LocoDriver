@@ -19,6 +19,13 @@ data class PermanentSpeedRange(
     }
 }
 
+/** Ограничение для состава применяется к известным значениям пути и сохраняет пробелы в разметке. */
+fun List<PermanentSpeedRange>.withTrainSpeedLimit(maxKmh: Int?): List<PermanentSpeedRange> {
+    if (maxKmh == null) return this
+    fun limit(speed: Int?) = speed?.takeIf { it in 1..250 }?.coerceAtMost(maxKmh)
+    return map { it.copy(freight = limit(it.freight), freightEmpty = limit(it.freightEmpty), passenger = limit(it.passenger)) }
+}
+
 /**
  * Builds a speed series for the selected path. On ranges with only one mapped track,
  * use that track's own limits and keep its intervals bounded by the mapped range.

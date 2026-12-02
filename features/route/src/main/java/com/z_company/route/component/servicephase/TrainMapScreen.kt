@@ -240,6 +240,8 @@ internal fun TrainMapScreen(
     profileTrains: List<ProfileTrain> = emptyList(),
     /** С каким поездом открыта карта (из «Поезда» или с Главного - поезд текущего маршрута); null - последний из списка. */
     profileTrainId: String? = null,
+    /** При смене поезда с Главного прежняя карта остаётся видимой до загрузки нового поезда. */
+    profileTrainReady: Boolean = true,
     /** Текущая явка для ручной длины состава на карте с Главного без поезда. */
     profileWorkPeriod: ProfileWorkPeriod? = null,
     /** Чипы поездов маршрута (карта с Главного); меньше двух - ряда нет. */
@@ -310,12 +312,15 @@ internal fun TrainMapScreen(
             chartPick = null
         }
         // Профиль пути: живое положение на профиле участка (выбор по местоположению и плечу, SCREEN_SPECS §6.9).
+        val selectedProfileTrain = profileTrainForMap(profileTrains, profileTrainId)
         val profileModel = rememberProfileModel(
             profileFix?.location, profileFix?.speedKmh, profileFix?.timeMs ?: 0L,
-            stops, profileTrains, profileTrainId, fixReceivedAtMs = profileFix?.receivedAtMs,
+            stops, selectedProfileTrain, fixReceivedAtMs = profileFix?.receivedAtMs,
             legEnds = leg?.endNames,
             workPeriod = profileWorkPeriod,
         )
+        val profileSpeedReady = profileTrainReady && (profileTrainId == null || selectedProfileTrain != null) &&
+            profileModel.train == selectedProfileTrain && !profileModel.awaitingSpeedCertificate
         val profileSessionManager: com.z_company.route.autorecord.AutoRecordManager = koinInject()
         LaunchedEffect(profileModel, profileWorkPeriod, viewOnly) {
             if (!viewOnly && profileWorkPeriod != null) {
@@ -2166,6 +2171,7 @@ internal fun TrainMapScreen(
                             height = stripH,
                             onHide = { TrainMapPrefs.setProfileVisible(context, false) },
                             onExpand = { showProfileFull = true },
+                            speedReady = profileSpeedReady,
                             modifier = Modifier.coachAnchor(tourAnchors.getValue(com.z_company.domain.onboarding.MapTourStep.PROFILE)),
                         )
                     } else {
@@ -2239,6 +2245,7 @@ internal fun TrainMapScreen(
             if (showProfileFull) ProfileFullScreen(
                 profileModel, onDismiss = { showProfileFull = false }, leg = leg, gnss = gnssNow,
                 speedKmh = if (!viewOnly && liveFreshTop) liveSpeed else null,
+                speedReady = profileSpeedReady,
             )
             WarningOfferDialog(profileModel)
             if (!showProfileFull) WarningEditDialog(profileModel)

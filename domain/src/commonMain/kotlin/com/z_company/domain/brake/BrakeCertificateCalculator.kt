@@ -45,6 +45,7 @@ sealed interface SpeedLimit {
         val steps: String? = null,
         val conditional: Boolean = false,
         val condition: String? = null,
+        val calculationPressurePer100: Int? = null,
     ) : SpeedLimit
 
     enum class Kind { BELOW_MIN, NO_MIN_IN_TABLE, NO_NORM_STEEP, NO_DATA }
@@ -78,14 +79,18 @@ object BrakeCertificateCalculator {
     private const val EPS = 1e-9
 
     fun calculate(input: BrakeCertificateInput): BrakeCertificateResult {
+        val actual = input.rows.sumOf { it.pressurePerAxle * it.axles } +
+            (input.loco?.let { it.pressurePerAxle * it.axles } ?: 0.0)
+        return calculateWithActualPressure(input, actual)
+    }
+
+    internal fun calculateWithActualPressure(input: BrakeCertificateInput, actual: Double): BrakeCertificateResult {
         val cat = input.category
         val warnings = mutableListOf<String>()
         val loco = input.loco
         val totalWeight = input.compositionWeight + (loco?.weight ?: 0.0)
         // п. 8 прил. М Инструкции 808-2022 (особенности заполнения ВУ-45; в Правилах 2025 г. об округлении не сказано): при дробном числе требуемое нажатие - ближайшее БОЛЬШЕЕ целое
         val required = ceil(cat.norm * totalWeight / 100.0 - EPS)
-        val actual = input.rows.sumOf { it.pressurePerAxle * it.axles } +
-            (loco?.let { it.pressurePerAxle * it.axles } ?: 0.0)
         val axlesFromRows = input.rows.sumOf { it.axles }
         val per100 = if (totalWeight > 0) actual * 100.0 / totalWeight else 0.0
         val enough = totalWeight > 0 && actual + EPS >= required
@@ -216,6 +221,7 @@ object BrakeCertificateCalculator {
             reducedFrom = base,
             steps = steps,
             conditional = true,
+            calculationPressurePer100 = cat.norm - missing,
             condition = "Допустимо только в случаях, указанных в ${InstructionRef.p("4.2-4.3")} (выключены неисправные автотормоза у отдельных вагонов в пути - " +
                 "до первой станции с пунктом ТО вагонов; особые составы и поезда по п. 4.3); при тормозном нажатии не менее допускаемого минимума ${InstructionRef.table("2")}.",
         )

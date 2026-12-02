@@ -2,6 +2,9 @@ package com.z_company.domain.brake.storage
 
 import com.z_company.domain.brake.BrakeCertificateData
 import com.z_company.domain.entities.route.Route
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -15,6 +18,8 @@ import kotlin.test.assertTrue
 internal class FakeRepo : BrakeCertificateRepository {
     val rows = mutableMapOf<String, StoredBrakeCertificate>()
     override fun getByTrain(trainId: String) = rows.values.filter { it.trainId == trainId }.maxByOrNull { it.updatedAt }
+    override fun observeByTrainOnRoute(routeId: String, trainId: String) =
+        flowOf(rows.values.filter { it.routeId == routeId && it.trainId == trainId }.maxByOrNull { it.updatedAt })
     override fun listByRoute(routeId: String, includeDeleted: Boolean) =
         rows.values.filter { it.routeId == routeId && (includeDeleted || !it.isDeleted) }
     override fun upsert(cert: StoredBrakeCertificate) { rows[cert.certificateId] = cert }
@@ -49,6 +54,29 @@ class BrakeCertificateStorageTest {
         assertEquals("3000", loaded.weight)
         assertEquals(2_000L, loaded.updatedAt)
         assertEquals("r1", repo.rows["c1"]!!.routeId)
+    }
+
+    @Test
+    fun mapLookupUsesBothIdsAndReadsLegacyPayloads() = runTest {
+        uc.save(data.copy(id = "c1", trainNumber = "1234"), "r1", "t1") { error("id is already set") }
+        clock++
+        uc.save(data.copy(id = "c2", trainNumber = "1234"), "r1", "t2") { error("id is already set") }
+        clock++
+        repo.upsert(StoredBrakeCertificate("other", "r2", "t1", """{"weight":"3000"}""", clock))
+        repo.upsert(StoredBrakeCertificate("mismatched", "r1", "t3", """{"trainId":"t2"}""", clock))
+
+        assertEquals("c1", uc.observeForTrain("r1", "t1").first()?.id)
+        assertEquals("c2", uc.observeForTrain("r1", "t2").first()?.id)
+        val legacy = assertNotNull(uc.observeForTrain("r2", "t1").first())
+        assertEquals("r2", legacy.routeId)
+        assertEquals("t1", legacy.trainId)
+        assertNull(uc.observeForTrain("r1", "t3").first())
+        assertNull(uc.observeForTrain("r2", "t2").first())
+
+        clock++
+        uc.deleteByIds(listOf("c1"))
+        assertNull(uc.observeForTrain("r1", "t1").first())
+        assertNotNull(uc.observeForTrain("r2", "t1").first())
     }
 
     @Test
