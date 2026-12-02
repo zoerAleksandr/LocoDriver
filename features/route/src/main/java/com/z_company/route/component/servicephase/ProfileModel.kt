@@ -38,6 +38,12 @@ import com.z_company.domain.track.LegMatch
 import com.z_company.domain.track.LegSection
 import com.z_company.domain.track.LivePosition
 import com.z_company.domain.track.LiveProfile
+import com.z_company.domain.track.PermanentSpeedAnnouncement
+import com.z_company.domain.track.PermanentSpeedChange
+import com.z_company.domain.track.permanentSpeedChangeAheadKm
+import com.z_company.domain.track.permanentSpeedChangeTakenEffect
+import com.z_company.domain.track.permanentSpeedChangesForTrain
+import com.z_company.domain.track.permanentSpeedUnderTrain
 import com.z_company.domain.track.ProfileWindow
 import com.z_company.domain.track.SectionMatch
 import com.z_company.domain.track.SectionPicker
@@ -403,23 +409,28 @@ internal class ProfileModel(
             .withTrainSpeedLimit(certifiedSpeedKmh)
     }
 
+    private val permanentSpeedDirection: Int
+        get() {
+            val base = trackBase() ?: return 0
+            val reverse = knownDirection(base) ?: return 0
+            return if (reverse) -1 else 1
+        }
+
     /**
      * Доступные варианты для участка: все категории всегда (пользователь видит, что ему доступно); значение - постоянная
      * скорость под поездом для выбранного пути, null - данных нет. Считается по всему занятому поездом отрезку: снижение
-     * вступает в силу под головой, повышение - когда хвост вышел из старой зоны ([occupiedTrainRangeKm]).
+     * вступает в силу под головой, повышение - когда хвост вышел из старой зоны.
      */
     val permanentSpeedChoices: Map<com.z_company.domain.track.PermanentSpeedCategory, Int?>
         get() {
             val profile = live ?: return emptyMap()
             if (profile.section.permanentSpeeds.isEmpty()) return emptyMap()
             val track = inventoryView?.selected
-            val occupied = position?.takeIf { !it.offRoute }?.kmAxis?.let {
-                com.z_company.domain.track.occupiedTrainRangeKm(it, trainLengthKm, if (reversed) -1 else 1)
-            }
+            val headKm = position?.takeIf { it.locked && !it.offRoute }?.kmAxis
+            val direction = permanentSpeedDirection
+            val length = trainLengthKm
             return com.z_company.domain.track.PermanentSpeedCategory.entries.associateWith { category ->
-                if (track == null || occupied == null) null
-                else com.z_company.domain.track.permanentSpeedForOccupiedRange(
-                    permanentSpeedSeries, track, category, occupied.first, occupied.second)
+                headKm?.let { permanentSpeedUnderTrain(permanentSpeedSeries, track, category, it, direction, length) }
             }
         }
 
@@ -427,50 +438,31 @@ internal class ProfileModel(
      * Ближайшая смена постоянной скорости впереди по ходу, видимая в окне [window] (для пары знаков): расстояние - до
      * смены знака на панели (снижение - граница под головой, повышение - выход хвоста из старой зоны).
      */
-    fun nextSpeedChangeIn(window: com.z_company.domain.track.ProfileWindow): Pair<com.z_company.domain.track.PermanentSpeedChange, Double>? {
+    fun nextSpeedChangeIn(window: ProfileWindow): Pair<PermanentSpeedChange, Double>? {
         val profile = live ?: return null
-        val position = position?.takeIf { !it.offRoute } ?: return null
-        if (permanentSpeedKmh == null) return null
-        val here = profile.toView(position.kmAxis)
-        val direction = if (profile.reversed) -1 else 1
-        val lengthKm = trainLengthKm
-        return permanentSpeedChanges
-            .mapNotNull { change ->
-                val distanceKm = com.z_company.domain.track.permanentSpeedChangeDistanceKm(
-                    change, position.kmAxis, direction, lengthKm,
-                ) ?: return@mapNotNull null
-                val effectiveAxisKm = position.kmAxis + direction * distanceKm
-                change.copy(axisKm = effectiveAxisKm) to distanceKm
-            }
-            .firstOrNull { (change, distance) ->
-                distance > 1e-6 && profile.toView(change.axisKm) >= window.fromX && profile.toView(change.axisKm) <= window.toX
-            }
+        return nextPermanentSpeedChange?.takeIf { (change, _) -> profile.toView(change.axisKm) in window.fromX..window.toX }
     }
 
     val permanentSpeedKmh: Int?
         get() = permanentSpeedChoices[permanentSpeedCategory]
 
-    /** Changes are available only while the chosen track and current speed are reliable. */
-    val permanentSpeedChanges: List<com.z_company.domain.track.PermanentSpeedChange>
-        get() {
-            val profile = live ?: return emptyList()
-            val track = inventoryView?.selected ?: return emptyList()
-            if (permanentSpeedKmh == null) return emptyList()
-            return com.z_company.domain.track.permanentSpeedChanges(
-                permanentSpeedSeries, track, permanentSpeedCategory, profile.section.lengthKm, profile.reversed)
-        }
+    private val effectivePermanentSpeedChanges by androidx.compose.runtime.derivedStateOf {
+        val profile = live ?: return@derivedStateOf emptyList()
+        permanentSpeedChangesForTrain(
+            permanentSpeedSeries, inventoryView?.selected, permanentSpeedCategory,
+            profile.section.lengthKm, permanentSpeedDirection, trainLengthKm,
+        )
+    }
 
-    val nextPermanentSpeedChange: Pair<com.z_company.domain.track.PermanentSpeedChange, Double>?
+    val nextPermanentSpeedChange: Pair<PermanentSpeedChange, Double>?
         get() {
             val profile = live ?: return null
-            val position = position?.takeIf { !it.offRoute } ?: return null
-            val direction = if (profile.reversed) -1 else 1
-            return permanentSpeedChanges.mapNotNull { change ->
-                val distance = com.z_company.domain.track.permanentSpeedChangeDistanceKm(
-                    change, position.kmAxis, direction, trainLengthKm,
-                ) ?: return@mapNotNull null
-                change.copy(axisKm = position.kmAxis + direction * distance) to distance
-            }.firstOrNull { it.second > 0.000001 && profile.toView(it.first.axisKm) <= profile.viewTo }
+            val position = position?.takeIf { it.locked && !it.offRoute } ?: return null
+            if (permanentSpeedKmh == null) return null
+            val direction = permanentSpeedDirection
+            return effectivePermanentSpeedChanges.asSequence().mapNotNull { change ->
+                permanentSpeedChangeAheadKm(change, position.kmAxis, direction)?.let { change to it }
+            }.firstOrNull { it.second > 1e-9 && profile.toView(it.first.axisKm) <= profile.viewTo }
         }
 
     private val lengthStorageMutex = Mutex()
@@ -941,8 +933,7 @@ internal class ProfileModel(
     private var constSpokenKey = ""
     /** Постоянная скорость перегона после станции: ждёт выхода всем составом, если станцию прошла только голова на ограничении. */
     private val stationSpeed = com.z_company.domain.track.StationSpeedAnnouncement()
-    /** Новая постоянная скорость при повышении: хвост вышел из старой зоны; на ограничении или стоянке - ждёт. */
-    private val speedIncrease = com.z_company.domain.track.SpeedIncreaseAnnouncement()
+    private val permanentSpeedAnnouncement = PermanentSpeedAnnouncement()
     /** Время первого фикса непрерывного движения (для повтора оборванных фраз); null - поезд не в движении. */
     private var movingSinceMs: Long? = null
     private val wholeSectionSpeedAnnouncements = com.z_company.domain.track.WholeSectionSpeedAnnouncementGate()
@@ -1627,6 +1618,8 @@ internal class ProfileModel(
         v.drainInterrupted().forEach { s ->
             val key = s.key
             when {
+                s.priority == com.z_company.domain.track.WarningSpeechPriority.AHEAD && key?.startsWith("spd|") == true ->
+                    voiceStates[key]?.second?.reset()
                 s.shouldPlay != null -> v.speak(s)
                 s.priority == com.z_company.domain.track.WarningSpeechPriority.AHEAD && key != null -> voiceStates[key]?.second?.reset()
                 s.priority == com.z_company.domain.track.WarningSpeechPriority.ENTER && key != null ->
@@ -1751,43 +1744,47 @@ internal class ProfileModel(
         )
     }
 
-    /**
-     * Константная скорость: после проследования станции — «На этом перегоне постоянная скорость…» (одинаковая на весь перегон)
-     * или «…до N километра, M пикета, далее S2» (первая смена); далее по настройкам — предупреждение о приближении к смене
-     * «Через N … изменение постоянной скорости. Было S1, станет S2»: расстояние - от локомотива до границы, с точным числом.
-     * Когда хвост поезда вышел из старой зоны и повышение вступило в силу — «Постоянная скорость S2 километров в час»
-     * (только при повышении; правило владельца: снижение - сразу под головой, повышение - после хвоста).
-     * Если в этот момент поезд ещё на временном ограничении скорости, фраза ждёт выхода из него всем составом и звучит
-     * сразу после «Конец ограничения…».
-     */
+    private fun permanentSpeedPassageKey(section: SectionProfile, dir: Int): String =
+        "${section.id}|${section.axisHash}|$dir|$categoryKey|${inventoryView?.selected}|$permanentSpeedCategory|$trainLengthKm|$certifiedSpeedKmh"
+
+    /** Оповещения после станции, на подходе к смене и при вступлении новой скорости в силу. */
     private fun announcePermanentSpeed(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, moving: Boolean, nowMs: Long) {
-        val settings = voiceCategory(VoiceCategory.PERMANENT_SPEED)
-        val passageKey = "${s.id}|$dir|$categoryKey|$certifiedSpeedKmh"
-        val previous = previousSpeedHeadKm.takeIf { speedPassageKey == passageKey }
+        val settings = voiceCategory(VoiceCategory.PERMANENT_SPEED)?.takeIf { permanentSpeedDirection == dir }
+        val passageKey = permanentSpeedPassageKey(s, dir)
         val passageChanged = speedPassageKey != passageKey
+        val previous = previousSpeedHeadKm.takeIf { speedPassageKey == passageKey }
+        val reset = passageChanged || settings == null
         speedPassageKey = passageKey
-        previousSpeedHeadKm = p.kmAxis
-        if (settings == null) return
+        previousSpeedHeadKm = p.kmAxis.takeIf { settings != null }
+        if (passageChanged) voiceStates.keys.removeAll { it.startsWith("spd|") }
         val movedForward = previous != null && (p.kmAxis - previous) * dir > 1e-9
-        val onRestriction = com.z_company.domain.track.TrackWarnings.trainOnSpeedRestriction(activeWarnings, p.kmAxis, dir, trainLengthKm)
-        val changes = permanentSpeedChanges
-        // Повышение вступило в силу на этом такте (хвост вышел из старой зоны) - называем новую скорость; на стоянке или
-        // на временном ограничении фраза ждёт. Пересечение замечаем и на стоянке - иначе его можно потерять между тактами.
-        val increase = if (movedForward) {
-            com.z_company.domain.track.speedIncreasesTakenEffect(previous!!, p.kmAxis, dir, trainLengthKm, changes).lastOrNull()
-        } else null
-        when (val decision = speedIncrease.update(increase?.after, onRestriction = onRestriction || !moving, reset = passageChanged)) {
-            is com.z_company.domain.track.SpeedIncreaseAnnouncement.Decision.Speak ->
+        val onRestriction = TrackWarnings.trainOnSpeedRestriction(activeWarnings, p.kmAxis, dir, trainLengthKm)
+        val changes = effectivePermanentSpeedChanges
+        val change = previous?.takeUnless { reset }?.let { permanentSpeedChangeTakenEffect(it, p.kmAxis, dir, changes) }
+        fun samePassage(): Boolean = section === s && dir == permanentSpeedDirection &&
+            permanentSpeedPassageKey(s, dir) == passageKey && voiceCategory(VoiceCategory.PERMANENT_SPEED) != null
+
+        when (val decision = permanentSpeedAnnouncement.update(change, permanentSpeedKmh, moving, onRestriction, reset)) {
+            is PermanentSpeedAnnouncement.Decision.Speak ->
                 v.speak(com.z_company.domain.track.WarnPhrases.constNewSpeed(decision.speed),
-                    if (decision.afterExit) com.z_company.domain.track.WarningSpeechPriority.AFTER_EXIT
-                    else com.z_company.domain.track.WarningSpeechPriority.AHEAD)
-            com.z_company.domain.track.SpeedIncreaseAnnouncement.Decision.Nothing -> Unit
+                    when {
+                        !decision.increase -> com.z_company.domain.track.WarningSpeechPriority.ENTER
+                        decision.afterExit -> com.z_company.domain.track.WarningSpeechPriority.AFTER_EXIT
+                        else -> com.z_company.domain.track.WarningSpeechPriority.AHEAD
+                    },
+                    shouldPlay = {
+                        samePassage() && permanentSpeedKmh == decision.speed &&
+                            (!decision.increase || position?.let {
+                                !TrackWarnings.trainOnSpeedRestriction(activeWarnings, it.kmAxis, dir, trainLengthKm)
+                            } == true)
+                    },
+                )
+            PermanentSpeedAnnouncement.Decision.Nothing -> Unit
         }
-        if (!moving || !movedForward) return
-        val passedStation = com.z_company.domain.track.stationsCrossed(
-            previous!!, p.kmAxis, dir, stationsOnProfile(s),
-        ).lastOrNull()
-        when (val decision = stationSpeed.update(passedStation, onRestriction, reset = passageChanged)) {
+        if (reset) stationSpeed.update(null, onRestriction = false, reset = true)
+        if (settings == null || !moving) return
+        val passedStation = previous?.let { com.z_company.domain.track.stationsCrossed(it, p.kmAxis, dir, stationsOnProfile(s)).lastOrNull() }
+        when (val decision = stationSpeed.update(passedStation, onRestriction)) {
             is com.z_company.domain.track.StationSpeedAnnouncement.Decision.Speak -> announceConstSpeedIntro(
                 v, s, decision.station, dir,
                 if (decision.afterExit) com.z_company.domain.track.WarningSpeechPriority.AFTER_EXIT
@@ -1795,17 +1792,27 @@ internal class ProfileModel(
             )
             com.z_company.domain.track.StationSpeedAnnouncement.Decision.Nothing -> Unit
         }
+        if (!movedForward || permanentSpeedKmh == null) return
         // Предупреждение о смене скорости впереди: от локомотива до границы, число точное (1,5 км - «тысячу пятьсот метров»).
         changes.forEach { ch ->
             val before = ch.before ?: return@forEach
             val after = ch.after ?: return@forEach
-            val distanceKm = com.z_company.domain.track.permanentSpeedChangeAheadKm(ch, p.kmAxis, dir) ?: return@forEach
+            val boundary = if (ch.waitsForTail) ch.copy(axisKm = ch.axisKm - dir * (trainLengthKm ?: 0.0)) else ch
+            val distanceKm = permanentSpeedChangeAheadKm(boundary, p.kmAxis, dir) ?: return@forEach
             val dM = distanceKm * 1000.0
-            val key = "spd|${s.id}|${ch.axisKm}|$dir"
+            val key = "spd|$passageKey|${ch.axisKm}"
+            if (dM <= 0.0) {
+                voiceStates.remove(key)
+                return@forEach
+            }
             val st = voiceState(key, settings)
             if (st.shouldSpeak(nowMs, dM)) {
                 val phrase = com.z_company.domain.track.WarnPhrases.constChangeExact(TrackWarnings.roundedMeters(dM), before, after)
-                v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD, key)
+                v.speak(phrase, com.z_company.domain.track.WarningSpeechPriority.AHEAD, key, shouldPlay = {
+                    samePassage() && permanentSpeedKmh != null && position?.let {
+                        (boundary.axisKm - it.kmAxis) * dir > 0.0
+                    } == true
+                })
             }
         }
     }
@@ -2765,8 +2772,10 @@ internal class ProfileModel(
 
     private fun currentId(): String? = manualId ?: autoId
 
-    private fun reversedNow(section: SectionProfile): Boolean =
-        manualReversed ?: legReversed(section, stopNames) ?: motionReversed ?: false
+    private fun knownDirection(section: SectionProfile): Boolean? =
+        manualReversed ?: legReversed(section, stopNames) ?: motionReversed
+
+    private fun reversedNow(section: SectionProfile): Boolean = knownDirection(section) ?: false
 
     private fun ensureLive() {
         val id = currentId() ?: run { live = null; position = null; return }

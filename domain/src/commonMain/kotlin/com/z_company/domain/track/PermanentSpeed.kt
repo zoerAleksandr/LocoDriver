@@ -111,6 +111,17 @@ fun occupiedTrainRangeKm(headKm: Double, lengthKm: Double?, direction: Int): Pai
     return minOf(tailKm, headKm) to maxOf(tailKm, headKm)
 }
 
+/** Скорость всего состава. На границе голова уже в новой зоне, а хвост покинул прежнюю. */
+fun permanentSpeedUnderTrain(
+    ranges: List<PermanentSpeedRange>, track: String?, category: PermanentSpeedCategory?,
+    headKm: Double, direction: Int, trainLengthKm: Double?,
+): Int? {
+    val length = trainLengthKm?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    // Сдвиг меньше миллиметра задаёт сторону границы и компенсирует округление при вычитании длины.
+    val (from, to) = occupiedTrainRangeKm(headKm + direction * 1e-9, length, direction) ?: return null
+    return permanentSpeedForOccupiedRange(ranges, track, category, from, to)
+}
+
 /**
  * Расстояние по ходу, пройдя которое знак на панели поменяется: до снижения - от головы до границы, до повышения - до
  * выхода хвоста из старой зоны. Не конечная ось или неизвестное направление - null.
@@ -128,21 +139,37 @@ fun permanentSpeedChangeAheadKm(change: PermanentSpeedChange, headKm: Double, di
     return (change.axisKm - headKm) * direction
 }
 
-/** Повышения, вступившие в силу на этом такте: хвост поезда (при неизвестной длине - голова) прошёл границу. */
-fun speedIncreasesTakenEffect(
-    previousHeadKm: Double, headKm: Double, direction: Int, trainLengthKm: Double?, changes: List<PermanentSpeedChange>,
+/**
+ * Изменения скорости всего состава в порядке движения. Координата относится к голове в момент смены.
+ * Между проходами границ головой или хвостом набор скоростей под поездом постоянен.
+ */
+fun permanentSpeedChangesForTrain(
+    ranges: List<PermanentSpeedRange>, track: String?, category: PermanentSpeedCategory?,
+    sectionLengthKm: Double, direction: Int, trainLengthKm: Double?,
 ): List<PermanentSpeedChange> {
-    if (direction == 0 || !previousHeadKm.isFinite() || !headKm.isFinite() || (headKm - previousHeadKm) * direction <= 1e-9) {
-        return emptyList()
-    }
     val length = trainLengthKm?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-    val previousTailKm = previousHeadKm - direction * length
-    val tailKm = headKm - direction * length
-    return changes.filter { change ->
-        val before = change.before ?: return@filter false
-        val after = change.after ?: return@filter false
-        after > before && change.axisKm.isFinite() &&
-            (change.axisKm - previousTailKm) * direction > 1e-9 && (change.axisKm - tailKm) * direction <= 1e-9
+    if (track.isNullOrBlank() || category == null || direction == 0 ||
+        !sectionLengthKm.isFinite() || sectionLengthKm <= 0.0) return emptyList()
+    val selected = ranges.filter { it.track == track && it.fromKm.isFinite() && it.toKm.isFinite() && it.fromKm < it.toKm }
+    val boundaries = selected.flatMap { listOf(it.fromKm, it.toKm, it.fromKm + direction * length, it.toKm + direction * length) }
+        .filter { it.isFinite() }.distinct().sortedBy { it * direction }
+    val speeds = boundaries.zipWithNext { from, to ->
+        permanentSpeedUnderTrain(selected, track, category, from + (to - from) / 2, direction, length)
+    }
+    return speeds.zipWithNext().mapIndexedNotNull { index, (before, after) ->
+        val axisKm = boundaries[index + 1]
+        if (before == after || axisKm <= 0.0 || axisKm >= sectionLengthKm) null
+        else PermanentSpeedChange(axisKm, before, after)
+    }
+}
+
+/** Последняя действующая смена между фиксами, включая заход в пробел данных. */
+fun permanentSpeedChangeTakenEffect(
+    previousHeadKm: Double, headKm: Double, direction: Int, changes: List<PermanentSpeedChange>,
+): PermanentSpeedChange? {
+    if (!previousHeadKm.isFinite() || !headKm.isFinite() || (headKm - previousHeadKm) * direction <= 1e-9) return null
+    return changes.lastOrNull {
+        (it.axisKm - previousHeadKm) * direction > 1e-9 && (it.axisKm - headKm) * direction <= 1e-9
     }
 }
 
@@ -194,34 +221,39 @@ class StationSpeedAnnouncement {
     }
 }
 
-/**
- * Озвучка новой постоянной скорости при повышении: фраза звучит, когда хвост поезда вышел из старой зоны и повышение
- * вступило в силу. Если в этот момент поезд ещё на временном ограничении скорости, фраза ждёт выхода всем составом -
- * как постоянная скорость перегона ([StationSpeedAnnouncement]).
- */
-class SpeedIncreaseAnnouncement {
+/** Озвучка вступившей в силу скорости. Повышение ждёт выхода из временного ограничения всем составом. */
+class PermanentSpeedAnnouncement {
     sealed class Decision {
         /** Speak now; [afterExit] - the deferred phrase, the train has just left the restriction. */
-        data class Speak(val speed: Int, val afterExit: Boolean) : Decision()
+        data class Speak(val speed: Int, val increase: Boolean, val afterExit: Boolean) : Decision()
         data object Nothing : Decision()
     }
 
-    private var deferred: Int? = null
+    private var pending: PermanentSpeedChange? = null
+    private var waitedForExit = false
 
-    /** [increase] - скорость, которая только что вступила в силу; [reset] - участок, направление или поезд сменились. */
-    fun update(increase: Int?, onRestriction: Boolean, reset: Boolean = false): Decision {
-        if (reset) deferred = null
-        if (increase != null) {
-            deferred = null
-            return if (onRestriction) {
-                deferred = increase
-                Decision.Nothing
-            } else Decision.Speak(increase, afterExit = false)
+    fun update(
+        change: PermanentSpeedChange?, currentSpeed: Int?, moving: Boolean, onRestriction: Boolean, reset: Boolean = false,
+    ): Decision {
+        if (reset || change != null) {
+            pending = change
+            waitedForExit = false
         }
-        val speed = deferred ?: return Decision.Nothing
-        if (onRestriction) return Decision.Nothing
-        deferred = null
-        return Decision.Speak(speed, afterExit = true)
+        val next = pending ?: return Decision.Nothing
+        val speed = next.after
+        val previous = next.before
+        if (speed == null || previous == null || speed != currentSpeed) {
+            pending = null
+            return Decision.Nothing
+        }
+        val increase = speed > previous
+        if (increase && onRestriction) {
+            waitedForExit = true
+            return Decision.Nothing
+        }
+        if (!moving) return Decision.Nothing
+        pending = null
+        return Decision.Speak(speed, increase, afterExit = waitedForExit)
     }
 }
 

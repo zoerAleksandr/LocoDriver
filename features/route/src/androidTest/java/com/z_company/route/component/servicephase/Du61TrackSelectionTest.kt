@@ -153,7 +153,7 @@ class Du61TrackSelectionTest {
                 select(first)
                 awaitSpeed(75)
                 assertEquals(75, model.certifiedSpeedKmh)
-                assertEquals(listOf(60), model.permanentSpeedChanges.takeWhile { it.axisKm <= 2.0 }.map { it.after })
+                assertEquals(60, model.nextPermanentSpeedChange?.first?.after)
 
                 select(second)
                 assertNotEquals(75, model.certifiedSpeedKmh)

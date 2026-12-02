@@ -1211,7 +1211,7 @@ internal fun ProfileChart(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Напоминать всегда", modifier = Modifier.weight(1f), fontSize = 14.sp)
+                    Text("Напоминать об этой пробе всегда", modifier = Modifier.weight(1f), fontSize = 14.sp)
                     Switch(checked = alwaysRemind, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = Pst.accent))
                 }
             }

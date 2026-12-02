@@ -3,7 +3,6 @@ package com.z_company.domain.track
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 class PermanentSpeedTest {
     private val ranges = listOf(
@@ -114,28 +113,26 @@ class PermanentSpeedChangeTest {
             PermanentSpeedRange("3", 2.0, 3.0, freight = 90),
         )
         fun speed(headKm: Double, lengthKm: Double, direction: Int): Int? {
-            val (from, to) = occupiedTrainRangeKm(headKm, lengthKm, direction)!!
-            return permanentSpeedForOccupiedRange(forwardSpeeds, "3", PermanentSpeedCategory.FREIGHT, from, to)
+            return permanentSpeedUnderTrain(forwardSpeeds, "3", PermanentSpeedCategory.FREIGHT, headKm, direction, lengthKm)
         }
         // Снижение 80 -> 60 на 1,0: голова за границей, хвост ещё в старой зоне - уже 60.
         assertEquals(80, speed(0.9, 0.5, 1))
+        assertEquals(60, speed(1.0, 0.5, 1))
         assertEquals(60, speed(1.2, 0.5, 1))
         // Повышение 60 -> 90 на 2,0: голова за границей - ещё 60; хвост вышел - 90.
         assertEquals(60, speed(2.2, 0.5, 1))
         assertEquals(90, speed(2.5, 0.5, 1))
-        // Длина поезда неизвестна - точка под головой: обе смены сразу под головой.
-        assertEquals(60, speed(1.2, 0.0, 1))
-        assertEquals(90, speed(2.2, 0.0, 1))
+        assertEquals(90, speed(2.0, 0.0, 1))
         // Обратным ходом (в сторону убывания км): на 1,0 снижение 80 -> 60 - сразу под головой.
         fun backwards(ranges: List<PermanentSpeedRange>, headKm: Double): Int? {
-            val (from, to) = occupiedTrainRangeKm(headKm, 0.5, -1)!!
-            return permanentSpeedForOccupiedRange(ranges, "3", PermanentSpeedCategory.FREIGHT, from, to)
+            return permanentSpeedUnderTrain(ranges, "3", PermanentSpeedCategory.FREIGHT, headKm, -1, 0.5)
         }
         val backwardsDown = listOf(
             PermanentSpeedRange("3", 0.0, 1.0, freight = 60),
             PermanentSpeedRange("3", 1.0, 2.0, freight = 80),
         )
         assertEquals(80, backwards(backwardsDown, 1.2))
+        assertEquals(60, backwards(backwardsDown, 1.0))
         assertEquals(60, backwards(backwardsDown, 0.8))
         assertEquals(60, backwards(backwardsDown, 0.5))
         // Обратным ходом повышение 60 -> 80 - только когда хвост вышел из старой зоны.
@@ -144,7 +141,7 @@ class PermanentSpeedChangeTest {
             PermanentSpeedRange("3", 1.0, 2.0, freight = 60),
         )
         assertEquals(60, backwards(backwardsUp, 0.8))
-        assertEquals(80, backwards(backwardsUp, 0.4))
+        assertEquals(80, backwards(backwardsUp, 0.5))
         assertNull(occupiedTrainRangeKm(1.0, 0.5, 0))
     }
 
@@ -166,25 +163,45 @@ class PermanentSpeedChangeTest {
         assertEquals(0.3, permanentSpeedChangeAheadKm(up, 10.3, -1)!!, 1e-6)
     }
 
-    @Test fun increaseTakesEffectWhenTheTailClearsTheBoundary() {
-        val changes = listOf(PermanentSpeedChange(10.0, 60, 80), PermanentSpeedChange(14.0, 80, 60))
-        // Голова прошла границу, хвост (0,5 км позади) ещё нет - повышения нет.
-        assertTrue(speedIncreasesTakenEffect(9.9, 10.2, 1, 0.5, changes).isEmpty())
-        // Хвост вышел из старой зоны - повышение вступило в силу.
-        assertEquals(listOf(changes[0]), speedIncreasesTakenEffect(10.2, 10.6, 1, 0.5, changes))
-        // Снижение хвостом не озвучивается, повторно одно и то же повышение не приходит.
-        assertTrue(speedIncreasesTakenEffect(10.6, 13.9, 1, 0.5, changes).isEmpty())
-        assertTrue(speedIncreasesTakenEffect(13.9, 14.6, 1, 0.5, changes).isEmpty())
-        assertTrue(speedIncreasesTakenEffect(14.6, 15.0, 1, 0.5, changes).isEmpty())
-        // Обратное направление: до/после даны по ходу поезда; повышение - при выходе хвоста из 60 в сторону убывания км.
-        val reverseChanges = listOf(PermanentSpeedChange(10.0, 60, 80))
-        assertTrue(speedIncreasesTakenEffect(10.1, 9.8, -1, 0.5, reverseChanges).isEmpty())
-        assertEquals(listOf(reverseChanges[0]), speedIncreasesTakenEffect(9.8, 9.4, -1, 0.5, reverseChanges))
-        // Обратным ходом снижение хвостом не озвучивается.
-        assertTrue(speedIncreasesTakenEffect(9.8, 9.4, -1, 0.5, listOf(PermanentSpeedChange(10.0, 80, 60))).isEmpty())
-        // Нет движения вперёд - нет и пересечения.
-        assertTrue(speedIncreasesTakenEffect(10.2, 10.2, 1, 0.5, changes).isEmpty())
-        assertTrue(speedIncreasesTakenEffect(10.6, 10.2, 1, 0.5, changes).isEmpty())
+    @Test fun shortLowerZoneTakesEffectUnderTheHeadAndHoldsUntilTheTailClearsInBothDirections() {
+        val ranges = listOf(
+            PermanentSpeedRange("3", 0.0, 10.0, freight = 80),
+            PermanentSpeedRange("3", 10.0, 10.2, freight = 40),
+            PermanentSpeedRange("3", 10.2, 20.0, freight = 80),
+        )
+        val category = PermanentSpeedCategory.FREIGHT
+        for ((dir, entrance, exit) in listOf(Triple(1, 10.0, 10.2), Triple(-1, 10.2, 10.0))) {
+            val clear = exit + dir * 0.8
+            val changes = permanentSpeedChangesForTrain(ranges, "3", category, 20.0, dir, 0.8)
+                .filter { it.before != null && it.after != null }
+            val decrease = PermanentSpeedChange(entrance, 80, 40)
+            val increase = PermanentSpeedChange(clear, 40, 80)
+            assertEquals(listOf(decrease, increase), changes)
+            assertEquals(decrease, permanentSpeedChangeTakenEffect(entrance - dir * 0.1, exit + dir * 0.1, dir, changes))
+            assertEquals(40, permanentSpeedUnderTrain(ranges, "3", category, exit + dir * 0.1, dir, 0.8))
+            assertNull(permanentSpeedChangeTakenEffect(entrance, clear - dir * 0.01, dir, changes))
+            assertEquals(increase, permanentSpeedChangeTakenEffect(clear - dir * 0.01, clear, dir, changes))
+            assertEquals(80, permanentSpeedUnderTrain(ranges, "3", category, clear, dir, 0.8))
+            assertNull(permanentSpeedChangeTakenEffect(clear, clear + dir * 0.01, dir, changes))
+            assertEquals(increase, permanentSpeedChangeTakenEffect(entrance - dir * 0.1, clear + dir * 0.1, dir, changes))
+        }
+    }
+
+    @Test fun shortHigherZoneNeverTakesEffectAndTheEndUsesTheActualSpeed() {
+        fun changes(speedAfter: Int, speedBefore: Int = 40, length: Double? = 0.8) = permanentSpeedChangesForTrain(
+            listOf(
+                PermanentSpeedRange("3", 0.0, 10.0, freight = speedBefore),
+                PermanentSpeedRange("3", 10.0, 10.2, freight = 80),
+                PermanentSpeedRange("3", 10.2, 20.0, freight = speedAfter),
+            ), "3", PermanentSpeedCategory.FREIGHT, 20.0, 1, length,
+        ).filter { it.before != null && it.after != null }
+
+        assertEquals(emptyList(), changes(40))
+        assertEquals(emptyList(), changes(40, length = 0.2))
+        assertEquals(listOf(PermanentSpeedChange(10.8, 40, 60)), changes(60))
+        assertEquals(listOf(PermanentSpeedChange(10.2, 60, 40)), changes(40, speedBefore = 60))
+        assertEquals(listOf(PermanentSpeedChange(10.0, 40, 80), PermanentSpeedChange(10.2, 80, 60)),
+            changes(60, length = null))
     }
 
     @Test fun changeWarningNamesTheExactDistanceFromTheLocomotive() {
@@ -220,8 +237,9 @@ class PermanentSpeedChangeTest {
         assertEquals(0.9, permanentSpeedChangeDistanceKm(changes[0], 112.849, 1, 0.832)!!, 1e-6)
         // Предупреждение о повышении - за 1,5 км от локомотива до границы; новая скорость - когда хвост вышел из зоны 40.
         assertEquals(1.5, permanentSpeedChangeAheadKm(changes[1], 114.339, 1)!!, 1e-6)
-        assertTrue(speedIncreasesTakenEffect(116.5, 116.6, 1, 0.832, changes).isEmpty())
-        assertEquals(listOf(changes[1]), speedIncreasesTakenEffect(116.6, 116.7, 1, 0.832, changes))
+        val effective = permanentSpeedChangesForTrain(series, "2", category, 205.408, 1, 0.832)
+        assertNull(permanentSpeedChangeTakenEffect(116.5, 116.6, 1, effective))
+        assertEquals(PermanentSpeedChange(115.839 + 0.832, 40, 80), permanentSpeedChangeTakenEffect(116.6, 116.7, 1, effective))
     }
 
     @Test fun wholeSectionSpeedAnnouncementIsOncePerSectionAndDirection() {
@@ -275,29 +293,41 @@ class StationSpeedAnnouncementTest {
     }
 }
 
-/** Новая постоянная скорость при повышении - когда хвост вышел из старой зоны; на ограничении ждёт выхода всем составом. */
-class SpeedIncreaseAnnouncementTest {
-    @Test fun increaseIsSpokenOnceWhenTheTailClears() {
-        val s = SpeedIncreaseAnnouncement()
-        assertEquals(SpeedIncreaseAnnouncement.Decision.Nothing, s.update(null, onRestriction = false))
-        assertEquals(SpeedIncreaseAnnouncement.Decision.Speak(80, afterExit = false), s.update(80, onRestriction = false))
-        assertEquals(SpeedIncreaseAnnouncement.Decision.Nothing, s.update(null, onRestriction = false))
+class PermanentSpeedAnnouncementTest {
+    private val decrease = PermanentSpeedChange(10.0, 80, 40)
+    private val increase = PermanentSpeedChange(11.0, 40, 80)
+    private val nothing = PermanentSpeedAnnouncement.Decision.Nothing
+
+    @Test fun bothChangesAreSpokenOnceWhenTheyTakeEffect() {
+        val s = PermanentSpeedAnnouncement()
+        assertEquals(nothing, s.update(null, 80, moving = true, onRestriction = false))
+        assertEquals(PermanentSpeedAnnouncement.Decision.Speak(40, increase = false, afterExit = false),
+            s.update(decrease, 40, moving = true, onRestriction = true))
+        assertEquals(nothing, s.update(null, 40, moving = true, onRestriction = false))
+        assertEquals(PermanentSpeedAnnouncement.Decision.Speak(80, increase = true, afterExit = false),
+            s.update(increase, 80, moving = true, onRestriction = false))
+        assertEquals(nothing, s.update(null, 80, moving = true, onRestriction = false))
     }
 
-    @Test fun increaseInsideARestrictionWaitsForTheExitAndIsSpokenOnce() {
-        val s = SpeedIncreaseAnnouncement()
-        assertEquals(SpeedIncreaseAnnouncement.Decision.Nothing, s.update(80, onRestriction = true))
-        assertEquals(SpeedIncreaseAnnouncement.Decision.Nothing, s.update(null, onRestriction = true))
-        assertEquals(SpeedIncreaseAnnouncement.Decision.Speak(80, afterExit = true), s.update(null, onRestriction = false))
-        assertEquals(SpeedIncreaseAnnouncement.Decision.Nothing, s.update(null, onRestriction = false))
+    @Test fun increaseInsideARestrictionWaitsForTheExitAndForMotion() {
+        val s = PermanentSpeedAnnouncement()
+        assertEquals(nothing, s.update(increase, 80, moving = true, onRestriction = true))
+        assertEquals(nothing, s.update(null, 80, moving = false, onRestriction = false))
+        assertEquals(PermanentSpeedAnnouncement.Decision.Speak(80, increase = true, afterExit = true),
+            s.update(null, 80, moving = true, onRestriction = false))
+        assertEquals(nothing, s.update(null, 80, moving = true, onRestriction = false))
     }
 
-    @Test fun newerIncreaseReplacesTheDeferredOneAndResetDropsIt() {
-        val s = SpeedIncreaseAnnouncement()
-        s.update(70, onRestriction = true)
-        assertEquals(SpeedIncreaseAnnouncement.Decision.Speak(90, afterExit = false), s.update(90, onRestriction = false))
-        s.update(70, onRestriction = true)
-        assertEquals(SpeedIncreaseAnnouncement.Decision.Nothing, s.update(null, onRestriction = false, reset = true))
-        assertEquals(SpeedIncreaseAnnouncement.Decision.Nothing, s.update(null, onRestriction = false))
+    @Test fun aNewDecreaseDataGapOrResetInvalidatesADeferredIncrease() {
+        val s = PermanentSpeedAnnouncement()
+        s.update(increase, 80, moving = true, onRestriction = true)
+        assertEquals(PermanentSpeedAnnouncement.Decision.Speak(40, increase = false, afterExit = false),
+            s.update(decrease.copy(axisKm = 12.0), 40, moving = true, onRestriction = true))
+        assertEquals(nothing, s.update(null, 40, moving = true, onRestriction = false))
+        s.update(increase, 80, moving = true, onRestriction = true)
+        assertEquals(nothing, s.update(null, null, moving = true, onRestriction = false))
+        assertEquals(nothing, s.update(null, 80, moving = true, onRestriction = false))
+        s.update(increase, 80, moving = true, onRestriction = true)
+        assertEquals(nothing, s.update(null, 80, moving = true, onRestriction = false, reset = true))
     }
 }
