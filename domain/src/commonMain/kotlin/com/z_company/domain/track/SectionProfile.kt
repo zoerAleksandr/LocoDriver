@@ -67,6 +67,9 @@ enum class BrakeTestDirection {
 /** Тормозной путь по скорости для конкретного места опробования. */
 data class BrakeTestStoppingDistance(val speedKmh: Int, val distanceM: Int)
 
+/** Идентификатор места и направления пробы на исходном участке. */
+data class BrakeTestLocation(val sectionId: String, val axisKm: Double, val direction: BrakeTestDirection)
+
 /** Место опробования тормозов на оси участка: [label] — подпись, направление задано относительно оси. */
 data class SectionBrakeTest(
     val km: Double,
@@ -77,7 +80,10 @@ data class SectionBrakeTest(
     val railKm: Int? = null,
     val picket: Int? = null,
     val stoppingDistances: List<BrakeTestStoppingDistance> = emptyList(),
-)
+    val sourceLocation: BrakeTestLocation? = null,
+) {
+    fun locationOn(sectionId: String): BrakeTestLocation = sourceLocation ?: BrakeTestLocation(sectionId, km, direction)
+}
 
 /** Physical track inventory on the base axis; labels do not imply known geometry or profiles. */
 data class SectionTrackInventoryRange(

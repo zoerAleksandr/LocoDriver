@@ -14,6 +14,10 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import android.util.Log
 import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.z_company.domain.track.BrakeTestLocation
 import com.z_company.domain.track.TrackWarning
 import com.z_company.domain.track.VoiceCategory
 import com.z_company.domain.track.VoiceCategorySettings
@@ -124,6 +128,24 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
 /** Настройки голосовых предупреждений: включено, за сколько метров, как часто повторять, голос и скорость речи. */
 internal class WarningVoiceSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("warning_voice", Context.MODE_PRIVATE)
+    private val brakeTestReminders = context.applicationContext.getSharedPreferences("profile_brake_test_reminders", Context.MODE_PRIVATE)
+
+    var hasBrakeTestReminders by mutableStateOf(brakeTestReminders.all.isNotEmpty())
+        private set
+
+    fun remindsBeforeBrakeTest(location: BrakeTestLocation): Boolean =
+        brakeTestReminders.getBoolean(brakeTestKey(location), false)
+
+    fun setBrakeTestReminder(location: BrakeTestLocation, enabled: Boolean) {
+        val key = brakeTestKey(location)
+        val edit = brakeTestReminders.edit()
+        if (enabled) edit.putBoolean(key, true) else edit.remove(key)
+        edit.apply()
+        hasBrakeTestReminders = brakeTestReminders.all.isNotEmpty()
+    }
+
+    private fun brakeTestKey(location: BrakeTestLocation) =
+        "${location.sectionId}|${location.axisKm}|${location.direction.name}"
 
     var enabled: Boolean
         get() = prefs.getBoolean("enabled", true)
@@ -265,13 +287,21 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     }
 
     /** Поставить сообщение в очередь с приоритетом; если сейчас тишина - начать говорить. [key] - ключ состояния повторов фразы. */
-    fun speak(phrase: WarnPhrase, priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD, key: String? = null) {
+    fun speak(
+        phrase: WarnPhrase,
+        priority: WarningSpeechPriority = WarningSpeechPriority.AHEAD,
+        key: String? = null,
+        shouldPlay: (() -> Boolean)? = null,
+        onPlayed: (() -> Unit)? = null,
+    ) = speak(WarningSpeech(phrase, priority, key, shouldPlay, onPlayed))
+
+    fun speak(speech: WarningSpeech) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            handler.post { speak(phrase, priority, key) }
+            handler.post { speak(speech) }
             return
         }
         if (closed || !settings.enabled) return
-        queue.add(phrase, priority, key)
+        queue.add(speech)
         speakNext()
     }
 
@@ -302,19 +332,21 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
             if (utteranceId != null && activeUtteranceId == utteranceId) {
                 activeUtteranceId = null
                 if (failed) Log.w(AUDIO_TAG, "Text to speech playback failed")
-                finished()
+                finished(playedFully = !failed)
             }
         }
     }
 
     /** Фраза закончилась (или не удалась): говорить следующую по приоритету. */
-    private fun finished() {
-        playing?.let { repeatGuard.finished(message(it)) }
+    private fun finished(playedFully: Boolean = true) {
+        val completed = playing
+        completed?.let { repeatGuard.finished(message(it)) }
         handler.removeCallbacksAndMessages(playbackCallbacks)
         playingClip = null
         speaking = false
         playing = null
         previewing = false
+        if (playedFully) completed?.onPlayed?.invoke()
         speakNext()
     }
 
@@ -322,6 +354,7 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
         if (speaking) return
         while (true) {
             val next = queue.poll() ?: return
+            if (next.shouldPlay?.invoke() == false) continue
             // Одна и та же фраза уже начиналась дважды подряд и обрывалась - больше не начинается ([WarningRepeatGuard]).
             if (!repeatGuard.allows(message(next), SystemClock.uptimeMillis())) continue
             playing = next
@@ -389,7 +422,7 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
                 success -> finishRecordedPhrase(phrase)
                 previewing -> {
                     Toast.makeText(appContext, "Не удалось воспроизвести запись Веры", Toast.LENGTH_SHORT).show()
-                    finished()
+                    finished(playedFully = false)
                 }
                 else -> speakFallback(phrase)
             }
@@ -407,7 +440,7 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
             handler.postAtTime({
                 pendingTts = null
                 Log.w(AUDIO_TAG, "Text to speech initialization timed out")
-                finished()
+                finished(playedFully = false)
             }, playbackCallbacks, SystemClock.uptimeMillis() + TTS_INIT_TIMEOUT_MS)
             return
         }
@@ -417,7 +450,7 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
         }.getOrNull() else null
         if (status != TextToSpeech.SUCCESS) {
             Log.w(AUDIO_TAG, "Text to speech unavailable")
-            finished()
+            finished(playedFully = false)
             return
         }
         activeUtteranceId = utteranceId
@@ -426,7 +459,7 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
                 activeUtteranceId = null
                 runCatching { tts?.stop() }
                 Log.w(AUDIO_TAG, "Text to speech playback timed out")
-                finished()
+                finished(playedFully = false)
             }
         }, playbackCallbacks, SystemClock.uptimeMillis() + TTS_PLAYBACK_TIMEOUT_MS)
     }

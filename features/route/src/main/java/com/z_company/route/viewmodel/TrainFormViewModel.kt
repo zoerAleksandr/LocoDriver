@@ -676,6 +676,8 @@ class TrainFormViewModel(
                         timeArrival = st.timeArrival,
                         timeDeparture = st.timeDeparture,
                         orderIndex = st.orderIndex,
+                        id = st.stationId,
+                        isFinal = st.isFinalStation,
                     )
                 },
             )

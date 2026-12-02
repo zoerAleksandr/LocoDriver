@@ -22,18 +22,57 @@ class BrakeTestAnnouncementsTest {
     private fun record(order: Int, arrivalMs: Long?, departureMs: Long?) = StationTimes(order, arrivalMs, departureMs)
 
     private val delay = BrakeTestAnnouncements.DECISION_DELAY_MS
-    private val window = BrakeTestAnnouncements.DECISION_WINDOW_MS
     private val min = 60_000L
     private val t0 = 1_800_000_000_000L
+    private val workStarted = t0 - 50 * min
 
     /** Станции поезда: первоначальная (отправление час назад), промежуточная B без времён, конечная C. */
     private val initialOld = listOf(record(0, null, t0 - 60 * min), record(1, null, null), record(2, null, null))
 
-    @Test fun oldDeparturesNeverAnnounce() {
+    @Test fun markedPlacesAreAnnouncedWithoutDepartureAndWithOrdinaryAlertsOff() {
+        val state = BrakeTestAnnouncements()
+        val marked = setOf(firstPlace, place, nextPlace, reversePlace)
+        val unmarked = firstPlace.copy(km = 8.0)
+        val places = listOf(nextPlace, reversePlace, unmarked, place, firstPlace)
+
+        assertEquals(listOf(place, nextPlace), state.approachTargets(6.0, 1, false, places) { it in marked })
+        assertEquals(listOf(reversePlace), state.approachTargets(6.0, -1, false, places) { it in marked })
+        assertEquals(emptyList(), state.approachTargets(6.0, 0, false, places) { it in marked })
+        assertEquals(listOf(nextPlace), state.approachTargets(7.0, 1, false, places) { it in marked })
+        assertEquals(emptyList(), state.approachTargets(6.0, 1, false, places) { false })
+    }
+
+    @Test fun ordinaryAndMarkedApproachesShareOneTarget() {
+        val state = BrakeTestAnnouncements()
+        state.observeStationTimes(listOf(record(0, null, t0)), t0 + delay, passenger = false, workStartedMs = workStarted)
+        assertEquals(listOf(Event.Stretch(place, Reason.INITIAL)), state.updatePosition(6.0, 1, true, stations, tests))
+
+        assertEquals(listOf(place, nextPlace), state.approachTargets(6.0, 1, true, tests) { true })
+        assertEquals(listOf(place), state.approachTargets(6.0, 1, true, tests) { false })
+        assertEquals(listOf(nextPlace), state.approachTargets(6.0, 1, false, tests) { it == nextPlace })
+        assertEquals(listOf(Event.AtPlace(place)), state.updatePosition(7.01, 1, true, stations, tests))
+    }
+
+    private fun BrakeTestAnnouncements.update(
+        headKm: Double,
+        direction: Int,
+        moving: Boolean,
+        nowMs: Long,
+        stations: List<SectionStation>,
+        tests: List<SectionBrakeTest>,
+        records: List<StationTimes>,
+        passenger: Boolean,
+        workStartedMs: Long = workStarted,
+    ): List<Event> {
+        observeStationTimes(records, nowMs, passenger, workStartedMs)
+        return updatePosition(headKm, direction, moving, stations, tests)
+    }
+
+    @Test fun departuresBeforeCurrentWorkPeriodNeverAnnounce() {
         val state = BrakeTestAnnouncements()
         val records = listOf(record(0, null, t0 - 3 * 60 * min), record(1, t0 - 40 * min, t0 - 20 * min), record(2, null, null))
         for (km in listOf(0.5, 1.0, 3.0, 6.9, 7.1, 8.0, 12.0)) {
-            assertEquals(emptyList(), state.update(km, 1, true, t0 + 15 * min, stations, withFirst, records, false), "км $km")
+            assertEquals(emptyList(), state.update(km, 1, true, t0 + 15 * min, stations, withFirst, records, false, t0), "км $km")
         }
     }
 
@@ -76,18 +115,89 @@ class BrakeTestAnnouncementsTest {
         assertEquals(listOf(Event.AtPlace(place)), state.update(7.05, 1, true, t0 + 4 * min, stations, tests, entered, false))
     }
 
-    @Test fun recordThatComesLateStillCountsWithinTheWindow() {
+    @Test fun recordThatComesLateStillCountsForTheTrackedTrain() {
         val state = BrakeTestAnnouncements()
         assertEquals(emptyList(), state.update(5.4, 1, true, t0 + 9 * min, stations, tests, initialOld, false))
         val recorded = listOf(initialOld[0], record(1, t0 - 36 * min, t0), initialOld[2])
-        assertEquals(listOf(Event.Stretch(place, Reason.AFTER_DWELL)), state.update(5.5, 1, true, t0 + 9 * min + 1000, stations, tests, recorded, false))
+        assertEquals(listOf(Event.Stretch(place, Reason.AFTER_DWELL)), state.update(5.5, 1, true, t0 + 25 * min, stations, tests, recorded, false))
     }
 
-    @Test fun recordThatComesTooLateIsIgnored() {
-        val state = BrakeTestAnnouncements()
-        assertEquals(emptyList(), state.update(5.4, 1, true, t0 + window + 1, stations, tests, initialOld, false))
-        val recorded = listOf(initialOld[0], record(1, t0 - 36 * min, t0), initialOld[2])
-        assertEquals(emptyList(), state.update(5.5, 1, true, t0 + window + 2 * min, stations, tests, recorded, false))
+    @Test fun firstOpeningAfterDepartureUsesFirstPlaceFromOrigin() {
+        val now = t0 + 40 * min
+        val recorded = listOf(record(0, null, t0), record(1, t0 + 20 * min, t0 + 22 * min), initialOld[2])
+        val beforePlace = BrakeTestAnnouncements().apply { reset(now) }
+        beforePlace.observeStationTimes(recorded, now, passenger = false, workStartedMs = workStarted)
+        assertEquals(emptyList(), beforePlace.updatePosition(6.5, 1, true, stations, tests), "место отправления неизвестно")
+        assertEquals(
+            listOf(Event.Stretch(place, Reason.INITIAL)),
+            beforePlace.updatePosition(6.5, 1, true, stations, tests, sectionId = "section", departureKm = 0.0),
+        )
+
+        val afterPlace = BrakeTestAnnouncements().apply { reset(now) }
+        afterPlace.observeStationTimes(recorded, now, passenger = false, workStartedMs = workStarted)
+        assertEquals(emptyList(), afterPlace.updatePosition(8.0, 1, true, stations, tests, sectionId = "section", departureKm = 0.0))
+        assertEquals(BrakeTestAnnouncements.Progress(place.locationOn("section"), BrakeTestAnnouncements.Phase.PASSED), afterPlace.progress)
+        assertFalse(afterPlace.isArmed)
+    }
+
+    @Test fun restoredAnnouncementKeepsThePointAndSkipsTheIntro() {
+        val now = t0 + 40 * min
+        val records = listOf(record(0, null, t0))
+        val location = place.locationOn("section")
+        val selected = BrakeTestAnnouncements.Progress(location, BrakeTestAnnouncements.Phase.SELECTED)
+        val beforeRestart = BrakeTestAnnouncements().apply { reset(t0 - min) }
+        beforeRestart.observeStationTimes(records, t0 + delay, passenger = false, workStartedMs = workStarted)
+        assertEquals(listOf(Event.Stretch(place, Reason.INITIAL)), beforeRestart.updatePosition(6.0, 1, true, stations, tests, sectionId = "section"))
+        assertEquals(selected, beforeRestart.progress)
+        val afterInterruption = BrakeTestAnnouncements().apply { reset(now) }
+        afterInterruption.observeStationTimes(records, now, passenger = false, workStartedMs = workStarted)
+        afterInterruption.restoreProgress(selected)
+        assertEquals(
+            listOf(Event.Stretch(place, Reason.INITIAL)),
+            afterInterruption.updatePosition(6.5, 1, true, stations, tests, sectionId = "section"),
+        )
+
+        beforeRestart.markAnnounced(location)
+        val announced = selected.copy(phase = BrakeTestAnnouncements.Phase.ANNOUNCED)
+        assertEquals(announced, beforeRestart.progress)
+
+        val afterRestart = BrakeTestAnnouncements().apply { reset(now) }
+        afterRestart.observeStationTimes(records, now, passenger = false, workStartedMs = workStarted)
+        afterRestart.restoreProgress(announced)
+        assertEquals(emptyList(), afterRestart.updatePosition(6.5, 1, true, stations, tests, sectionId = "section"))
+        assertEquals(place, afterRestart.target)
+        assertEquals(listOf(place), afterRestart.approachTargets(6.5, 1, true, tests) { false })
+        assertEquals(listOf(Event.AtPlace(place)), afterRestart.updatePosition(7.05, 1, true, stations, tests, sectionId = "section"))
+        val passed = selected.copy(phase = BrakeTestAnnouncements.Phase.PASSED)
+        assertEquals(passed, afterRestart.progress)
+
+        val afterPass = BrakeTestAnnouncements().apply { reset(now + min) }
+        afterPass.observeStationTimes(records, now + min, passenger = false, workStartedMs = workStarted)
+        afterPass.restoreProgress(passed)
+        assertEquals(emptyList(), afterPass.updatePosition(8.0, 1, true, stations, tests, sectionId = "section"))
+        assertNull(afterPass.target)
+    }
+
+    @Test fun lateOpeningAfterDepartureFromAnOffAxisParkUsesTheSectionStart() {
+        val now = t0 + 40 * min
+        val recorded = listOf(record(0, null, t0).copy(name = "Лужская (Нефтяной парк)"))
+        val state = BrakeTestAnnouncements().apply { reset(now) }
+        state.observeStationTimes(recorded, now, passenger = false, workStartedMs = workStarted)
+        val departure = requireNotNull(state.departure)
+        val section = SectionProfile(
+            "luga", "Лужская — Луга", "Лужская", "Луга", 205.408, "axis",
+            SectionAxis("luga", "axis", listOf(AxisPoint(0.0, 59.63, 28.51), AxisPoint(205.408, 58.74, 29.85))),
+            emptyList(), emptyList(),
+            listOf(SectionStation(0.0, "Лужская"), SectionStation(12.693, "Котлы-2"), SectionStation(25.732, "Разъезд 135 км")),
+        )
+        val point133 = SectionBrakeTest(24.131, direction = BrakeTestDirection.FORWARD, railKm = 133, picket = 5)
+        val departureKm = BrakeTestAnnouncements.departureKm(section, departure, 1, emptyList())
+        assertEquals(0.0, departureKm)
+        assertNull(BrakeTestAnnouncements.departureKm(section, departure, -1, emptyList()))
+        assertEquals(
+            listOf(Event.Stretch(point133, Reason.INITIAL)),
+            state.updatePosition(17.0, 1, true, section.stations, listOf(point133), section.id, departureKm),
+        )
     }
 
     @Test fun departureTimeEnteredInAdvanceWaits() {
@@ -97,17 +207,14 @@ class BrakeTestAnnouncementsTest {
         assertEquals(listOf(Event.Stretch(firstPlace, Reason.INITIAL)), state.update(0.4, 1, true, t0 + 5 * min, stations, withFirst, records, false))
     }
 
-    @Test fun missingArrivalWaitsForTheRecordOnlyWithinTheWindow() {
+    @Test fun missingArrivalWaitsForTheRecordForTheTrackedTrain() {
         val state = BrakeTestAnnouncements()
         assertEquals(emptyList(), state.update(5.4, 1, true, t0 + delay, stations, tests, initialOld, false))
         val noArrival = listOf(initialOld[0], record(1, null, t0), initialOld[2])
         assertEquals(emptyList(), state.update(5.5, 1, true, t0 + 3 * min, stations, tests, noArrival, false), "прибытия нет - ждём")
         val recorded = listOf(initialOld[0], record(1, t0 - 36 * min, t0), initialOld[2])
-        assertEquals(listOf(Event.Stretch(place, Reason.AFTER_DWELL)), state.update(5.6, 1, true, t0 + 4 * min, stations, tests, recorded, false))
+        assertEquals(listOf(Event.Stretch(place, Reason.AFTER_DWELL)), state.update(5.6, 1, true, t0 + 20 * min, stations, tests, recorded, false))
 
-        val late = BrakeTestAnnouncements()
-        assertEquals(emptyList(), late.update(5.4, 1, true, t0 + window + 1, stations, tests, noArrival, false))
-        assertEquals(emptyList(), late.update(5.5, 1, true, t0 + window + 2 * min, stations, tests, recorded, false))
     }
 
     @Test fun announcementsWaitForMovement() {
@@ -157,6 +264,17 @@ class BrakeTestAnnouncementsTest {
         assertEquals(
             listOf(Event.Stretch(reversePlace, Reason.AFTER_DWELL)),
             state.update(4.8, -1, true, t0 + 34 * min, stations, tests, awaitingDeparture, false),
+        )
+        val savedDeparture = requireNotNull(state.departure)
+        val restored = BrakeTestAnnouncements().apply { reset(t0 + 35 * min) }
+        restored.observeStationTimes(awaitingDeparture, t0 + 35 * min, passenger = false, workStartedMs = workStarted) { station ->
+            savedDeparture.timeMs.takeIf { station.id == savedDeparture.station.id && station.arrivalMs == arrival }
+        }
+        assertEquals(savedDeparture.key, restored.departure?.key)
+        restored.restoreProgress(state.progress)
+        assertEquals(
+            listOf(Event.Stretch(reversePlace, Reason.AFTER_DWELL)),
+            restored.updatePosition(4.5, -1, true, stations, tests),
         )
         assertEquals(listOf(Event.AtPlace(reversePlace)), state.update(1.9, -1, true, t0 + 40 * min, stations, tests, awaitingDeparture, false))
 
@@ -249,6 +367,27 @@ class BrakeTestAnnouncementsTest {
         assertEquals(listOf(Event.Stretch(far, Reason.INITIAL)), state.update(10.2, 1, true, t0 + delay + 60_000, stations, listOf(far), records, false))
     }
 
+    @Test fun departureOfSelectedTrainSurvivesFirstAxisFixInTheMiddleOfALaterStretch() {
+        val records = listOf(record(0, null, t0), record(1, null, null), record(2, null, null))
+        val far = SectionBrakeTest(14.0, direction = BrakeTestDirection.FORWARD)
+
+        val secondStretch = BrakeTestAnnouncements().apply { reset(t0 - min) }
+        assertEquals(
+            listOf(Event.Stretch(place, Reason.INITIAL)),
+            secondStretch.update(6.5, 1, true, t0 + 15 * min, stations, tests, records, false),
+        )
+        assertEquals(listOf(Event.AtPlace(place)), secondStretch.updatePosition(7.05, 1, true, stations, tests))
+
+        val thirdStretch = BrakeTestAnnouncements().apply { reset(t0 - min) }
+        thirdStretch.observeStationTimes(records, t0 + delay, passenger = false, workStartedMs = workStarted)
+        thirdStretch.observeStationTimes(records, t0 + 45 * min, passenger = false, workStartedMs = workStarted)
+        assertEquals(
+            listOf(Event.Stretch(far, Reason.INITIAL)),
+            thirdStretch.updatePosition(12.0, 1, true, stations, listOf(far)),
+        )
+        assertEquals(emptyList(), thirdStretch.updatePosition(12.1, 1, true, stations, listOf(far)))
+    }
+
     @Test fun reverseDepartureUsesTheReversePlace() {
         val state = BrakeTestAnnouncements()
         val records = listOf(record(0, null, t0), record(1, null, null))
@@ -262,10 +401,10 @@ class BrakeTestAnnouncementsTest {
         assertEquals(listOf(Event.Stretch(firstPlace, Reason.INITIAL)), state.update(2.0, 1, true, t0 + delay, stations, withFirst, records, false))
         state.resetStretch()
         assertEquals(listOf(Event.Stretch(firstPlace, Reason.INITIAL)), state.update(2.1, 1, true, t0 + delay + 1000, stations, withFirst, records, false))
-        // Смена поезда: решение принимается заново по тому же отправлению, пока оно недавнее.
-        state.reset()
-        assertEquals(listOf(Event.Stretch(firstPlace, Reason.INITIAL)), state.update(2.2, 1, true, t0 + 3 * min, stations, withFirst, records, false))
-        val stateLater = BrakeTestAnnouncements()
-        assertEquals(emptyList(), stateLater.update(2.2, 1, true, t0 + window + 1, stations, withFirst, records, false), "отправление давно")
+        // После повторного выбора поезда нужен либо старт на оси, либо сохранённая точка.
+        state.reset(t0 + 3 * min)
+        state.observeStationTimes(records, t0 + 3 * min, passenger = false, workStartedMs = workStarted)
+        assertEquals(emptyList(), state.updatePosition(2.2, 1, true, stations, withFirst))
+        assertEquals(listOf(Event.Stretch(firstPlace, Reason.INITIAL)), state.updatePosition(2.2, 1, true, stations, withFirst, departureKm = 0.0))
     }
 }

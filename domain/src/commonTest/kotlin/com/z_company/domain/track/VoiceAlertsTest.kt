@@ -129,6 +129,23 @@ class VoiceAlertsTest {
         assertTrue(s.shouldSpeak(20, 800.0))
     }
 
+    @Test fun interruptedSpeechKeepsItsCompletionCallback() {
+        var played = false
+        val speech = WarningSpeech(
+            WarnPhrases.text("Проба тормозов"), WarningSpeechPriority.ENTER, "brake-intro",
+            shouldPlay = { !played }, onPlayed = { played = true },
+        )
+        val queue = WarningSpeechQueue()
+        queue.add(speech)
+
+        val interrupted = queue.retainCompletion(null).single()
+        assertEquals(speech, interrupted)
+        assertFalse(played)
+        queue.add(interrupted)
+        requireNotNull(queue.poll()).onPlayed?.invoke()
+        assertTrue(played)
+    }
+
     // --- доступные шаги повторов (решение владельца) ---
     @Test fun repeatOptionsByMainDistance() {
         assertEquals(listOf(200), VoiceTriggers.repeatOptions(500))

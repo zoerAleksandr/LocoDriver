@@ -27,11 +27,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import android.content.pm.ActivityInfo
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -703,7 +706,7 @@ internal fun ProfileChart(
                 (travelDir < 0 && b.direction == BrakeTestDirection.REVERSE)
         }
     }
-    var selectedBrakeTest by remember(section.id) { mutableStateOf<SectionBrakeTest?>(null) }
+    var selectedBrakeTest by remember(section.id, section.axisHash, travelDir) { mutableStateOf<SectionBrakeTest?>(null) }
     val currentBrakeTests by rememberUpdatedState(visibleBrakeTests)
     val currentLive by rememberUpdatedState(live)
     val currentBrakeTestClick by rememberUpdatedState<(SectionBrakeTest) -> Unit>({ selectedBrakeTest = it })
@@ -1187,10 +1190,30 @@ internal fun ProfileChart(
         AppAlertDialog(
             onDismissRequest = { selectedBrakeTest = null },
             title = "Проба тормозов",
-            text = labelText + kmPosition + distanceText,
             confirmText = "Понятно",
             onConfirm = { selectedBrakeTest = null },
-        )
+        ) {
+            model.voiceSettings?.let { settings ->
+                val location = brakeTest.locationOn(section.id)
+                var alwaysRemind by remember(settings, location) { mutableStateOf(settings.remindsBeforeBrakeTest(location)) }
+                Row(
+                    modifier = Modifier.fillMaxWidth().toggleable(
+                        value = alwaysRemind,
+                        role = Role.Switch,
+                        onValueChange = { enabled ->
+                            settings.setBrakeTestReminder(location, enabled)
+                            alwaysRemind = enabled
+                        },
+                    ).padding(bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Напоминать всегда", modifier = Modifier.weight(1f), fontSize = 14.sp)
+                    Switch(checked = alwaysRemind, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = Pst.accent))
+                }
+            }
+            Text(labelText + kmPosition + distanceText, fontSize = 14.sp, lineHeight = 20.sp)
+        }
     }
 }
 
@@ -1395,7 +1418,8 @@ internal fun ProfileFullScreen(
                 // «Настройка голоса»: тот же экран, что из настроек карты.
                 val voiceSettings = model.voiceSettings
                 val voiceEnabled = voiceSettings?.enabled == true &&
-                    com.z_company.domain.track.VoiceCategory.entries.any { voiceSettings.category(it).enabled }
+                    (voiceSettings.hasBrakeTestReminders ||
+                        com.z_company.domain.track.VoiceCategory.entries.any { voiceSettings.category(it).enabled })
                 Box(
                     modifier = Modifier
                         .size(38.dp)

@@ -139,7 +139,7 @@ object VirtualSection {
                     BrakeTestDirection.REVERSE -> BrakeTestDirection.FORWARD
                     BrakeTestDirection.UNASSIGNED -> BrakeTestDirection.UNASSIGNED
                 }
-                brakeTests += bt.copy(km = mapKm(bt.km), direction = direction)
+                brakeTests += bt.copy(km = mapKm(bt.km), direction = direction, sourceLocation = bt.locationOn(owner.id))
             }
             offset += t.lengthKm
         }
@@ -166,7 +166,7 @@ object VirtualSection {
             stations = stationsOut,
             signals = dedupeBy(signals, { it.km }, { it.label }),
             crossings = dedupeBy(crossings, { it.km }, { it.label }),
-            brakeTests = dedupeBy(brakeTests, { it.km }, { it.label }),
+            brakeTests = dedupeBy(brakeTests, { it.km }, { "${it.label}|${it.direction}" }),
             trackDivergences = divergences.sortedBy { it.fromKm },
             trackRanges = trackRanges.sortedBy { it.fromKm },
             permanentSpeeds = permanentSpeeds.sortedBy { it.fromKm },

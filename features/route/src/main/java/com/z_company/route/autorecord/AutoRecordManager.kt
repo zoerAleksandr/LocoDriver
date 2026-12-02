@@ -166,6 +166,7 @@ class AutoRecordManager(
     private var expiryJob: Job? = null
     private var targetWatchJob: Job? = null
     @Volatile private var routesForGpsSession: List<com.z_company.domain.entities.route.Route> = emptyList()
+    @Volatile private var currentRouteForGpsSession: com.z_company.domain.entities.route.Route? = null
     private val profileSessionLock = Any()
     private var profileVoiceSession: ProfileVoiceSession? = null
 
@@ -236,6 +237,11 @@ class AutoRecordManager(
     /** Актуальные времена станций для озвучки: снимок формы может отставать от записей «АВТО». */
     internal fun recordedProfileTrain(routeId: String, trainId: String): Train? =
         routesForGpsSession.firstOrNull { it.basicData.id == routeId }?.trains?.firstOrNull { it.trainId == trainId }
+
+    internal fun currentProfileWorkStart(routeId: String, nowMs: Long): Long? =
+        currentRouteForGpsSession?.basicData?.takeIf {
+            it.id == routeId && com.z_company.domain.track.WorkSessionPolicy.isActive(it.timeEndWork, nowMs)
+        }?.timeStartWork?.takeIf { it <= nowMs }
 
     /** Открытый экран «Поезд» регистрируется здесь, чтобы события шли в его форму, а не мимо неё. */
     private class Editor(val trainId: String, val apply: suspend (StopEvent, String?) -> Boolean)
@@ -542,6 +548,7 @@ class AutoRecordManager(
     @Synchronized
     private fun reconcileWorkSessionGps(routes: List<com.z_company.domain.entities.route.Route>) {
         val active = routes.findCurrentRoute(nowMs(), settings)
+        currentRouteForGpsSession = active
         val session = synchronized(profileSessionLock) { profileVoiceSession }
         if (session != null && (active?.basicData?.id != session.routeId ||
                 !com.z_company.domain.track.WorkSessionPolicy.isActive(active?.basicData?.timeEndWork, nowMs()))) {

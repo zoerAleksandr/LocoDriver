@@ -26,6 +26,19 @@ class AlternativeRouteTest {
         assertEquals(mapOf("even" to "2"), actual.reverseDefaults)
     }
 
+    @Test fun virtual_section_preserves_brake_test_locations_in_both_directions() {
+        val forward = SectionBrakeTest(7.0, direction = BrakeTestDirection.FORWARD)
+        val reverse = forward.copy(direction = BrakeTestDirection.REVERSE)
+        val base = section("base", 10.0, 1.0).copy(brakeTests = listOf(forward, reverse))
+        val edge = GraphEdge("edge", base.id, 0.0, 10.0, "a", "b", 10.0)
+        val result = assertNotNull(VirtualSection.compose(listOf(EdgeTraversal(edge, 9.0, 5.0)), mapOf(base.id to base)))
+
+        assertEquals(listOf(2.0, 2.0), result.brakeTests.map { it.km })
+        val byDirection = result.brakeTests.associateBy { it.direction }
+        assertEquals(forward.locationOn(base.id), byDirection[BrakeTestDirection.REVERSE]?.locationOn(result.id))
+        assertEquals(reverse.locationOn(base.id), byDirection[BrakeTestDirection.FORWARD]?.locationOn(result.id))
+    }
+
     @Test
     fun different_length_and_mileage_in_both_directions() {
         val base = section("base", 10.0, 1.0)

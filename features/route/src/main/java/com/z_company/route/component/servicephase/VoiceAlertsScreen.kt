@@ -122,7 +122,10 @@ private fun CategoryCard(settings: WarningVoiceSettings, c: VoiceCategory, tick:
                 colors = SwitchDefaults.colors(checkedTrackColor = Pst.accent))
         }
         if (!cs.enabled) {
-            Text("Выключено — оповещений этой категории не будет.", style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
+            val hint = if (c == VoiceCategory.BRAKE_TESTS && settings.enabled) {
+                "Звучат только напоминания о пробах, для которых включено «Напоминать всегда»."
+            } else "Выключено — оповещений этой категории не будет."
+            Text(hint, style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
             return@Column
         }
         if (c == VoiceCategory.BRAKE_TESTS) {

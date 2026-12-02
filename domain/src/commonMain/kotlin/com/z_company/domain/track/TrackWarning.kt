@@ -297,7 +297,13 @@ enum class WarningSpeechPriority {
 }
 
 /** [key] - ключ состояния повторов фразы (тот же, что у вызывающего); null - фраза однократная. */
-data class WarningSpeech(val phrase: WarnPhrase, val priority: WarningSpeechPriority, val key: String? = null)
+data class WarningSpeech(
+    val phrase: WarnPhrase,
+    val priority: WarningSpeechPriority,
+    val key: String? = null,
+    val shouldPlay: (() -> Boolean)? = null,
+    val onPlayed: (() -> Unit)? = null,
+)
 
 /** Фраза, когда последнее предупреждение проследовано. */
 const val WARNING_SPEECH_NO_MORE = "Больше предупреждений нет"
@@ -308,21 +314,28 @@ const val WARNING_SPEECH_NO_MORE = "Больше предупреждений н
  * порядке поступления. Одинаковое сообщение, уже стоящее в очереди, повторно не добавляется. Не потокобезопасна.
  */
 class WarningSpeechQueue {
-    private class Item(val seq: Long, val phrase: WarnPhrase, val priority: WarningSpeechPriority, val key: String?)
+    private class Item(val seq: Long, val speech: WarningSpeech)
 
     private val items = ArrayList<Item>()
     private var seq = 0L
 
-    fun add(phrase: WarnPhrase, priority: WarningSpeechPriority, key: String? = null) {
-        if (items.any { it.phrase.text == phrase.text && it.priority == priority }) return
-        items += Item(seq++, phrase, priority, key)
+    fun add(phrase: WarnPhrase, priority: WarningSpeechPriority, key: String? = null) =
+        add(WarningSpeech(phrase, priority, key))
+
+    fun add(speech: WarningSpeech) {
+        if (items.any {
+                it.speech.priority == speech.priority && it.speech.phrase.text == speech.phrase.text &&
+                    (speech.shouldPlay == null || it.speech.key == speech.key)
+            }
+        ) return
+        items += Item(seq++, speech)
     }
 
     /** Следующее сообщение или null. */
     fun poll(): WarningSpeech? {
-        val next = items.minWithOrNull(compareBy<Item> { it.priority.ordinal }.thenBy { it.seq }) ?: return null
+        val next = items.minWithOrNull(compareBy<Item> { it.speech.priority.ordinal }.thenBy { it.seq }) ?: return null
         items.remove(next)
-        return WarningSpeech(next.phrase, next.priority, next.key)
+        return next.speech
     }
 
     /**
@@ -330,10 +343,9 @@ class WarningSpeechQueue {
      * на середине, она возвращается в очередь. Сброшенные ожидающие возвращаются: они не прозвучали.
      */
     fun retainCompletion(playing: WarningSpeech?): List<WarningSpeech> {
-        val dropped = items.filter { it.priority < WarningSpeechPriority.EXIT }
-            .map { WarningSpeech(it.phrase, it.priority, it.key) }
-        items.removeAll { it.priority < WarningSpeechPriority.EXIT }
-        if (playing != null && playing.priority >= WarningSpeechPriority.EXIT) add(playing.phrase, playing.priority, playing.key)
+        val dropped = items.filter { it.speech.priority < WarningSpeechPriority.EXIT }.map { it.speech }
+        items.removeAll { it.speech.priority < WarningSpeechPriority.EXIT }
+        if (playing != null && playing.priority >= WarningSpeechPriority.EXIT) add(playing)
         return dropped
     }
 
