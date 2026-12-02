@@ -9,9 +9,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import com.z_company.domain.autorecord.MotionSample
 import com.z_company.domain.brake.BrakeCertificateData
 import com.z_company.domain.brake.BrakeCertificateEngine
 import com.z_company.domain.brake.storage.BrakeCertificateUseCase
+import com.z_company.domain.entities.route.Train
+import com.z_company.domain.track.BrakeTestAnnouncements
 import com.z_company.domain.track.Calibration
 import com.z_company.domain.track.ActiveTrackChoice
 import com.z_company.domain.track.AlternativeRouteComposer
@@ -267,6 +270,7 @@ internal class ProfileModel(
     /** Участок плеча поезда: один и тот же участок для профиля плеча и всех экранов ДУ-61 ([ensureLegSection]). */
     private val legSections: LegSectionResolver? = null,
     private val certificates: BrakeCertificateUseCase? = null,
+    private val recordedTrain: (routeId: String, trainId: String) -> Train? = { _, _ -> null },
 ) {
     /** Не вошёл в аккаунт: участки отдаются только вошедшему (25.10.2026), кэш прежнего аккаунта не показываем. */
     var needLogin by mutableStateOf(false)
@@ -907,7 +911,7 @@ internal class ProfileModel(
         voiceSettings?.category(category)?.takeIf { it.enabled }
 
     /** Оповещения о пробах тормозов: цепочка после отправления, для которого проба нужна ([com.z_company.domain.track.BrakeTestAnnouncements]). */
-    private val brakeTests = com.z_company.domain.track.BrakeTestAnnouncements()
+    private val brakeTests = BrakeTestAnnouncements()
     private var brakeTrainId: String? = null
     private var brakeDirection = 0
     private var brakeSectionId: String? = null
@@ -1639,27 +1643,23 @@ internal class ProfileModel(
      * Пробы тормозов: цепочка «на этом перегоне нужна проба тормозов … N км M пк» → «через … метров проба тормозов» (по дистанции
      * и повторам категории) → «сейчас проба тормозов». Включается только после отправления, для которого проба нужна.
      */
-    private fun announceBrakeTests(v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, moving: Boolean, nowMs: Long) {
-        val currentTrain = train ?: return
+    private fun announceBrakeTests(
+        v: WarningVoice, s: SectionProfile, p: LivePosition, dir: Int, moving: Boolean, nowMs: Long,
+    ) = synchronized(brakeTests) {
+        val currentTrain = train?.takeIf { it.id == brakeTrainId } ?: return
         val direction = if (manualReversed != null || motionReversed != null || legReversed(s, stopNames) != null) dir else 0
-        if (brakeTrainId != currentTrain.id) {
-            brakeTrainId = currentTrain.id
-            brakeDirection = direction
+        if (brakeSectionId != s.id || (direction != 0 && brakeDirection != direction)) {
             brakeSectionId = s.id
-            brakeTests.reset()
-        } else if (direction != 0 && brakeDirection != 0 && brakeDirection != direction) {
             brakeDirection = direction
-            brakeTests.reset()
-        } else if (direction != 0) brakeDirection = direction
-        if (brakeSectionId != s.id) {
-            brakeSectionId = s.id
             brakeTests.resetStretch()
         }
+        val records = recordedTrain(currentTrain.routeId, currentTrain.id)?.stations?.map {
+            BrakeTestAnnouncements.StationTimes(it.orderIndex, it.timeArrival, it.timeDeparture)
+        } ?: currentTrain.stations.map {
+            BrakeTestAnnouncements.StationTimes(it.orderIndex, it.timeArrival, it.timeDeparture)
+        }
         val events = brakeTests.update(
-            p.kmAxis, direction, moving, nowMs, stationsOnProfile(s), s.brakeTests,
-            currentTrain.stations.map {
-                com.z_company.domain.track.BrakeTestAnnouncements.StationTimes(it.orderIndex, it.timeArrival, it.timeDeparture)
-            },
+            p.kmAxis, direction, moving, nowMs, stationsOnProfile(s), s.brakeTests, records,
             passenger = permanentSpeedCategory == com.z_company.domain.track.PermanentSpeedCategory.PASSENGER,
         )
         val place = brakeTests.target
@@ -1671,12 +1671,12 @@ internal class ProfileModel(
         val settings = voiceCategory(VoiceCategory.BRAKE_TESTS) ?: return
         events.forEach { event ->
             when (event) {
-                is com.z_company.domain.track.BrakeTestAnnouncements.Event.Stretch ->
+                is BrakeTestAnnouncements.Event.Stretch ->
                     VoiceTriggers.brakeStretchPhrase(
-                        initial = event.reason == com.z_company.domain.track.BrakeTestAnnouncements.Reason.INITIAL,
+                        initial = event.reason == BrakeTestAnnouncements.Reason.INITIAL,
                         test = event.test, kmMarks = s.kmMarks,
                     )?.let { v.speak(it, com.z_company.domain.track.WarningSpeechPriority.ENTER) }
-                is com.z_company.domain.track.BrakeTestAnnouncements.Event.AtPlace ->
+                is BrakeTestAnnouncements.Event.AtPlace ->
                     v.speak(com.z_company.domain.track.WarnPhrases.brakeAtPlace(), com.z_company.domain.track.WarningSpeechPriority.ENTER)
             }
         }
@@ -2087,6 +2087,18 @@ internal class ProfileModel(
     suspend fun onFix(fix: GeoFix?, speedKmh: Double?, timeMs: Long, receivedAtMs: Long = System.currentTimeMillis()) {
         voiceFixTimeout?.cancel()
         val moving = trackMovement(fix, speedKmh, timeMs, receivedAtMs)
+        synchronized(brakeTests) {
+            val trainId = train?.id
+            if (brakeTrainId != trainId) {
+                brakeTrainId = trainId
+                brakeTests.reset()
+                brakeTargetKey?.let { voiceStates.remove(it) }
+                brakeTargetKey = null
+            }
+            if (trainId != null && fix != null && receivedAtMs != 0L && VoiceTriggers.fixIsFresh(receivedAtMs, System.currentTimeMillis())) {
+                brakeTests.observeMotion(MotionSample(timeMs, fix.latitude, fix.longitude, speedKmh, fix.accuracyMeters))
+            }
+        }
         voiceFixTimeout = voice?.let { speaker ->
             if (!moving) {
                 // Стоянка, неизвестная скорость или нет свежего фикса.
@@ -3077,6 +3089,7 @@ internal fun rememberProfileModel(
                 repo, ProfileCalibrationStore(context), modelScope, railLookup, TrackWarningStore(context), voice, voiceSettings, journal,
                 lengthStore = TrainLengthStore(context), declineStore = OfferDeclineStore(context), locoSeries = locoSeries,
                 sessionStore = ProfileSessionStore(context), legSections = legSections, certificates = certificates,
+                recordedTrain = autoRecordManager::recordedProfileTrain,
                 onMeasureTrainLengthPassed = {
                     val vibrator = context.getSystemService(android.os.Vibrator::class.java)
                     if (vibrator != null) {

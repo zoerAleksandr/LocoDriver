@@ -1,13 +1,14 @@
 package com.z_company.domain.track
 
+import com.z_company.domain.autorecord.MotionSample
 import com.z_company.domain.track.BrakeTestAnnouncements.Event
 import com.z_company.domain.track.BrakeTestAnnouncements.Reason
 import com.z_company.domain.track.BrakeTestAnnouncements.StationTimes
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
-/** Оповещения о пробе решаются по записанным временам «Поезда», без фиксации самой остановки. */
 class BrakeTestAnnouncementsTest {
     private val stations = listOf(SectionStation(0.0, "A"), SectionStation(5.0, "B"), SectionStation(10.0, "C"), SectionStation(15.0, "D"))
     private val reversePlace = SectionBrakeTest(2.0, direction = BrakeTestDirection.REVERSE)
@@ -129,6 +130,116 @@ class BrakeTestAnnouncementsTest {
         assertEquals(emptyList(), state.update(6.0, 1, true, t0 + delay, stations, tests, records, false))
     }
 
+    @Test fun longDwellBeforeStationUsesTheNextStretchAndSupersedesInitialDeparture() {
+        val state = BrakeTestAnnouncements()
+        val departure = t0 - 42 * min
+        val initial = listOf(record(0, null, departure - 4 * min), initialOld[1], initialOld[2])
+        assertEquals(emptyList(), state.update(4.0, 1, true, departure, stations, tests, initial, false))
+
+        val afterDwell = listOf(initial[0], record(1, departure, t0), initialOld[2])
+        assertEquals(emptyList(), state.update(4.8, 1, true, t0 + delay, stations, tests, afterDwell, false))
+        assertEquals(
+            listOf(Event.Stretch(place, Reason.AFTER_DWELL)),
+            state.update(5.1, 1, true, t0 + 4 * min, stations, tests, afterDwell, false),
+        )
+        assertEquals(emptyList(), state.update(4.99, 1, true, t0 + 4 * min + 1_000L, stations, tests, afterDwell, false))
+        assertEquals(emptyList(), state.update(5.12, 1, true, t0 + 4 * min + 2_000L, stations, tests, afterDwell, false))
+        assertEquals(place, state.target)
+    }
+
+    @Test fun confirmedGpsDepartureWithRecordedArrivalWaitsForTheStretchAndSoundsOnce() {
+        val state = BrakeTestAnnouncements()
+        val arrival = t0 - 70 * min
+        val awaitingDeparture = listOf(initialOld[0], record(1, arrival, null), initialOld[2])
+        observeDwell(state, arrival + 20_000L)
+        assertEquals(emptyList(), state.update(10.3, -1, true, t0 + min, stations, tests, awaitingDeparture, false))
+        state.resetStretch()
+        assertEquals(
+            listOf(Event.Stretch(reversePlace, Reason.AFTER_DWELL)),
+            state.update(4.8, -1, true, t0 + 34 * min, stations, tests, awaitingDeparture, false),
+        )
+        assertEquals(listOf(Event.AtPlace(reversePlace)), state.update(1.9, -1, true, t0 + 40 * min, stations, tests, awaitingDeparture, false))
+
+        val recorded = listOf(initialOld[0], record(1, arrival, t0 + 40 * min), initialOld[2])
+        assertEquals(emptyList(), state.update(1.8, -1, true, t0 + 42 * min, stations, tests, recorded, false))
+        assertFalse(state.isArmed)
+        assertNull(state.target)
+    }
+
+    @Test fun absentOrUnrelatedArrivalCannotUseGpsDeparture() {
+        val state = BrakeTestAnnouncements()
+        val arrival = t0 - 36 * min
+        observeDwell(state, arrival)
+        assertEquals(emptyList(), state.update(5.1, 1, true, t0 + min, stations, tests, initialOld, false))
+        val unrelated = listOf(initialOld[0], record(1, arrival - 8 * min, null), initialOld[2])
+        assertEquals(emptyList(), state.update(5.2, 1, true, t0 + min, stations, tests, unrelated, false))
+    }
+
+    @Test fun gapInGpsCannotCountAsLongDwell() {
+        val state = BrakeTestAnnouncements()
+        val arrival = t0 - 36 * min
+        for (offset in 0L..60_000L step 10_000L) {
+            state.observeMotion(MotionSample(arrival + offset, 0.0, 0.0, 0.0, 5f))
+        }
+        observeDeparture(state)
+        val records = listOf(initialOld[0], record(1, arrival, null), initialOld[2])
+        assertEquals(emptyList(), state.update(5.1, 1, true, t0 + min, stations, tests, records, false))
+    }
+
+    @Test fun falseSpeedWithUnchangedCoordinatesDoesNotConfirmDeparture() {
+        val state = BrakeTestAnnouncements()
+        val arrival = t0 - 36 * min
+        observeStanding(state, arrival)
+        for (offset in 0L..60_000L step 10_000L) {
+            state.observeMotion(MotionSample(t0 + offset, 0.0, 0.0, 12.0, 5f))
+        }
+        val records = listOf(initialOld[0], record(1, arrival, null), initialOld[2])
+        assertEquals(emptyList(), state.update(5.1, 1, true, t0 + min, stations, tests, records, false))
+    }
+
+    @Test fun aSingleCoordinateJumpDoesNotConfirmDeparture() {
+        val state = BrakeTestAnnouncements()
+        val arrival = t0 - 36 * min
+        observeStanding(state, arrival)
+        for (offset in 0L..60_000L step 10_000L) {
+            val longitude = if (offset == 0L) 0.0 else 0.0009
+            state.observeMotion(MotionSample(t0 + offset, 0.0, longitude, 12.0, 5f))
+        }
+        val records = listOf(initialOld[0], record(1, arrival, null), initialOld[2])
+        assertEquals(emptyList(), state.update(5.1, 1, true, t0 + min, stations, tests, records, false))
+    }
+
+    @Test fun unreliableFixRestartsMovementConfirmation() {
+        val state = BrakeTestAnnouncements()
+        val arrival = t0 - 36 * min
+        observeStanding(state, arrival)
+        for (step in 0..5) {
+            val accuracy = if (step == 2) 100f else 5f
+            state.observeMotion(MotionSample(t0 + step * 10_000L, 0.0, step * 0.0003, 12.0, accuracy))
+        }
+        val records = listOf(initialOld[0], record(1, arrival, null), initialOld[2])
+        assertEquals(emptyList(), state.update(5.1, 1, true, t0 + 50_000L, stations, tests, records, false))
+        state.observeMotion(MotionSample(t0 + min, 0.0, 0.0018, 12.0, 5f))
+        assertEquals(listOf(Event.Stretch(place, Reason.AFTER_DWELL)), state.update(5.2, 1, true, t0 + min, stations, tests, records, false))
+    }
+
+    private fun observeStanding(state: BrakeTestAnnouncements, arrival: Long) {
+        for (time in arrival until t0 step 10_000L) {
+            state.observeMotion(MotionSample(time, 0.0, 0.0, 0.0, 5f))
+        }
+    }
+
+    private fun observeDeparture(state: BrakeTestAnnouncements) {
+        for (step in 0..3) {
+            state.observeMotion(MotionSample(t0 + step * 10_000L, 0.0, step * 0.0003, 12.0, 5f))
+        }
+    }
+
+    private fun observeDwell(state: BrakeTestAnnouncements, arrival: Long) {
+        observeStanding(state, arrival)
+        observeDeparture(state)
+    }
+
     @Test fun stretchWithoutAPlaceWaitsForTheNextStretch() {
         val state = BrakeTestAnnouncements()
         val far = SectionBrakeTest(12.0, direction = BrakeTestDirection.FORWARD)
@@ -151,7 +262,7 @@ class BrakeTestAnnouncementsTest {
         assertEquals(listOf(Event.Stretch(firstPlace, Reason.INITIAL)), state.update(2.0, 1, true, t0 + delay, stations, withFirst, records, false))
         state.resetStretch()
         assertEquals(listOf(Event.Stretch(firstPlace, Reason.INITIAL)), state.update(2.1, 1, true, t0 + delay + 1000, stations, withFirst, records, false))
-        // Смена поезда или направления: решение принимается заново по тому же отправлению, пока оно недавнее.
+        // Смена поезда: решение принимается заново по тому же отправлению, пока оно недавнее.
         state.reset()
         assertEquals(listOf(Event.Stretch(firstPlace, Reason.INITIAL)), state.update(2.2, 1, true, t0 + 3 * min, stations, withFirst, records, false))
         val stateLater = BrakeTestAnnouncements()

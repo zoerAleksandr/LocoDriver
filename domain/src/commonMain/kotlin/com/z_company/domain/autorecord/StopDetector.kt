@@ -1,5 +1,7 @@
 package com.z_company.domain.autorecord
 
+import com.z_company.domain.util.GnssPlausibility
+
 /** Отсчёт скорости для детектора. Не зависит от Android: GPS-слой переводит свои точки сюда. */
 data class MotionSample(
     val timeMs: Long,
@@ -76,7 +78,10 @@ data class StopDetectionConfig(
  * Начальное состояние «неизвестно» ведёт себя как «едем»: первая же стоянка даёт ARRIVAL
  * (потребитель сам решит, нужна ли она, см. [AutoTrainWriter]).
  */
-class StopDetector(private val config: StopDetectionConfig = StopDetectionConfig()) {
+class StopDetector(
+    private val config: StopDetectionConfig = StopDetectionConfig(),
+    private val requirePositionProgress: Boolean = false,
+) {
 
     private companion object {
         /** Типичное ускорение при трогании грузового состава, м/с2: оценка времени разгона. */
@@ -187,7 +192,7 @@ class StopDetector(private val config: StopDetectionConfig = StopDetectionConfig
             } else if (provisionalRest != null && speed > config.moveSpeedKmh) {
                 // Отправление без подтверждённого прибытия: «АВТО» включили на стоянке и сразу тронулись.
                 val start = windowStart ?: sample.also { windowStart = it }
-                if (sample.timeMs - start.timeMs >= config.moveMinDurationMs) {
+                if (confirmsDeparture(start, sample)) {
                     windowStart = null
                     val real = rollbackToRest(start)
                     provisionalRest = null
@@ -200,7 +205,7 @@ class StopDetector(private val config: StopDetectionConfig = StopDetectionConfig
         } else {
             if (speed > config.moveSpeedKmh) {
                 val start = windowStart ?: sample.also { windowStart = it }
-                if (sample.timeMs - start.timeMs >= config.moveMinDurationMs) {
+                if (confirmsDeparture(start, sample)) {
                     stopped = false
                     windowStart = null
                     val real = rollbackToRest(start)
@@ -211,6 +216,27 @@ class StopDetector(private val config: StopDetectionConfig = StopDetectionConfig
                 null
             }
         }
+    }
+
+    private fun confirmsDeparture(start: MotionSample, end: MotionSample): Boolean {
+        val duration = end.timeMs - start.timeMs
+        if (duration < config.moveMinDurationMs) return false
+        if (!requirePositionProgress) return true
+
+        // Два последовательных смещения за пределы погрешности отличают движение от одиночного скачка координат.
+        val middle = buffer.lastOrNull { it.timeMs in (start.timeMs + 1)..(start.timeMs + duration / 2) } ?: return false
+        val firstShift = positionShift(start, middle) ?: return false
+        val secondShift = positionShift(middle, end) ?: return false
+        val totalShift = positionShift(start, end) ?: return false
+        val minimumTravelM = config.moveSpeedKmh * config.moveMinDurationMs / 3_600.0
+        return totalShift >= maxOf(firstShift, secondShift, minimumTravelM)
+    }
+
+    private fun positionShift(from: MotionSample, to: MotionSample): Double? {
+        val fromAccuracy = from.accuracyM ?: return null
+        val toAccuracy = to.accuracyM ?: return null
+        val distance = GnssPlausibility.distanceM(from.latitude, from.longitude, to.latitude, to.longitude)
+        return distance.takeIf { it > fromAccuracy + toAccuracy }
     }
 
     /**

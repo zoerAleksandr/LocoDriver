@@ -1,14 +1,19 @@
 package com.z_company.domain.track
 
+import com.z_company.domain.autorecord.MotionSample
+import com.z_company.domain.autorecord.StopDetectionConfig
+import com.z_company.domain.autorecord.StopDetector
+import com.z_company.domain.autorecord.StopEventType
+import kotlin.math.abs
+
 /**
  * Оповещения о пробе тормозов после отправления: цепочка «на этом перегоне нужна проба тормозов … на N километре, M пикете» →
  * «через … метров проба тормозов» (повторы - на вызывающем, по настройкам категории) → «сейчас проба тормозов».
  *
  * Проба нужна, только если поезд отправился с первоначальной станции или после стоянки не короче порога (30 минут,
- * пассажирскому - 20). Отправление и стоянка берутся только из записанных времен станций «Поезда»: по последней станции с
- * записанным отправлением; имя станции, её наличие на участке и сам факт остановки не требуются. Решение принимается не раньше
- * чем через [DECISION_DELAY_MS] после записанного отправления (время должно успеть записаться автоматически) и не позже чем
- * через [DECISION_WINDOW_MS] - более старое отправление не считается недавним. Проба не нужна или времен нет - в пути тишина.
+ * пассажирскому - 20). По записанным временам «Поезда» решение принимается через [DECISION_DELAY_MS] после отправления
+ * и не позже чем через [DECISION_WINDOW_MS]. Если у последней станции записано только прибытие, подтверждённая по GPS стоянка
+ * с близким началом и последующим отправлением может сразу включить оповещение.
  */
 class BrakeTestAnnouncements {
     /** Почему нужна проба - от этого зависит фраза на перегоне. */
@@ -32,8 +37,15 @@ class BrakeTestAnnouncements {
 
     /** Последнее записанное отправление, по которому уже решено. */
     private var handled: StationTimes? = null
+    private var handledGpsArrival: StationTimes? = null
+    private val stopConfig = StopDetectionConfig()
+    private var stopDetector = StopDetector(stopConfig, requirePositionProgress = true)
+    private var lastMotionMs: Long? = null
+    private var gpsDwell: GpsDwell? = null
     private var armed: Reason? = null
     private var announcedStretch: Pair<Double, Double>? = null
+
+    private data class GpsDwell(val arrivalMs: Long, val departureMs: Long)
 
     /** Проба нужна: цепочка включена, пока место не пройдено. */
     val isArmed: Boolean get() = armed != null
@@ -42,18 +54,41 @@ class BrakeTestAnnouncements {
     var target: SectionBrakeTest? = null
         private set
 
-    /** Смена поезда или направления: всё с начала. */
+    /** Смена поезда: всё с начала. */
     fun reset() {
         handled = null
+        handledGpsArrival = null
+        stopDetector = StopDetector(stopConfig, requirePositionProgress = true)
+        lastMotionMs = null
+        gpsDwell = null
         armed = null
+        resetStretch()
+    }
+
+    /** Смена участка или направления: надобность пробы сохраняется, перегон и место ищутся заново. */
+    fun resetStretch() {
         announcedStretch = null
         target = null
     }
 
-    /** Смена участка: надобность пробы сохраняется, перегон и место ищутся заново. */
-    fun resetStretch() {
-        announcedStretch = null
-        target = null
+    /** Живой фикс, даже если положение на профиле ещё не определено. Разрыв связи не доказывает стоянку. */
+    fun observeMotion(sample: MotionSample) {
+        val previous = lastMotionMs
+        if (previous != null && sample.timeMs <= previous) return
+        val speed = sample.speedKmh
+        val accuracy = sample.accuracyM
+        if (speed == null || !speed.isFinite() || speed < 0 || accuracy == null || accuracy !in 0f..stopConfig.maxAccuracyM) {
+            stopDetector.onSignalLost()
+            return
+        }
+        if (previous != null && sample.timeMs - previous > stopConfig.maxGapMs) {
+            stopDetector = StopDetector(stopConfig, requirePositionProgress = true)
+        }
+        lastMotionMs = sample.timeMs
+        val event = stopDetector.onSample(sample) ?: return
+        if (event.type == StopEventType.DEPARTURE) {
+            gpsDwell = GpsDwell(stopDetector.stoppedSince, event.timeMs)
+        }
     }
 
     /**
@@ -71,9 +106,16 @@ class BrakeTestAnnouncements {
         records: List<StationTimes>,
         passenger: Boolean,
     ): List<Event> {
-        if (armed == null) decide(records, nowMs, VoiceTriggers.dwellThresholdMs(passenger))
+        decide(records, nowMs, VoiceTriggers.dwellThresholdMs(passenger))
         val reason = armed ?: return emptyList()
         if (!moving || direction == 0 || !headKm.isFinite()) return emptyList()
+        target?.let { place ->
+            // После объявления держим место до проследования. Колебание GPS у оси станции не начинает цепочку заново.
+            if ((place.km - headKm) * direction > 1e-9) return emptyList()
+            armed = null
+            resetStretch()
+            return listOf(Event.AtPlace(place))
+        }
         // Перегон - от ближайшей оси станции позади до ближайшей впереди по ходу.
         val axes = stations.map { it.km }.filter { it.isFinite() }
         val behind = axes.filter { (it - headKm) * direction <= 1e-9 }.maxByOrNull { (it - headKm) * direction }
@@ -87,21 +129,38 @@ class BrakeTestAnnouncements {
             target = place
             return listOf(Event.Stretch(place, reason))
         }
-        val place = target ?: return emptyList()
-        if ((place.km - headKm) * direction <= 1e-9) {
-            // Место пройдено: цепочка закончена.
-            armed = null
-            target = null
-            return listOf(Event.AtPlace(place))
-        }
         return emptyList()
     }
 
-    /** Решение по последнему записанному отправлению, если оно новое и по нему пора решать. */
+    /** Решение по недавнему отправлению: записанному или подтверждённому GPS при наличии записи о прибытии. */
     private fun decide(records: List<StationTimes>, nowMs: Long, dwellMs: Long) {
-        val latest = records.filter { it.departureMs != null }.maxByOrNull { it.orderIndex } ?: return
-        if (latest == handled) return
-        val departureMs = latest.departureMs!!
+        var lastTimed: StationTimes? = null
+        var lastDeparture: StationTimes? = null
+        for (station in records) {
+            if ((station.arrivalMs != null || station.departureMs != null) &&
+                (lastTimed == null || station.orderIndex > lastTimed.orderIndex)
+            ) lastTimed = station
+            if (station.departureMs != null && (lastDeparture == null || station.orderIndex > lastDeparture.orderIndex)) {
+                lastDeparture = station
+            }
+        }
+        val arrival = lastTimed?.arrivalMs
+        if (lastTimed != null && lastTimed.departureMs == null && arrival != null) {
+            if (lastTimed == handledGpsArrival) return
+            val dwell = gpsDwell
+            if (dwell != null && nowMs - dwell.departureMs in 0..DECISION_WINDOW_MS &&
+                abs(dwell.arrivalMs - arrival) <= GPS_ARRIVAL_TOLERANCE_MS &&
+                dwell.departureMs - dwell.arrivalMs >= dwellMs
+            ) {
+                handledGpsArrival = lastTimed
+                arm(Reason.AFTER_DWELL)
+                return
+            }
+        }
+        val latest = lastDeparture ?: return
+        val departureMs = latest.departureMs ?: return
+        val gpsArrival = handledGpsArrival
+        if (latest == handled || (gpsArrival != null && gpsArrival.orderIndex == latest.orderIndex && gpsArrival.arrivalMs == latest.arrivalMs)) return
         if (nowMs < departureMs + DECISION_DELAY_MS) return // времени отправления нужно дать записаться автоматически
         if (nowMs - departureMs > DECISION_WINDOW_MS) {
             handled = latest // давнее отправление - не это поездка
@@ -112,16 +171,18 @@ class BrakeTestAnnouncements {
             Verdict.None -> handled = latest
             is Verdict.Needed -> {
                 handled = latest
-                armed = verdict.reason
-                announcedStretch = null
-                target = null
+                arm(verdict.reason)
             }
         }
     }
 
+    private fun arm(reason: Reason) {
+        armed = reason
+        resetStretch()
+    }
+
     private fun needFor(records: List<StationTimes>, latest: StationTimes, dwellMs: Long): Verdict {
-        val first = records.minByOrNull { it.orderIndex }
-        if (first == null || latest.orderIndex == first.orderIndex) return Verdict.Needed(Reason.INITIAL)
+        if (records.none { it.orderIndex < latest.orderIndex }) return Verdict.Needed(Reason.INITIAL)
         val arrivalMs = latest.arrivalMs ?: return Verdict.Wait
         return if (latest.departureMs!! - arrivalMs >= dwellMs) Verdict.Needed(Reason.AFTER_DWELL) else Verdict.None
     }
@@ -131,5 +192,7 @@ class BrakeTestAnnouncements {
         const val DECISION_DELAY_MS = 2 * 60_000L
         /** Отправление считается недавним столько времени; позже цепочка не включается. */
         const val DECISION_WINDOW_MS = 10 * 60_000L
+        /** Прибытие в «Поезде» записывается с точностью до минуты. */
+        private const val GPS_ARRIVAL_TOLERANCE_MS = 2 * 60_000L
     }
 }

@@ -233,6 +233,10 @@ class AutoRecordManager(
         }
     }
 
+    /** Актуальные времена станций для озвучки: снимок формы может отставать от записей «АВТО». */
+    internal fun recordedProfileTrain(routeId: String, trainId: String): Train? =
+        routesForGpsSession.firstOrNull { it.basicData.id == routeId }?.trains?.firstOrNull { it.trainId == trainId }
+
     /** Открытый экран «Поезд» регистрируется здесь, чтобы события шли в его форму, а не мимо неё. */
     private class Editor(val trainId: String, val apply: suspend (StopEvent, String?) -> Boolean)
 
