@@ -176,7 +176,7 @@ object StationDirectory {
 
     /**
      * Дописать координаты станции [name] в справочник — только если у неё их ещё нет:
-     * новая запись создаётся, существующие координаты не перезаписываются (нормы не трогаем).
+     * новая запись создаётся, существующие координаты перезаписываются только при [overwrite]. Нормы сохраняются.
      * null — справочник не изменился.
      */
     fun fillCoordinates(
@@ -185,13 +185,16 @@ object StationDirectory {
         latitude: Double,
         longitude: Double,
         now: Long,
+        overwrite: Boolean = false,
     ): List<StationNorm>? {
         if (name.isBlank()) return null
         val idx = stations.indexOfFirst { key(it.name) == key(name) }
         if (idx < 0) {
             return stations + StationNorm(name = name.trim(), latitude = latitude, longitude = longitude, updatedAt = now)
         }
-        if (stations[idx].hasCoordinates) return null
+        val existing = stations[idx]
+        if (existing.hasCoordinates && !overwrite) return null
+        if (existing.latitude == latitude && existing.longitude == longitude) return null
         return stations.toMutableList().also {
             it[idx] = it[idx].copy(latitude = latitude, longitude = longitude, updatedAt = now)
         }

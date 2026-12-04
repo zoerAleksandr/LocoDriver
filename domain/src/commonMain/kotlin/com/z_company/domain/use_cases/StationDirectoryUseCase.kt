@@ -2,6 +2,7 @@
 
 package com.z_company.domain.use_cases
 
+import com.z_company.core.ResultState
 import com.z_company.domain.entities.norma_time.StationNorm
 import com.z_company.domain.entities.setting.ServicePhase
 import com.z_company.domain.repositories.StationNormRepository
@@ -11,6 +12,7 @@ import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,6 +48,15 @@ class StationDirectoryUseCase(private val repository: StationNormRepository) {
     /** Координаты станции [name] из GPS — в справочник, только если у станции их нет (§6.9). */
     suspend fun fillCoordinates(name: String, latitude: Double, longitude: Double) =
         update { StationDirectory.fillCoordinates(it, name, latitude, longitude, now()) }
+
+    /** Подтверждённая пользователем точка заменяет координаты в карточке станции. */
+    suspend fun updateCoordinates(name: String, latitude: Double, longitude: Double): Boolean =
+        mutex.withLock {
+            val stations = StationDirectory.fillCoordinates(
+                repository.getAll(), name, latitude, longitude, now(), overwrite = true,
+            ) ?: return@withLock true
+            repository.replaceAll(stations).first { it is ResultState.Success || it is ResultState.Error } is ResultState.Success
+        }
 
     private var backfilled = false
 

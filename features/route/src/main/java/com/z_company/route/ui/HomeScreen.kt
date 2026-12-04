@@ -168,7 +168,6 @@ import com.z_company.route.component.LinearPagerIndicator
 import com.z_company.route.component.PdfActionSheet
 import com.z_company.route.component.PdfContentDialog
 import com.z_company.route.component.RouteQuickViewSheet
-import com.z_company.route.component.HomeScreenSkeleton
 import com.z_company.route.component.PullToSyncContainer
 import com.z_company.route.viewmodel.PdfViewModel
 import com.z_company.route.viewmodel.RouteActionsHelper
@@ -1101,10 +1100,7 @@ fun HomeScreen(
             onMessageShown = onPullSyncMessageShown,
             modifier = Modifier.padding(padding),
         ) {
-            AsyncData(
-                resultState = uiState,
-                loadingContent = { HomeScreenSkeleton() }
-            ) {
+            AsyncData(resultState = uiState) {
                 LazyColumn(
                 Modifier
                     .fillMaxSize()

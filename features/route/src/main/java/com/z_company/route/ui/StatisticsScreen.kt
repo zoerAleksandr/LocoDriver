@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.z_company.core.ui.theme.MonoFont
+import com.z_company.core.ui.component.LoadingSphere
 import com.z_company.route.component.StatIcons
 import androidx.compose.foundation.layout.PaddingValues
 import com.z_company.route.viewmodel.StatCompareOption
@@ -239,12 +240,8 @@ private fun LoadingContent() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        CircularProgressIndicator(
-            color = MaterialTheme.colorScheme.tertiary,
-            strokeWidth = 3.dp,
-            modifier = Modifier.size(44.dp),
-        )
-        Spacer(Modifier.height(18.dp))
+        LoadingSphere(diameter = 92.dp)
+        Spacer(Modifier.height(8.dp))
         Text(
             text = "Считаем статистику…",
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),

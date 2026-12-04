@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.z_company.core.ui.theme.MonoFont
+import com.z_company.core.ui.component.GenericLoading
 import com.z_company.core.ui.theme.Shapes
 import com.z_company.route.component.ChipApp
 import com.z_company.route.component.AppAlertDialog
@@ -88,9 +89,7 @@ fun OfflineSectionsScreen(viewModel: OfflineSectionsViewModel, onBack: () -> Uni
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when {
                 ui.needLogin -> Note("Участки доступны после входа в аккаунт. Войдите в приложение (Профиль).")
-                ui.loading && ui.items.isEmpty() -> Box(Modifier.fillMaxWidth().padding(top = 32.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
-                }
+                ui.loading && ui.items.isEmpty() -> GenericLoading("Загрузка участков…")
                 else -> {
                     Summary(ui.downloadedCount, ui.totalBytes, ui.outdatedCount, ui.busy, { viewModel.updateOutdated() })
                     OutlinedTextField(

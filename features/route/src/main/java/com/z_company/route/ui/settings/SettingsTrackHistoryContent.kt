@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.z_company.core.ui.theme.MonoFont
+import com.z_company.core.ui.component.LoadingSphere
 import com.z_company.core.ui.theme.Shapes
 import com.z_company.route.R
 import com.z_company.route.component.AppAlertDialog
@@ -165,7 +166,7 @@ fun SettingsTrackHistoryContent(viewModel: TrackHistoryViewModel, onRequestSync:
                 }
             }
             if (ui.loading) {
-                item { Centered { CircularProgressIndicator(modifier = Modifier.size(28.dp)) } }
+                item { Centered { LoadingSphere(diameter = 92.dp) } }
             } else if (ui.items.isEmpty()) {
                 item {
                     Centered {
@@ -233,7 +234,7 @@ fun SettingsTrackHistoryContent(viewModel: TrackHistoryViewModel, onRequestSync:
             Box(
                 Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)),
                 contentAlignment = Alignment.Center,
-            ) { CircularProgressIndicator() }
+            ) { LoadingSphere(diameter = 92.dp) }
         }
     }
 }

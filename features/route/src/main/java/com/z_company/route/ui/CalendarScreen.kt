@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.z_company.core.ui.theme.MonoFont
+import com.z_company.core.ui.component.GenericLoading
 import com.z_company.core.util.DateAndTimeConverter
 import com.z_company.domain.entities.MonthOfYear
 import com.z_company.domain.entities.route.Route
@@ -320,9 +321,7 @@ fun CalendarScreen(
         },
     ) { padding ->
         if (state.isLoading && state.year == 0) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = cs.tertiary)
-            }
+            GenericLoading(modifier = Modifier.padding(padding))
             return@Scaffold
         }
 

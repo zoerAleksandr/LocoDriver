@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.z_company.core.ui.theme.MonoFont
+import com.z_company.core.ui.component.GenericLoading
 import com.z_company.domain.entities.ReleaseType
 import com.z_company.route.viewmodel.AbsenceUiState
 import kotlinx.datetime.LocalDate
@@ -126,9 +127,7 @@ fun AbsenceScreen(
         },
     ) { padding ->
         if (state.isLoading && state.year == 0) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = cs.tertiary)
-            }
+            GenericLoading(modifier = Modifier.padding(padding))
             return@Scaffold
         }
 

@@ -30,6 +30,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import android.webkit.WebView
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.z_company.core.theme.ThemeManager
+import com.z_company.core.ui.component.LoadingSphere
 import com.z_company.core.theme.ThemeMode
 import com.z_company.core.ui.theme.MonoFont
 import com.z_company.core.ui.theme.Shapes
@@ -269,7 +270,12 @@ private fun RuleRow(number: String, title: String, subtitle: String) {
 
 @Composable
 private fun ReferralLoadingCard() {
-    Box(Modifier.fillMaxWidth().height(150.dp).clip(Shapes.medium).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    Box(
+        modifier = Modifier.fillMaxWidth().height(150.dp).clip(Shapes.medium).background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        LoadingSphere(diameter = 92.dp)
+    }
 }
 
 @Composable

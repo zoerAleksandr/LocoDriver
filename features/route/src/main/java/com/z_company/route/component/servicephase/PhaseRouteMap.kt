@@ -93,7 +93,8 @@ private class PendingPick(val isStart: Boolean, val latitude: Double, val longit
 /**
  * Просмотр плеча на карте (SCREEN_SPECS §6.6): станции с координатами по порядку —
  * крайние (крупные точки), станции и о.п. (мелкие) — с подписями и линией пути; цвета подстраиваются под тему карты.
- * Линия — по рельсам ([loadRailLine], сервер); пока строится — индикатор, ошибка — понятное сообщение
+ * Линия берётся из замера ([measuredLine]) или загружается по рельсам через [loadRailLine].
+ * Пока строится — индикатор, ошибка — понятное сообщение
  * (напрямик между станциями линию не рисуем: поезд по земле не ездит).
  * Камера охватывает всё плечо. Только просмотр; «назад» — закрыть.
  * Запросов к отрисовке (queryRenderedFeatures) нет — см. PhaseMapPicker про нативное падение.
@@ -103,7 +104,7 @@ internal fun PhaseRouteMap(
     title: String,
     stops: List<RouteMapStop>,
     missing: Int,
-    loadRailLine: suspend (List<Pair<Double, Double>>) -> ServicePhaseAutoFillViewModel.RailLineResult,
+    loadRailLine: (suspend (List<Pair<Double, Double>>) -> ServicePhaseAutoFillViewModel.RailLineResult)? = null,
     onDismiss: () -> Unit,
     /** Названия крайних станций в полях (пусто - не указана) и есть ли у них координаты. */
     departureName: String = "",
@@ -119,6 +120,8 @@ internal fun PhaseRouteMap(
     onApplyTypedName: (isStart: Boolean, latitude: Double, longitude: Double) -> Unit = { _, _, _ -> },
     /** «Измерить по карте» (когда обе станции с координатами); null - кнопки нет. */
     onMeasure: (() -> Unit)? = null,
+    /** Линия готового замера. Показывается сразу, камера охватывает весь построенный путь. */
+    measuredLine: List<Pair<Double, Double>>? = null,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -147,9 +150,14 @@ internal fun PhaseRouteMap(
             if (granted.values.any { it }) showMyLocation() else locationDenied = true
         }
         // Путь по рельсам: грузим при открытии и при изменении станций (после выбора на карте), рисуем, когда карта готова.
-        var railState by remember { mutableStateOf<ServicePhaseAutoFillViewModel.RailLineResult?>(null) }
+        var railState by remember(measuredLine) {
+            mutableStateOf<ServicePhaseAutoFillViewModel.RailLineResult?>(
+                measuredLine?.let { ServicePhaseAutoFillViewModel.RailLineResult.Ok(it) },
+            )
+        }
         var loadAttempt by remember { mutableStateOf(0) }
         LaunchedEffect(loadAttempt, stops) {
+            if (measuredLine != null || loadRailLine == null) return@LaunchedEffect
             railState = null
             if (stops.size >= 2) {
                 railState = loadRailLine(stops.map { it.latitude to it.longitude })
@@ -313,7 +321,8 @@ internal fun PhaseRouteMap(
                         )
                         val pad = (48 * density).toInt()
                         // Справа — кнопки «+ − ◎», поэтому отступ шире.
-                        fitCameraTo(m, stops.map { it.latitude to it.longitude }, pad, pad * 2, pad * 2, pad * 3, animate = false)
+                        val cameraPoints = measuredLine.orEmpty() + stops.map { it.latitude to it.longitude }
+                        fitCameraTo(m, cameraPoints, pad, pad * 2, pad * 2, pad * 3, animate = false)
                         shownStops.value = stops
                         styleReady = true
                     }

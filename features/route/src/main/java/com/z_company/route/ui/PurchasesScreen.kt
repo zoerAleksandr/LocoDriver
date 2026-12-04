@@ -82,6 +82,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.flowWithLifecycle
 import com.z_company.core.ui.component.CustomSnackBar
+import com.z_company.core.ui.component.LoadingSphere
 import com.z_company.core.ui.snackbar.ISnackbarManager
 import com.z_company.core.ui.theme.Shapes
 import com.z_company.core.ui.theme.custom.AppTheme
@@ -972,10 +973,7 @@ private fun TariffsLoading() {
             .height(160.dp),
         contentAlignment = Alignment.Center,
     ) {
-        CircularProgressIndicator(
-            color = MaterialTheme.colorScheme.tertiary,
-            strokeWidth = 3.dp,
-        )
+        LoadingSphere(diameter = 92.dp)
     }
 }
 

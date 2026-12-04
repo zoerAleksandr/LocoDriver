@@ -80,4 +80,13 @@ class StationDirectoryTest {
         val created = assertNotNull(StationDirectory.fillCoordinates(dir, "Тосно", 59.5, 30.9, 7))
         assertEquals(3, created.size)
     }
+
+    @Test
+    fun confirmedMapPointReplacesCoordinatesAndPreservesStationCard() {
+        val station = StationNorm(name = "Луга", latitude = 58.7, longitude = 29.8, appearanceToStartMin = 5)
+        val updated = assertNotNull(
+            StationDirectory.fillCoordinates(listOf(station), "луга", 58.8, 29.9, 7, overwrite = true)
+        )
+        assertEquals(station.copy(latitude = 58.8, longitude = 29.9, updatedAt = 7), updated.single())
+    }
 }

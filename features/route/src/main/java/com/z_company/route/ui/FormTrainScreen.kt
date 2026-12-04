@@ -34,11 +34,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -103,7 +103,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -137,6 +136,7 @@ import com.z_company.core.R
 import com.z_company.core.ResultState
 import com.z_company.core.ui.component.CustomDivider
 import com.z_company.core.ui.component.CustomSnackBar
+import com.z_company.core.ui.component.GenericLoading
 import com.z_company.core.ui.component.customDatePicker.noRippleEffect
 import com.z_company.core.ui.theme.Shapes
 import com.z_company.core.util.DateAndTimeConverter
@@ -153,11 +153,15 @@ import com.z_company.route.component.OutlinedTextFieldApp
 import com.z_company.route.component.ShoulderEditBottomSheet
 import com.z_company.route.component.StationEditBottomSheet
 import com.z_company.route.component.SegmentEditBottomSheet
+import com.z_company.route.component.TrainHeaderFields
+import com.z_company.route.component.TrainRailMileageSheet
 import com.z_company.route.component.TrainStationTimeline
 import com.z_company.route.component.SwipeToRevealDelete
 import com.z_company.route.component.computeRouteSummary
 import com.z_company.route.component.toTimelineItems
 import com.z_company.route.extention.isScrollInInitialState
+import com.z_company.route.util.TrainRailMileageRoute
+import com.z_company.route.util.trainRailMileageRoute
 import com.z_company.route.viewmodel.StationFormState
 import com.z_company.route.viewmodel.TrainFormUiState
 import com.z_company.route.viewmodel.TrainFormViewModel
@@ -262,6 +266,32 @@ fun FormTrainScreen(
 
         var isTrainInfoVisible by remember {
             mutableStateOf(false)
+        }
+
+        val mileageRoute = trainRailMileageRoute(stationListState.orEmpty())
+        var openMileageRoute by remember(currentTrain?.trainId) { mutableStateOf<TrainRailMileageRoute?>(null) }
+        LaunchedEffect(mileageRoute) {
+            if (openMileageRoute != mileageRoute) openMileageRoute = null
+        }
+        openMileageRoute?.takeIf { it == mileageRoute }?.let { route ->
+            TrainRailMileageSheet(
+                route = route,
+                country = viewModel.userCountry,
+                loadStationPoints = viewModel::railMileageStationPoints,
+                findStation = viewModel::findRailMileageStation,
+                onMapPointConfirmed = { name, latitude, longitude ->
+                    scope.launch {
+                        if (!viewModel.saveRailMileagePoint(name, latitude, longitude)) {
+                            snackbarHostState.showSnackbar("Не удалось сохранить точку станции «$name»")
+                        }
+                    }
+                },
+                onConfirm = { distance ->
+                    viewModel.applyRailMileage(route, distance)
+                    openMileageRoute = null
+                },
+                onDismiss = { openMileageRoute = null },
+            )
         }
 
         var showSelectServicePhase by remember { mutableStateOf(false) }
@@ -1196,6 +1226,10 @@ fun FormTrainScreen(
                 .padding(paddingValues)
                 .nestedScroll(bottomBarScroll.nestedScroll)
         ) {
+            if (formUiState.trainDetailState is ResultState.Loading) {
+                GenericLoading("Загрузка поезда…")
+                return@Box
+            }
             currentTrain?.let { train ->
                 LazyColumn(
                     state = scrollState,
@@ -1262,245 +1296,73 @@ fun FormTrainScreen(
                                     train.additionalNumbers.forEachIndexed { index, num ->
                                         Row(
                                             modifier = Modifier
-                                                .background(
-                                                    color = MaterialTheme.colorScheme.surfaceDim,
-                                                    shape = RoundedCornerShape(8.dp)
-                                                )
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceDim),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Text(
-                                                text = "№ $num",
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontFamily = com.z_company.core.ui.theme.MonoFont
-                                                ),
-                                                color = primaryColor
-                                            )
-                                            Icon(
+                                            Box(
                                                 modifier = Modifier
-                                                    .size(16.dp)
-                                                    .clickable {
-                                                        viewModel.removeAdditionalNumber(
-                                                            index
-                                                        )
-                                                    },
-                                                painter = painterResource(R.drawable.ic_clear),
-                                                contentDescription = "Удалить",
-                                                tint = noValueColor
-                                            )
+                                                    .clickable(role = Role.Button) {
+                                                        viewModel.restoreAdditionalNumber(index)
+                                                    }
+                                                    .heightIn(min = 32.dp)
+                                                    .padding(start = 10.dp, end = 4.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = "№ $num",
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontFamily = com.z_company.core.ui.theme.MonoFont
+                                                    ),
+                                                    color = primaryColor,
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clickable(role = Role.Button) {
+                                                        viewModel.removeAdditionalNumber(index)
+                                                    }
+                                                    .size(32.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    modifier = Modifier.size(16.dp),
+                                                    painter = painterResource(R.drawable.ic_clear),
+                                                    contentDescription = "Удалить номер $num",
+                                                    tint = noValueColor,
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
 
-                            val cellLabelStyle =
-                                MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp)
-                            val cardShape = Shapes.medium
-                            val cardColor = MaterialTheme.colorScheme.secondary
-                            val dividerColor = MaterialTheme.colorScheme.outlineVariant
-
-                            var numberFieldValue by remember {
-                                mutableStateOf(
-                                    TextFieldValue(
-                                        text = train.number ?: "",
-                                        selection = TextRange(train.number?.length ?: 0)
-                                    )
-                                )
-                            }
-
-                            // Синхронизация при внешнем изменении (загрузка данных)
-                            LaunchedEffect(train.number) {
-                                val current = numberFieldValue.text
-                                val external = train.number ?: ""
-                                if (current != external) {
-                                    numberFieldValue = TextFieldValue(
-                                        text = external,
-                                        selection = TextRange(external.length)
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(IntrinsicSize.Min),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                // Карточка: Плечо | Номер
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .shadow(elevation = 2.dp, shape = cardShape)
-                                        .clip(cardShape)
-                                        .background(color = cardColor, shape = cardShape),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    // Ячейка «Плечо»
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(0.85f)
-                                            .padding(vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = "Расстояние",
-                                            style = cellLabelStyle,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(start = 16.dp)
-                                        )
-                                        OutlinedTextFieldApp(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            value = train.distance?.takeIf { it != "0" } ?: "",
-                                            onValueChange = { onDistanceChange(it) },
-                                            suffix = {
-                                                val distanceValue =
-                                                    train.distance?.takeIf { it != "0" } ?: ""
-                                                if (distanceValue.isNotBlank()) {
-                                                    Text(
-                                                        text = "км",
-                                                        style = hintStyle,
-                                                        color = noValueColor
-                                                    )
-                                                }
-                                            },
-                                            keyboardOptions = KeyboardOptions(
-                                                keyboardType = KeyboardType.Decimal,
-                                                imeAction = ImeAction.Next
-                                            ),
-                                            keyboardActions = KeyboardActions(
-                                                onNext = {
-                                                    scope.launch {
-                                                        focusManager.moveFocus(FocusDirection.Right)
-                                                    }
-                                                }
-                                            ),
-                                            textStyle = monoDataTextStyle,
-                                            singleLine = true,
-                                            fieldElevation = 0.dp,
-                                            colorBackgroundEmptyField = Color.Transparent,
-                                            colorBackgroundNotEmptyField = Color.Transparent,
-                                        )
+                            TrainHeaderFields(
+                                distance = train.distance?.takeIf { it != "0" }.orEmpty(),
+                                number = train.number.orEmpty(),
+                                onDistanceChange = onDistanceChange,
+                                onNumberChange = {
+                                    onNumberChanged(it)
+                                    if (it.isEmpty()) isTrainInfoVisible = false
+                                },
+                                onChangeNumber = {
+                                    viewModel.changeNumber()
+                                    isTrainInfoVisible = false
+                                },
+                                onToggleCategory = { isTrainInfoVisible = !isTrainInfoVisible },
+                                onMeasure = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    if (mileageRoute.stops.size < 2) {
+                                        scope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            snackbarHostState.showSnackbar("Добавьте хотя бы две станции в маршрут поезда")
+                                        }
+                                    } else {
+                                        openMileageRoute = mileageRoute
                                     }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .width(1.dp)
-                                            .height(40.dp)
-                                            .background(dividerColor)
-                                    )
-
-                                    // Ячейка «Номер»
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1.15f)
-                                            .padding(vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = "Номер",
-                                            style = cellLabelStyle,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(start = 16.dp)
-                                        )
-                                        OutlinedTextFieldApp(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .onFocusChanged { focusState ->
-                                                    numberFieldValue = if (focusState.isFocused) {
-                                                        numberFieldValue.copy(
-                                                            selection = TextRange(numberFieldValue.text.length)
-                                                        )
-                                                    } else {
-                                                        numberFieldValue.copy(
-                                                            selection = TextRange(0)
-                                                        )
-                                                    }
-                                                },
-                                            value = numberFieldValue,
-                                            onValueChange = {
-                                                numberFieldValue = it
-                                                onNumberChanged(it.text)
-                                                if (it.text.isEmpty()) {
-                                                    isTrainInfoVisible = false
-                                                }
-                                            },
-                                            prefix = {
-                                                if (!train.number.isNullOrBlank()) {
-                                                    Text(
-                                                        text = "№ ",
-                                                        style = LocalTextStyle.current.copy(
-                                                            fontWeight = FontWeight.Light
-                                                        ),
-                                                        color = noValueColor
-                                                    )
-                                                }
-                                            },
-                                            suffix = {
-                                                if (!train.number.isNullOrBlank()) {
-                                                    Icon(
-                                                        modifier = Modifier.clickable {
-                                                            focusManager.clearFocus()
-                                                            isTrainInfoVisible = !isTrainInfoVisible
-                                                        },
-                                                        painter = painterResource(com.z_company.route.R.drawable.info_24px),
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.tertiary
-                                                    )
-                                                }
-                                            },
-                                            keyboardOptions = KeyboardOptions(
-                                                keyboardType = KeyboardType.Decimal,
-                                                imeAction = ImeAction.Next
-                                            ),
-                                            keyboardActions = KeyboardActions(
-                                                onNext = {
-                                                    scope.launch {
-                                                        focusManager.moveFocus(FocusDirection.Right)
-                                                    }
-                                                }
-                                            ),
-                                            textStyle = monoDataTextStyle,
-                                            singleLine = true,
-                                            fieldElevation = 0.dp,
-                                            colorBackgroundEmptyField = Color.Transparent,
-                                            colorBackgroundNotEmptyField = Color.Transparent,
-                                        )
-                                    }
-                                }
-
-                                // Кнопка «+» — добавить дополнительный номер поезда.
-                                // Фон непрозрачный (compositeOver), иначе полупрозрачная
-                                // заливка поверх тени даёт «двойную рамку».
-                                val addEnabled = !train.number.isNullOrBlank()
-                                val addButtonColor = if (addEnabled)
-                                    MaterialTheme.colorScheme.tertiary
-                                else cardColor
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .width(56.dp)
-                                        .shadow(elevation = 2.dp, shape = cardShape)
-                                        .clip(cardShape)
-                                        .background(color = addButtonColor, shape = cardShape)
-                                        .clickable(enabled = addEnabled) {
-                                            val num = train.number?.trim()
-                                            if (!num.isNullOrBlank()) {
-                                                viewModel.addAdditionalNumber(num)
-                                                onNumberChanged("")
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(com.z_company.route.R.drawable.add_circle_24px),
-                                        contentDescription = "Добавить номер",
-                                        tint = if (addEnabled)
-                                            MaterialTheme.colorScheme.surface
-                                        else
-                                            noValueColor
-                                    )
-                                }
-                            }
+                                },
+                            )
                             AnimatedVisibility(visible = isTrainInfoVisible) {
                                 Box(
                                     modifier = Modifier

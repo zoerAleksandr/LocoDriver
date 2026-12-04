@@ -34,7 +34,9 @@ import com.z_company.domain.util.StationDirectory
 import com.z_company.domain.util.ServicePhaseStationsMerge
 import com.z_company.domain.util.StationSuggestionOrder
 import com.z_company.route.util.DeviceLocation
+import com.z_company.route.util.TrainRailMileageRoute
 import com.z_company.route.util.TrainStationListPreferences
+import com.z_company.route.util.trainRailMileageRoute
 import kotlinx.coroutines.CoroutineScope
 import com.z_company.domain.util.displayTimeZone
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +52,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import com.z_company.core.sendToSentry
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -985,13 +988,26 @@ class TrainFormViewModel(
         changesHave()
     }
 
-    fun addAdditionalNumber(number: String) {
-        currentTrain?.let { train ->
-            val updated = train.additionalNumbers.toMutableList()
-            updated.add(number)
-            currentTrain = train.copy(additionalNumbers = updated)
-            changesHave()
+    fun changeNumber() {
+        val train = currentTrain ?: return
+        val number = train.number?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val updated = train.additionalNumbers.toMutableList()
+        if (number !in updated) updated.add(number)
+        currentTrain = train.copy(number = null, additionalNumbers = updated)
+        changesHave()
+    }
+
+    fun restoreAdditionalNumber(index: Int) {
+        val train = currentTrain ?: return
+        val number = train.additionalNumbers.getOrNull(index) ?: return
+        val updated = train.additionalNumbers.toMutableList()
+        updated.removeAt(index)
+        val previousNumber = train.number?.trim()
+        if (!previousNumber.isNullOrEmpty() && previousNumber != number && previousNumber !in updated) {
+            updated.add(index, previousNumber)
         }
+        currentTrain = train.copy(number = number, additionalNumbers = updated)
+        changesHave()
     }
 
     fun removeAdditionalNumber(index: Int) {
@@ -1006,10 +1022,33 @@ class TrainFormViewModel(
     }
 
     fun setDistance(distance: String) {
-        currentTrain = currentTrain?.copy(
-            distance = distance.ifBlank { null }
-        )
+        val train = currentTrain ?: return
+        currentTrain = train.copy(distance = distance.ifBlank { null })
         changesHave()
+    }
+
+    internal suspend fun railMileageStationPoints(): Map<String, Pair<Double, Double>> =
+        withContext(Dispatchers.IO) {
+            runCatching { StationDirectory.points(stationDirectory.stations()) }.getOrDefault(emptyMap())
+        }
+
+    internal suspend fun findRailMileageStation(
+        latitude: Double,
+        longitude: Double,
+        rendered: com.z_company.domain.util.RenderedStation?,
+    ) = withContext(Dispatchers.IO) {
+        val stations = stationDirectory.stations()
+        stopNamer.stationAtPoint(
+            latitude, longitude, StationDirectory.points(stations), StationDirectory.names(stations), rendered,
+        )
+    }
+
+    internal suspend fun saveRailMileagePoint(name: String, latitude: Double, longitude: Double): Boolean =
+        withContext(Dispatchers.IO) { stationDirectory.updateCoordinates(name, latitude, longitude) }
+
+    internal fun applyRailMileage(route: TrainRailMileageRoute, distance: String) {
+        if (route != trainRailMileageRoute(stationsListState)) return
+        setDistance(distance)
     }
 
     fun setWeight(weight: String) {
