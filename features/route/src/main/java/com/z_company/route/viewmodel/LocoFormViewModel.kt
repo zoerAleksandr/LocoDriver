@@ -1435,9 +1435,9 @@ class LocoFormViewModel(
                         )
                     }.toMutableList()
                 )
-                updatedLoco.series?.let { series ->
-                    settingsUseCase.setLocomotiveSeries(series)
-                }
+                // Серию в список подсказок (`locomotiveSeriesList`) здесь не добавляем: автосохранение
+                // срабатывает через 500 мс после каждого изменения, и при наборе туда попадали бы
+                // промежуточные значения («В», «ВЛ», «ВЛ8»). Добавляет onCleared() — при уходе с экрана.
                 saveSectionNumberingForExistingSeries(updatedLoco.series)
                 locomotiveUseCase.saveLocomotive(updatedLoco).collect { result ->
                     Log.d("zzz", "save loco result $result")

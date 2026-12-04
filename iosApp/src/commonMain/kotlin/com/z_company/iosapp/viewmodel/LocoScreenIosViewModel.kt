@@ -622,7 +622,7 @@ class LocoScreenIosViewModel(
         autoSaveJob?.cancel()
         autoSaveJob = scope.launch {
             delay(500)
-            persist(buildLoco())
+            persist(buildLoco(), registerSeries = false)
         }
     }
 
@@ -656,9 +656,14 @@ class LocoScreenIosViewModel(
         )
     }
 
-    private suspend fun persist(updated: Locomotive?) {
+    private suspend fun persist(updated: Locomotive?, registerSeries: Boolean = true) {
         updated ?: return
-        updated.series?.takeIf { it.isNotBlank() }?.let { settingsUseCase.setLocomotiveSeries(it) }
+        // Серию в список подсказок добавляют только flush() и dispose(): автосохранение срабатывает
+        // через 500 мс после каждого изменения, и при наборе туда попадали бы промежуточные
+        // значения («В», «ВЛ», «ВЛ8»).
+        if (registerSeries) {
+            updated.series?.takeIf { it.isNotBlank() }?.let { settingsUseCase.setLocomotiveSeries(it) }
+        }
         saveNumberingForExistingSeries(updated.series)
         locomotiveUseCase.saveLocomotive(updated).collect { result ->
             if (result is ResultState.Error) {
