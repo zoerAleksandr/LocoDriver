@@ -170,6 +170,7 @@ private fun emptyText(model: ProfileModel): String = emptyBase(model)
 
 private fun emptyBase(model: ProfileModel): String = when (model.emptyReason) {
     ProfileEmpty.LOADING -> "Загружаем профили участков…"
+    ProfileEmpty.LOAD_FAILED -> model.chooseError.orEmpty()
     ProfileEmpty.NO_LOCATION -> "Поиск спутников… Определяем местоположение."
     ProfileEmpty.NO_SECTIONS, ProfileEmpty.NO_NEARBY ->
         if (model.deviceRejected) DEVICE_REJECTED_TEXT
@@ -1247,6 +1248,23 @@ internal fun ProfileFullScreen(
     speedKmh: Double? = null,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
+    val downloadViewModel: OfflineSectionsViewModel = koinViewModel()
+    val downloadState by downloadViewModel.state.collectAsState()
+    val context = LocalContext.current
+    val refreshableSectionId = model.refreshableSectionId
+    LaunchedEffect(model, refreshableSectionId) {
+        if (refreshableSectionId == null) return@LaunchedEffect
+        while (true) {
+            model.refreshSectionVersions()
+            kotlinx.coroutines.delay(60_000)
+        }
+    }
+    LaunchedEffect(downloadState.message) {
+        downloadState.message?.let {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+            downloadViewModel.messageShown()
+        }
+    }
     var spanKm by rememberSaveable { mutableStateOf(6f) }
     var follow by rememberSaveable { mutableStateOf(true) }
     var manualFrom by rememberSaveable { mutableStateOf(0f) }
@@ -1435,18 +1453,33 @@ internal fun ProfileFullScreen(
                         description = if (voiceEnabled) "Звук включён" else "Звук выключен")
                 }
             }
-            if (gnss != null) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
-                    com.z_company.route.autorecord.GnssBadChip(gnss)
+            val updateId = model.sectionWithUpdate
+            val refreshing = refreshableSectionId != null && downloadState.refreshingSectionId == refreshableSectionId
+            if (gnss != null || updateId != null || refreshing || model.viewingBaseWhileChoosingTrack) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    gnss?.let { com.z_company.route.autorecord.GnssBadChip(it) }
+                    if (updateId != null || refreshing) {
+                        PstButton(
+                            text = "Обновить",
+                            onClick = { updateId?.let { downloadViewModel.refreshOpenSection(it, model::reloadCachedSection) } },
+                            enabled = updateId != null && downloadState.refreshingSectionId == null,
+                            kind = PstButtonKind.TONAL,
+                            height = 32.dp,
+                            fontSize = 13,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+                        )
+                    }
+                    if (refreshing) {
+                        CircularProgressIndicator(Modifier.size(16.dp), color = Pst.accent, strokeWidth = 2.dp)
+                    }
+                    if (model.viewingBaseWhileChoosingTrack) {
+                        Text("Основная ось", style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted)
+                    }
                 }
-            }
-            model.chooseError?.let {
-                Text(
-                    text = it,
-                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 15.sp),
-                    color = Pst.danger,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                )
             }
             if (model.fitsLeg == false) {
                 Text(
@@ -1509,7 +1542,9 @@ internal fun ProfileFullScreen(
                                 color = Pst.textMuted,
                                 textAlign = TextAlign.Center,
                             )
-                            if (model.summaries.isNotEmpty()) {
+                            if (hasTracks && (reason == ProfileEmpty.TRACK_CHOICE || reason == ProfileEmpty.TRACK_UNAVAILABLE)) {
+                                PstButton(text = "Выбрать путь", onClick = { togglePanel(ProfileUtilityPanel.TRACKS) }, kind = PstButtonKind.TONAL)
+                            } else if (model.summaries.isNotEmpty()) {
                                 PstButton(text = "Выбрать участок", onClick = { showPicker = true }, kind = PstButtonKind.TONAL)
                             }
                         }
@@ -1568,6 +1603,7 @@ internal fun ProfileFullScreen(
         }
     }
     if (showPicker) SectionPickerDialog(model, onDismiss = { showPicker = false })
+    else OfflineSectionDownloadDialogs(downloadViewModel)
     if (showWarnings) WarningsDialog(model, onVoice = { showVoice = true }, onDismiss = { showWarnings = false }, leg = leg)
     if (showVoice) WarningVoiceDialog(model, onDismiss = { showVoice = false })
     if (showVoiceAlerts) VoiceAlertsScreen(onDismiss = { showVoiceAlerts = false })
@@ -1987,7 +2023,7 @@ internal fun SectionPickerDialog(model: ProfileModel, onDismiss: () -> Unit) {
                                     OfflineStatus.DOWNLOADING -> CircularProgressIndicator(Modifier.size(22.dp), color = Pst.accent, strokeWidth = 2.dp)
                                     OfflineStatus.READY -> PstIcon(PstIcons.Check, 20.dp, Pst.accent)
                                     OfflineStatus.NOT_DOWNLOADED, OfflineStatus.OUTDATED -> IconButton(
-                                        onClick = { downloadViewModel.download(s.id) },
+                                        onClick = { downloadViewModel.download(s.id, model::reloadCachedSection) },
                                         enabled = !downloadState.busy,
                                     ) {
                                         PstIcon(

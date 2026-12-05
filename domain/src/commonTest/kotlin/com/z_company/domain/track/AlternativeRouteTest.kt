@@ -232,10 +232,16 @@ class AlternativeRouteTest {
         val midway = update(55.05, 30.03, TrainParity.ODD, "3", changedTrain.active)
         assertEquals("3", midway.active?.trackId)
         val restarted = update(55.05, 30.03, TrainParity.ODD, "3")
-        assertNull(restarted.active)
-        assertTrue(restarted.unresolvedInside)
+        assertEquals("3", restarted.active?.trackId)
+        assertFalse(restarted.unresolvedInside)
+        assertEquals("4", update(55.03, 30.03, TrainParity.EVEN, "2").active?.trackId)
         assertEquals(2, restarted.choices.size)
         assertTrue(update(55.05, 30.03, TrainParity.ODD, "3", known = false).unresolvedInside)
+        val noDefault = base.copy(trackDivergences = listOf(divergence.copy(forward = TrackChoiceRules(choices))))
+        val ambiguousPath = TrackChoiceCoordinator.update(noDefault, 55.03, 30.03, 10.0, false, true,
+            TrainParity.EVEN, "train", "2", null)
+        assertNull(ambiguousPath.active)
+        assertTrue(ambiguousPath.unresolvedInside)
         assertNull(update(55.042, 30.042, TrainParity.ODD, "3", changedTrain.active).active)
         val reverseApproach = TrackChoiceCoordinator.update(base, 55.05, 30.05, 10.0, true, true,
             TrainParity.ODD, "train", "3", null)

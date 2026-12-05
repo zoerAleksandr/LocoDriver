@@ -46,6 +46,7 @@ import com.z_company.domain.track.permanentSpeedChangesForTrain
 import com.z_company.domain.track.permanentSpeedUnderTrain
 import com.z_company.domain.track.ProfileWindow
 import com.z_company.domain.track.SectionMatch
+import com.z_company.domain.track.SectionAxis
 import com.z_company.domain.track.SectionPicker
 import com.z_company.domain.track.SectionSummary
 import com.z_company.domain.track.ResolvedWarning
@@ -252,7 +253,7 @@ internal fun profileTrainForMap(trains: List<ProfileTrain>, trainId: String?): P
     if (trainId == null) trains.lastOrNull() else trains.singleOrNull { it.id == trainId }
 
 /** Что показывать вместо графика, когда рисовать нечего. */
-internal enum class ProfileEmpty { LOADING, NO_LOCATION, NO_SECTIONS, OFF_RAILS, NO_NEARBY, NO_DATA, NEED_LOGIN, TRACK_CHOICE, TRACK_UNAVAILABLE }
+internal enum class ProfileEmpty { LOADING, LOAD_FAILED, NO_LOCATION, NO_SECTIONS, OFF_RAILS, NO_NEARBY, NO_DATA, NEED_LOGIN, TRACK_CHOICE, TRACK_UNAVAILABLE }
 
 /**
  * Состояние «Профиля пути» на карте: загруженные участки, выбранный участок (по положению либо вручную), направление и
@@ -302,6 +303,8 @@ internal class ProfileModel(
     /** Не удалось загрузить выбранный вручную участок (нет сети и нет в кэше). */
     var chooseError by mutableStateOf<String?>(null)
         private set
+    private var choosingSection by mutableStateOf(false)
+    private var chooseJob: Job? = null
 
     private var selectedTrain by mutableStateOf<ProfileTrain?>(null)
     /** Поезд, с которым открыта карта. */
@@ -582,10 +585,14 @@ internal class ProfileModel(
         inventoryView = null
         inventoryUnavailable = false
         unresolvedTrackInside = false
+        trackPositionSection = null
         val fix = lastFix
         val base = trackBase()
         if (fix == null || base == null) rebuild()
-        else scope.launch { if (updateTrackChoice(base, fix)) rebuild() }
+        else {
+            if (manualId != null) ensureLive()
+            scope.launch { if (updateTrackChoice(base, fix)) rebuild() }
+        }
     }
 
     /** Участок, выбранный пользователем; null - подбирается автоматически по положению и плечу. */
@@ -660,6 +667,11 @@ internal class ProfileModel(
         private set
     private var inventoryManual: Pair<String, String>? = null
     private var inventoryUnavailable by mutableStateOf(false)
+    private var trackPositionSection: SectionProfile? = null
+
+    private fun isTrackPreview(base: SectionProfile): Boolean =
+        lastFix == null || (manualId == base.id && trackPositionSection !== base &&
+            (base.trackRanges.isNotEmpty() || base.trackDivergences.isNotEmpty()))
 
     private fun trackBase(): SectionProfile? {
         val id = currentId() ?: return null
@@ -677,14 +689,9 @@ internal class ProfileModel(
 
     private fun trackChoiceInput(base: SectionProfile, fix: GeoFix): TrackChoiceInput {
         val t = train
-        val legDirection = legReversed(base, stopNames)
-        val parity = when (SignalRules.parityOfTrainNumber(t?.number)?.track) {
-            SignalTrack.EVEN -> TrainParity.EVEN
-            SignalTrack.ODD -> TrainParity.ODD
-            else -> null
-        }
-        return TrackChoiceInput(base, fix, manualReversed ?: legDirection ?: motionReversed ?: false,
-            manualReversed != null || motionReversed != null || legDirection != null, parity, t?.id, t?.number, activeTrackChoice)
+        val direction = knownDirection(base)
+        return TrackChoiceInput(base, fix, direction ?: false, direction != null,
+            restrictionTrainParity(t?.number), t?.id, t?.number, activeTrackChoice)
     }
 
     private fun TrackChoiceInput.calculateGeometry(): TrackChoiceGeometry {
@@ -715,6 +722,12 @@ internal class ProfileModel(
     private fun applyTrackChoice(input: TrackChoiceInput, geometry: TrackChoiceGeometry) {
         val (base, _, reversed, directionKnown, parity) = input
         val (result, positionKm, alternativeInside) = geometry
+        val hadPosition = trackPositionSection === base
+        trackPositionSection = base.takeIf { positionKm != null || alternativeInside != null }
+        if (isTrackPreview(base)) {
+            if (hadPosition) activeTrackChoice = null
+            return
+        }
         activeTrackChoice = result.active
         unresolvedTrackInside = result.unresolvedInside
         val range = base.trackRanges.firstOrNull { r ->
@@ -737,7 +750,7 @@ internal class ProfileModel(
             val selectionInZone = divergence != null && base.inventoryFor(divergence) == r
             val configured = if (directionKnown) divergence?.directionPreferredRoute(reversed) else null
             val activeLabel = result.choices.firstOrNull { it.id == result.active?.trackId }?.label ?: configured?.label
-            val directionParity = if (directionKnown && r.sharedProfile && currentDivergence == null && positionKm != null)
+            val directionParity = if (directionKnown && currentDivergence == null && positionKm != null)
                 restrictionDirectionParity(base, positionKm, reversed) else null
             val selection = resolveTrackInventory(r, reversed, if (directionKnown) directionParity ?: parity else null,
                 manual ?: activeLabel?.takeIf { selectionInZone && it in r.labels }, directionKnown = directionKnown)
@@ -786,7 +799,7 @@ internal class ProfileModel(
         if (inventoryView?.labels?.contains(label) != true) return
         inventoryManual = base.id to label
         val fix = lastFix
-        if (fix == null || updateTrackChoice(base, fix)) rebuild()
+        if (isTrackPreview(base) || fix == null || updateTrackChoice(base, fix)) rebuild()
     }
 
     fun chooseAlternativeTrack(id: String) {
@@ -2037,15 +2050,16 @@ internal class ProfileModel(
     val emptyReason: ProfileEmpty?
         get() = when {
             needLogin -> ProfileEmpty.NEED_LOGIN
+            choosingSection -> ProfileEmpty.LOADING
+            chooseError != null -> ProfileEmpty.LOAD_FAILED
             !loaded -> ProfileEmpty.LOADING
             summaries.isEmpty() && sections.isEmpty() -> ProfileEmpty.NO_SECTIONS
             section == null && !hasFix -> ProfileEmpty.NO_LOCATION
             section == null && loadingNear -> ProfileEmpty.LOADING
             section == null && offRails == true -> ProfileEmpty.OFF_RAILS
             section == null -> ProfileEmpty.NO_NEARBY
-            inventoryUnavailable -> ProfileEmpty.TRACK_UNAVAILABLE
-            !hasFix && (trackBase()?.trackDivergences?.isNotEmpty() == true || trackBase()?.trackRanges?.isNotEmpty() == true) -> ProfileEmpty.NO_LOCATION
-            unresolvedTrackInside || trackChoiceView?.available == false -> ProfileEmpty.TRACK_CHOICE
+            inventoryUnavailable && !viewingBaseWhileChoosingTrack -> ProfileEmpty.TRACK_UNAVAILABLE
+            (unresolvedTrackInside || trackChoiceView?.available == false) && !viewingBaseWhileChoosingTrack -> ProfileEmpty.TRACK_CHOICE
             section?.hasProfile != true -> ProfileEmpty.NO_DATA
             else -> null
         }
@@ -2064,8 +2078,7 @@ internal class ProfileModel(
         }
         summaries = withContext(Dispatchers.Default) { repo.summaries(refresh = false) }
         if (summaries.isNotEmpty()) loaded = true
-        val fresh = withContext(Dispatchers.Default) { repo.summaries(refresh = true) }
-        if (fresh.isNotEmpty() || summaries.isEmpty()) summaries = fresh
+        refreshSectionVersions()
         loaded = true
         lastFix?.let { ensureNear(it) }
     }
@@ -2085,16 +2098,34 @@ internal class ProfileModel(
             // появляется сразу из кэша, а не после таймаута запроса.
             val cachedNear = runCatching { withContext(Dispatchers.Default) { repo.sectionsNear(fix.latitude, fix.longitude, cacheOnly = true) } }
                 .getOrDefault(emptyList())
-            if (cachedNear.isNotEmpty()) { merge(cachedNear); rebuild() }
-            val found = runCatching { withContext(Dispatchers.Default) { repo.sectionsNear(fix.latitude, fix.longitude) } }.getOrDefault(emptyList())
+            if (cachedNear.isNotEmpty()) {
+                merge(cachedNear)
+                rebuildAfterNearLoad()
+            }
+            val found = runCatching { withContext(Dispatchers.Default) {
+                repo.sectionsNear(fix.latitude, fix.longitude, refresh = true)
+            } }.getOrDefault(emptyList())
             merge(found)
             // Пусто (сбой сети/сервера или правда нет участков рядом): центр не запоминаем - через 30 с попробуем снова, а не ждём
             // сдвига на 2 км (раньше сбой оставлял профиль пустым до повторного входа в карту).
             if (found.isNotEmpty() || cachedNear.isNotEmpty()) { nearCenter = fix; nearRetryAtMs = 0L }
             else nearRetryAtMs = System.currentTimeMillis() + NEAR_RETRY_MS
             loadingNear = false
-            rebuild()
+            rebuildAfterNearLoad()
         }
+    }
+
+    private suspend fun rebuildAfterNearLoad() {
+        val fix = lastFix
+        if (fix != null && manualId == null && activeTrackChoice == null) {
+            val previous = autoId
+            autoPick(fix)
+            if (autoId != previous) {
+                refreshTrackChoice()
+                return
+            }
+        }
+        rebuild()
     }
 
     private var nearRetryAtMs = 0L
@@ -2199,7 +2230,15 @@ internal class ProfileModel(
         }
         lastFix = fix
         hasFix = fix != null
-        if (fix == null) return
+        if (fix == null) {
+            if (trackPositionSection != null || position != null) {
+                trackPositionSection = null
+                activeTrackChoice = null
+                position = null
+                ensureLive()
+            }
+            return
+        }
         ensureNear(fix)
         if (section == null || position?.offRoute == true) checkRails(fix, timeMs) else offRails = false
         if (sections.isEmpty()) return
@@ -2214,9 +2253,9 @@ internal class ProfileModel(
         val l = live ?: return
         val p = l.onFixInBackground(timeMs, fix.latitude, fix.longitude, speedKmh, fix.accuracyMeters)
         if (live !== l || lastFix !== fix) return
-        position = p
+        position = p.takeUnless { viewingBaseWhileChoosingTrack }
         detectMotionDirection(p)
-        if (inventoryUnavailable) return
+        if (inventoryUnavailable || viewingBaseWhileChoosingTrack || (base != null && isTrackPreview(base))) return
         refreshAxisRange()
         syncWarnings()
         announceVoiceAlerts(p, trackMovement(fix, speedKmh, timeMs, receivedAtMs), timeMs)
@@ -2259,19 +2298,65 @@ internal class ProfileModel(
      * ([legSectionId]) и ДУ-61 поезда остаются на своём участке. Ось незагруженного участка подгружается.
      */
     fun choose(id: String) {
+        chooseJob?.cancel()
         chooseError = null
-        if (sections.any { it.id == id }) { applyChoice(id); return }
-        scope.launch {
-            val loadedSection = runCatching { withContext(Dispatchers.Default) { repo.section(id, refresh = false) } }.getOrNull()
+        val shown = sections.firstOrNull { it.id == id }
+        choosingSection = shown == null
+        chooseJob = scope.launch(Dispatchers.Main.immediate) {
+            val loadedSection = withContext(Dispatchers.Default) {
+                if (shown != null) runCatching { repo.cached(id) }.getOrNull() ?: shown
+                else runCatching { repo.section(id, refresh = false) }.getOrNull()
+            }
+            choosingSection = false
             if (loadedSection == null) {
                 chooseError = if (repo.deviceRejected) "Не удалось зарегистрировать защищённый ключ устройства: загрузка новых профилей недоступна."
                 else if (repo.rateLimited) "Сервер временно ограничил загрузку профилей путей. Повторите через несколько минут."
                 else "Не удалось загрузить участок. Проверьте интернет."
             } else {
-                merge(listOf(loadedSection))
+                replaceProfile(loadedSection)
                 applyChoice(id)
             }
         }
+    }
+
+    /** Для составного профиля обновляем опубликованный участок, на основе которого открыт график. */
+    val refreshableSectionId: String?
+        get() = currentId()?.takeUnless { it.startsWith("virtual:") || needLogin || choosingSection }
+
+    val sectionWithUpdate: String?
+        get() {
+            val id = refreshableSectionId ?: return null
+            val current = trackBase()?.updatedAt ?: return null
+            return id.takeIf { summaries.any { it.id == id && it.updatedAt > current } }
+        }
+
+    suspend fun refreshSectionVersions() {
+        if (needLogin) return
+        val fresh = withContext(Dispatchers.Default) { repo.summaries(refresh = true) }
+        if (fresh.isNotEmpty() || summaries.isEmpty()) summaries = fresh
+    }
+
+    suspend fun reloadCachedSection(id: String) {
+        val profile = withContext(Dispatchers.Default) { repo.cached(id) } ?: return
+        if (!replaceProfile(profile)) return
+        val fix = lastFix
+        if (fix != null) updateTrackChoice(profile, fix)
+        rebuild()
+        syncWarnings()
+    }
+
+    private fun replaceProfile(profile: SectionProfile): Boolean {
+        val previous = trackBase()
+        merge(listOf(profile))
+        if (previous?.id != profile.id || previous === profile) return false
+        composedTrackKey = null
+        if (previous.axisHash != profile.axisHash) {
+            live = null
+            position = null
+            motionReversed = null
+            resetMotion()
+        }
+        return true
     }
 
     private fun applyChoice(id: String) {
@@ -2287,6 +2372,8 @@ internal class ProfileModel(
     }
 
     fun useAuto() {
+        chooseJob?.cancel()
+        choosingSection = false
         chooseError = null
         manualId = null
         manualReversed = null
@@ -2402,6 +2489,12 @@ internal class ProfileModel(
         val target = !(manualReversed ?: reversed)
         val base = trackBase()
         val fix = lastFix
+        if (base != null && isTrackPreview(base)) {
+            manualReversed = target
+            activeTrackChoice = activeTrackChoice?.copy(reversed = target)
+            rebuild()
+            return
+        }
         if (base != null && fix != null && inventoryView?.sharedProfile == true && activeTrackChoice == null) {
             manualReversed = target
             scope.launch { if (updateTrackChoice(base, fix)) rebuild() }
@@ -2741,41 +2834,97 @@ internal class ProfileModel(
         }
     }
 
+    private var lastAutoPickSections: List<SectionProfile>? = null
+
     private suspend fun autoPick(fix: GeoFix, force: Boolean = false) {
         // Превью выбранной ветки держим до входа на неё - GPS-подбор его не подменяет.
         if (branchPreview != null) return
-        if (!force && autoId != null && live?.position?.offRoute != true) return
+        if (!force && autoId != null && live?.position?.offRoute != true && sections === lastAutoPickSections) return
         // Участок плеча ещё определяется (по кэшу - миллисекунды): подождём его недолго, иначе под плечо попадает
         // первый попавшийся участок с общей осью - без путей и разметки участка плеча.
         legSectionJob?.takeIf { it.isActive && legSectionPending() }?.let { withTimeoutOrNull(LEG_SECTION_WAIT_MS) { it.join() } }
         val names = legStopNames()
         val available = sections
         val (near, legIds) = withContext(Dispatchers.Default) {
-            val axesByOwner = available.flatMap { section ->
+            val ownedAxes = available.flatMap { section ->
                 (listOf(section.axis) + section.trackDivergences.flatMap { d -> d.tracks.values.map { it.profile.axis } })
-                    .map { it to section.id }
+                    .map { it to section }
             }
-            val owners = axesByOwner.associate { (axis, owner) -> axis.sectionId to owner }
-            val nearest = SectionPicker.nearest(axesByOwner.map { it.first }, fix.latitude, fix.longitude,
-                limit = axesByOwner.size.coerceAtLeast(1))
-                .map { it.copy(sectionId = owners[it.sectionId] ?: it.sectionId) }.distinctBy { it.sectionId }.take(10)
-            val ids = LegMatch.sections(nearest.mapNotNull { m -> available.firstOrNull { it.id == m.sectionId } }, names)
+            val byAxisId = ownedAxes.associateBy { it.first.sectionId }
+            val nearest = SectionPicker.nearest(ownedAxes.map { it.first }, fix.latitude, fix.longitude,
+                limit = ownedAxes.size.coerceAtLeast(1))
+                .mapNotNull { match ->
+                    val (axis, owner) = byAxisId[match.sectionId] ?: return@mapNotNull null
+                    LocatedSection(match.copy(sectionId = owner.id), axis, owner.updatedAt)
+                }.distinctBy { it.match.sectionId }
+            val nearestIds = nearest.mapTo(hashSetOf()) { it.match.sectionId }
+            val ids = LegMatch.sections(available.filter { it.id in nearestIds }, names)
                 .map { it.id }.toSet()
             nearest to ids
         }
         if (manualId != null || branchPreview != null || lastFix !== fix || sections !== available) return
+        lastAutoPickSections = available
         // Вне оси держимся за плечо или виртуальный участок.
         if (near.isEmpty()) { autoId = legSectionId ?: firstLoadedLegSection() ?: virtualSection?.id ?: autoId; return }
-        val chosen = pickNearSection(near, legIds, legSectionId, autoId, selectedBranchSectionId) ?: return
+        val chosen = pickNearSection(near, legIds, legSectionId, autoId, selectedBranchSectionId,
+            keepCurrentTrack = inventoryManual?.let { it.first == autoId } == true) ?: return
         if (chosen.sectionId != autoId) { autoId = chosen.sectionId; motionReversed = null; resetMotion() }
     }
 
     private fun currentId(): String? = manualId ?: autoId
 
     private fun knownDirection(section: SectionProfile): Boolean? =
-        manualReversed ?: legReversed(section, stopNames) ?: motionReversed
+        manualReversed ?: legReversed(section, legStopNames()) ?: motionReversed
 
     private fun reversedNow(section: SectionProfile): Boolean = knownDirection(section) ?: false
+
+    /** При ручном просмотре основная ось остаётся доступной до выбора пути. */
+    val viewingBaseWhileChoosingTrack: Boolean
+        get() = manualId != null && (unresolvedTrackInside ||
+            (inventoryUnavailable && inventoryView?.selected == null) ||
+            (trackChoiceView?.available == false && trackChoiceView?.selectedId == null))
+
+    private fun previewParity(base: SectionProfile, km: Double, reversed: Boolean): TrainParity? =
+        restrictionDirectionParity(base, km, reversed) ?: restrictionTrainParity(train?.number)
+
+    private fun updateTrackPreview(base: SectionProfile, reversed: Boolean) {
+        unresolvedTrackInside = false
+        val ranges = if (reversed) base.trackRanges.asReversed() else base.trackRanges
+        val range = ranges.firstOrNull { it.labels.size > 1 } ?: ranges.firstOrNull()
+        val divergences = if (reversed) base.trackDivergences.asReversed() else base.trackDivergences
+        val divergence = divergences.firstOrNull { base.inventoryFor(it) == range }
+        val manual = inventoryManual?.takeIf { it.first == base.id }?.second
+        inventoryUnavailable = false
+        inventoryView = range?.let {
+            val parity = previewParity(base, if (reversed) it.toKm else it.fromKm, reversed)
+            val configured = divergence?.let { d -> defaultPreviewChoice(base, d, reversed)?.label }
+            val manualInRange = manual?.takeIf { label -> label in it.labels }
+            val selected = resolveTrackInventory(it, reversed, parity,
+                manualInRange ?: configured?.takeIf { label -> label in it.labels },
+                directionKnown = true)
+            val hasRoute = divergence?.tracks?.values?.any { route -> route.label == selected.selected } == true
+            val available = selected.profileAvailable(hasRoute)
+            inventoryUnavailable = manualInRange != null && !available
+            val label = if (available || inventoryUnavailable) selected.selected else it.baseTrack
+            InventoryView(it.labels, label, it.baseTrack, it.sharedProfile, it)
+        }
+        trackChoiceView = divergence?.let {
+            val parity = previewParity(base, (it.fromKm + it.toKm) / 2, reversed)
+            val rules = base.trackChoiceRules(it, reversed)
+            val selected = activeTrackChoice?.takeIf { choice -> choice.divergenceId == it.id }?.trackId
+                ?: rules.select(parity)?.id
+            TrackChoiceView(it.id, 0.0, rules.available(parity), selected, true)
+        }
+    }
+
+    private fun defaultPreviewChoice(base: SectionProfile, divergence: SectionTrackDivergence, reversed: Boolean): TrackChoice? {
+        val parity = previewParity(base, (divergence.fromKm + divergence.toKm) / 2, reversed)
+        val rules = base.trackChoiceRules(divergence, reversed)
+        return rules.select(parity) ?: base.inventoryFor(divergence)?.let { range ->
+            val label = resolveTrackInventory(range, reversed, parity, directionKnown = true).selected
+            rules.available(parity).firstOrNull { it.label == label }
+        }
+    }
 
     private fun ensureLive() {
         val id = currentId() ?: run { live = null; position = null; return }
@@ -2783,12 +2932,16 @@ internal class ProfileModel(
             ?: virtualSection?.takeIf { it.id == id }
             ?: run { live = null; position = null; return }
         val rev = reversedNow(base)
+        val preview = isTrackPreview(base)
+        if (preview) updateTrackPreview(base, rev)
+        val viewingBase = viewingBaseWhileChoosingTrack
+        if (viewingBase) position = null
         val choice = activeTrackChoice?.takeIf { it.sectionId == id && it.reversed == rev }
         val route = choice?.let { c -> base.trackDivergences.firstOrNull { it.id == c.divergenceId }?.tracks?.get(c.trackId) }
         val selected = inventoryView?.selected
-        val directionKnown = manualReversed != null || legReversed(base, stopNames) != null || motionReversed != null
+        val directionKnown = knownDirection(base) != null
         val manualLabel = inventoryManual?.takeIf { it.first == base.id }?.second
-        val selectedRoutes = base.trackDivergences.mapNotNull { divergence ->
+        val selectedRoutes = base.trackDivergences.takeUnless { viewingBase }.orEmpty().mapNotNull { divergence ->
             val manualInZone = manualLabel?.takeIf { label ->
                 label in base.inventoryFor(divergence)?.labels.orEmpty() ||
                     divergence.tracks.values.any { it.label == label }
@@ -2797,6 +2950,7 @@ internal class ProfileModel(
             when {
                 choice?.divergenceId == divergence.id && route != null -> route
                 manualInZone != null -> divergence.tracks.values.singleOrNull { it.label == manualInZone }
+                preview -> defaultPreviewChoice(base, divergence, rev)?.let { divergence.tracks[it.id] }
                 preferred != null -> preferred
                 selected != null -> divergence.tracks.values.singleOrNull { it.label == selected }
                 else -> null
@@ -2816,8 +2970,8 @@ internal class ProfileModel(
             if (inventoryView != null) inventoryUnavailable = true
         }
         val cur = live
-        if (cur == null || cur.section.id != s.id || cur.reversed != rev || cur.section !== s) {
-            val keep = cur?.takeIf { it.section.id == s.id }?.position
+        if (cur == null || cur.section !== s || cur.reversed != rev || (lastFix == null && cur.position != null)) {
+            val keep = cur?.takeIf { !viewingBase && lastFix != null && it.section.id == s.id }?.position
             live = LiveProfile(s, rev).also { it.applyCalibration(calibrations.get(s.id, s.axisHash)) }
             position = keep ?: live?.position
             calibrationKm = live?.calibrationKm ?: 0.0
@@ -2839,7 +2993,9 @@ internal class ProfileModel(
         l.legAxisRange = shownAxisRange(l)
         val view = trackChoiceView
         val base = trackBase()
-        val pending = view?.takeIf { it.selectedId == null || !it.available }
+        val pending = view?.takeIf {
+            base != null && !isTrackPreview(base) && !viewingBaseWhileChoosingTrack && (it.selectedId == null || !it.available)
+        }
             ?.let { v -> base?.trackDivergences?.firstOrNull { it.id == v.divergenceId } }
         if (pending != null && base != null && l.section.id == base.id) {
             val range = l.legAxisRange ?: (0.0..base.lengthKm)
@@ -3094,7 +3250,7 @@ internal class ProfileModel(
         scope.launch {
             if (live !== profile || lastFix !== fix) return@launch
             val point = profile.onFixInBackground(System.currentTimeMillis(), fix.latitude, fix.longitude, null, fix.accuracyMeters)
-            if (live === profile && lastFix === fix) position = point
+            if (live === profile && lastFix === fix) position = point.takeUnless { viewingBaseWhileChoosingTrack }
         }
     }
 
@@ -3106,7 +3262,7 @@ internal class ProfileModel(
     private fun detectMotionDirection(p: LivePosition?) {
         if (p == null || !p.locked || p.offRoute || manualReversed != null || motionReversed != null) return
         val s = section ?: return
-        if (legReversed(s, stopNames) != null) return
+        if (legReversed(s, legStopNames()) != null) return
         val prev = motionLastKm
         motionLastKm = p.kmAxis
         if (prev == null) return
@@ -3202,7 +3358,10 @@ internal fun rememberProfileModel(
         if (workPeriod == null) model.followWorkPeriod(null)
     }
     LaunchedEffect(model, train) { model.updateTrain(train) }
-    LaunchedEffect(Unit) { if (workPeriod == null) model.load() }
+    LaunchedEffect(model) {
+        if (workPeriod == null) model.load()
+        model.refreshableSectionId?.let { model.reloadCachedSection(it) }
+    }
     // Журнал поезда меняют и другие экраны (раздел «Поезд», фоновая запись): профиль и карта читают его заново.
     LaunchedEffect(model, model.train?.id) {
         if (workPeriod != null) return@LaunchedEffect
@@ -3260,31 +3419,53 @@ internal const val LEG_SECTION_SLACK_M = 100.0
  * Приоритет: участок плеча, когда он не дальше лучшего из подходящих больше чем на [LEG_SECTION_SLACK_M] (точность положения
  * важнее: его записи всё равно показываются переносом места); другой участок по названным станциям плеча; текущий, если он
  * всё ещё рядом (GPS «Слабый GPS» дёргается между коллинеарными участками - одно место, разные км; прыжки давали мигание
- * профиля); участок выбранной ветки; иначе первый из подходящих.
+ * профиля); участок выбранной ветки; иначе ближайший. Поверх выбора по GPS предпочитаем более свежую версию
+ * среди участков, совпадающих с выбранной осью в окрестности поезда.
  *
  * Участок плеча - на первом месте и тогда, когда плечо узнаётся на нём только по координатам станций ([legIds] пуст):
  * иначе под таким плечом оставался первый попавшийся участок с общей осью - без путей и разметки участка плеча.
  */
 internal fun pickNearSection(
-    near: List<SectionMatch>,
+    near: List<LocatedSection>,
     legIds: Set<String>,
     legSectionId: String?,
     autoId: String?,
     branchSectionId: String?,
+    keepCurrentTrack: Boolean = false,
 ): SectionMatch? {
-    val fitting = near.filter { it.sectionId in legIds || it.sectionId == legSectionId }
+    val fitting = near.map { it.match }.filter { it.sectionId in legIds || it.sectionId == legSectionId }
     val bestFit = fitting.firstOrNull()
-    val pick = fitting.firstOrNull { it.sectionId == legSectionId }
+    val leg = fitting.firstOrNull { it.sectionId == legSectionId }
         // Запас считается от лучшего из остальных подходящих: точность положения важнее единого участка.
         ?.takeIf { bestFit == null || it === bestFit || it.distanceM <= bestFit.distanceM + LEG_SECTION_SLACK_M }
-        ?: bestFit ?: near.firstOrNull() ?: return null
-    return when {
-        // Профиль показывает тот же участок, на который кладутся ДУ-61 (на общей оси нескольких участков они расходились).
-        pick.sectionId == legSectionId || pick.sectionId in legIds -> pick
-        // Текущий участок ещё рядом - держимся его (см. выше).
-        autoId != null && near.any { it.sectionId == autoId } -> near.first { it.sectionId == autoId }
-        // Ушли с прежнего участка (прошли развилку): предпочитаем участок выбранной ветки.
-        else -> near.firstOrNull { it.sectionId == branchSectionId } ?: pick
+        ?: bestFit
+    // Участок плеча общий для профиля и ДУ-61.
+    if (leg != null) return leg
+    val current = near.firstOrNull { it.match.sectionId == autoId }
+    val reference = current ?: near.firstOrNull { it.match.sectionId == branchSectionId }
+        ?: near.firstOrNull() ?: return null
+    if (branchSectionId != null || (current != null && keepCurrentTrack)) return reference.match
+    return near.asSequence()
+        .filter { it.updatedAt != null && it.updatedAt > (reference.updatedAt ?: Long.MIN_VALUE) }
+        .filter { reference.hasCommonAxisNearTrain(it) }
+        .maxByOrNull { it.updatedAt ?: Long.MIN_VALUE }?.match ?: reference.match
+}
+
+internal data class LocatedSection(val match: SectionMatch, val axis: SectionAxis, val updatedAt: Long?)
+
+private const val COMMON_AXIS_TOLERANCE_M = 8.0
+private const val COMMON_AXIS_WINDOW_KM = 0.06
+
+/** Проверяем ось вокруг точки привязки, чтобы пересечение в одной точке не считалось общим участком. */
+private fun LocatedSection.hasCommonAxisNearTrain(other: LocatedSection): Boolean {
+    if (abs(match.distanceM - other.match.distanceM) > COMMON_AXIS_TOLERANCE_M) return false
+    val from = maxOf(0.0, match.kmOnAxis - COMMON_AXIS_WINDOW_KM)
+    val to = minOf(axis.locator.lengthKm, match.kmOnAxis + COMMON_AXIS_WINDOW_KM)
+    if (to - from < COMMON_AXIS_WINDOW_KM / 2) return false
+    return listOf(from, match.kmOnAxis, to).all { km ->
+        val (lat, lon) = axis.latLonAt(km) ?: return@all false
+        val hit = other.axis.locator.project(lat, lon) ?: return@all false
+        hit.offsetM <= COMMON_AXIS_TOLERANCE_M
     }
 }
 

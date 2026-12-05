@@ -136,6 +136,22 @@ class LegSectionProfileTest {
         assertEquals("Плечо: Веймарн — Волосово", model.profileTitle)
     }
 
+    @Test
+    fun factRouteSwitchesToNewerSectionAfterItFinishesLoading() = withModel(
+        leg = TrainLeg("", ""), stops = emptyList(), api = FakeApi(lugaSavedAt = 3.0, slowLugaMs = 1_500),
+        journalEntries = false, history = false,
+    ) { model, _, _ ->
+        model.legEnds = null
+        model.choose(BUDOGOSHCH)
+        await("первый участок сохранён") { model.section?.id == BUDOGOSHCH }
+        model.useAuto()
+        model.onFix(GeoFix(lat(20.0), LON, 5f), speedKmh = 0.0, timeMs = System.currentTimeMillis())
+        await("по положению временно открыт сохранённый участок") { model.section?.id == BUDOGOSHCH }
+        await("после загрузки открыт более свежий участок на общей оси") { model.section?.id == LUGA }
+        assertNull(model.legSectionId)
+        assertEquals("Маршрут по факту", model.profileTitle)
+    }
+
     private fun entry(journal: InMemoryRestrictionJournalStore, id: String) = journal.forTrain(TRAIN).first { it.warningId == id }
 
     private suspend fun await(what: String, condition: () -> Boolean) {

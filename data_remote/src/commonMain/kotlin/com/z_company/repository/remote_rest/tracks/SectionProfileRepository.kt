@@ -133,7 +133,9 @@ class SectionProfileRepository(
         // Без габарита берём только участки с геометрией (старый сервер не отдаёт габарит): у участка без геометрии качать нечего,
         // а раньше каждый вызов тратил на каждый такой участок запрос к серверу (лимиты загрузок аккаунта).
         val noBox = index.filter { it.hasGeometry && SectionBox.of(it.bbox) == null }
-        val near = withBox.filter { it.second <= radiusM }.sortedBy { it.second }.take(limit).map { it.first }
+        val near = withBox.filter { it.second <= radiusM }
+            .sortedWith(compareBy<Pair<AdvisorSectionSummaryDto, Double>> { it.second }.thenByDescending { it.first.updatedAt })
+            .take(limit).map { it.first }
         // Участки без габарита (нет геометрии либо старый сервер) отсеять нечем - берём как есть; без геометрии section() вернёт null.
         return (near + noBox).distinctBy { it.id }.mapNotNull {
             runCatching { if (cacheOnly) cached(it.id) else section(it.id, refresh = false) }.getOrNull()
@@ -363,13 +365,42 @@ class SectionProfileRepository(
         } catch (_: Exception) {
             return OfflineDownloadResult.FAILED
         }
-        return when {
-            profile != null -> OfflineDownloadResult.OK
-            rateLimited -> OfflineDownloadResult.RATE_LIMITED
-            deviceRejected -> OfflineDownloadResult.DEVICE_REJECTED
-            lock.withLock { unusable.containsKey(id) } -> OfflineDownloadResult.NOT_AVAILABLE
-            else -> OfflineDownloadResult.FAILED
+        return if (profile != null) OfflineDownloadResult.OK else downloadFailure(id)
+    }
+
+    /** Запросить открытую версию с сервера, даже если индекс и сохранённый профиль совпадают. */
+    suspend fun refreshSection(
+        id: String,
+        prepareMap: suspend (SectionProfile) -> Boolean,
+        commitMap: suspend (SectionProfile) -> Unit,
+    ): OfflineDownloadResult {
+        val downloaded = lock.withLock {
+            val fresh = fetchProfile(id, version = null, force = true)
+            if (invalidAlternatives.remove(id)) memory.remove(id)
+            fresh
+        } ?: return downloadFailure(id)
+        val profile = downloaded.profile
+        if (profile.id != id) return OfflineDownloadResult.FAILED
+        val oldAxis = lock.withLock { (memory[id] ?: readCached(id))?.second?.axisHash }
+        val updateMap = oldAxis != profile.axisHash && shouldPreserveOfflineProfile(id)
+        if (updateMap && !prepareMap(profile)) return OfflineDownloadResult.FAILED
+        val saved = lock.withLock {
+            val current = memory[id] ?: readCached(id)
+            val published = index?.firstOrNull { it.id == id }?.updatedAt
+            if (maxOf(current?.first ?: 0.0, published ?: 0.0) > downloaded.dto.updatedAt) return@withLock false
+            memory[id] = saveProfile(downloaded)
+            true
         }
+        if (!saved) return OfflineDownloadResult.FAILED
+        if (updateMap) commitMap(profile)
+        return OfflineDownloadResult.OK
+    }
+
+    private suspend fun downloadFailure(id: String): OfflineDownloadResult = when {
+        rateLimited -> OfflineDownloadResult.RATE_LIMITED
+        deviceRejected -> OfflineDownloadResult.DEVICE_REJECTED
+        lock.withLock { unusable.containsKey(id) } -> OfflineDownloadResult.NOT_AVAILABLE
+        else -> OfflineDownloadResult.FAILED
     }
 
     /** Убрать участок с телефона (освободить место). Список участков не трогается: его можно скачать снова. */
@@ -442,11 +473,11 @@ class SectionProfileRepository(
 
     private data class DownloadedProfile(val dto: AdvisorSectionDto, val profile: SectionProfile)
 
-    private suspend fun fetchProfile(id: String, version: Double?): DownloadedProfile? {
-        pendingAxisUpdates[id]?.takeIf { it.dto.updatedAt == version }?.let { return it }
+    private suspend fun fetchProfile(id: String, version: Double?, force: Boolean = false): DownloadedProfile? {
+        if (!force) pendingAxisUpdates[id]?.takeIf { it.dto.updatedAt == version }?.let { return it }
         // Пауза после 429/отказа устройства: сети не трогаем, остаётся то, что в кэше. Флаги уже выставлены при отказе.
         pausedUntil?.let { if (!it.hasPassedNow()) return null else pausedUntil = null }
-        failedUntil[id]?.let { if (!it.hasPassedNow()) return null }
+        if (!force) failedUntil[id]?.let { if (!it.hasPassedNow()) return null }
         val res = runCatching { api.section(id) }
         val error = res.exceptionOrNull()
         if (error is CancellationException) throw error
@@ -478,6 +509,7 @@ class SectionProfileRepository(
             return null
         }
         val profile = withContext(Dispatchers.Default) { toProfile(dto) } ?: run { unusable[id] = dto.updatedAt; return null }
+        unusable.remove(id)
         return DownloadedProfile(dto, profile)
     }
 
@@ -505,6 +537,7 @@ class SectionProfileRepository(
             axis = SectionAxis(d.id, hash, d.geometry.map { AxisPoint(it.km, it.lat, it.lon) }),
             elements = d.elements.map { ProfileElement(it.startKm, it.endKm, it.gradePermille, it.curveRadiusM, it.speedLimitKmh, it.noData) },
             kmMarks = d.kmMarks.map { KmMark(it.km, it.kmAbs, it.dir, it.note, strictMarks) },
+            updatedAt = d.updatedAt.toLong(),
             stations = d.stations.map { SectionStation(it.km, it.name, it.lat, it.lon) },
             signals = d.signals.map {
                 TrackSignal(

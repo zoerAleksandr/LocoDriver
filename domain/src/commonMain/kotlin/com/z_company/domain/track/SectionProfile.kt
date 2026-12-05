@@ -115,6 +115,7 @@ data class SectionProfile(
     val trackDivergences: List<SectionTrackDivergence> = emptyList(),
     val trackRanges: List<SectionTrackInventoryRange> = emptyList(),
     val permanentSpeeds: List<PermanentSpeedRange> = emptyList(),
+    val updatedAt: Long? = null,
 ) {
     /** Есть ли что рисовать: хотя бы один элемент профиля. Иначе - «данные профиля собираются». */
     val hasProfile: Boolean get() = elements.any { !it.noData }

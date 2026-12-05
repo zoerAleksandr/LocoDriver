@@ -28,6 +28,7 @@ private class ProfileApi : AdvisorApi {
     var sectionCalls = 0
 
     var withBox = false
+    var sameBox = false
     var withEmptySection = false
     var rateLimit = false
     var deviceReject = false
@@ -42,7 +43,8 @@ private class ProfileApi : AdvisorApi {
         val far = if (withBox) listOf(10.0, 10.0, 10.1, 10.0) else null
         return listOf(
             AdvisorSectionSummaryDto("s1", true, axisHash, "А — Б", "А", "Б", 2.0, 1, 2, updatedAt, near),
-            AdvisorSectionSummaryDto("s2", true, "h2", "В — Г", "В", "Г", 2.0, 1, 2, updatedAt, far),
+            AdvisorSectionSummaryDto("s2", true, "h2", "В — Г", "В", "Г", 2.0, 1, 2,
+                if (sameBox) updatedAt + 1 else updatedAt, if (sameBox) near else far),
         ) + if (withEmptySection) listOf(AdvisorSectionSummaryDto("s3", false, null, "Д — Е", "Д", "Е", 0.0, 0, 1, updatedAt, null)) else emptyList()
     }
 
@@ -56,7 +58,8 @@ private class ProfileApi : AdvisorApi {
         return AdvisorSectionDto(
             id = id, axisHash = axisHash,
             geometry = listOf(AdvisorGeoPointDto(0.0, 55.0, 37.0), AdvisorGeoPointDto(2.0, 55.02, 37.0)),
-            name = "А — Б", fromStation = "А", toStation = "Б", lengthKm = 2.0, updatedAt = updatedAt,
+            name = "А — Б", fromStation = "А", toStation = "Б", lengthKm = 2.0,
+            updatedAt = if (sameBox && id == "s2") updatedAt + 1 else updatedAt,
             elements = listOf(AdvisorElementDto(0.0, 2.0, 3.0)),
             kmMarks = listOf(AdvisorKmMarkDto(0.0, 100.0, 1)),
         )
@@ -72,6 +75,48 @@ private class ProfileApi : AdvisorApi {
 }
 
 class SectionProfileRepositoryTest {
+    @Test
+    fun openProfileRefreshFetchesFreshDataWithTheSameCachedVersion() = runBlocking {
+        val api = ProfileApi()
+        val repo = SectionProfileRepository(api, MemProfileCache())
+        repo.section("s1")
+
+        assertEquals(OfflineDownloadResult.OK, repo.refreshSection("s1", {
+            error("Неизменившаяся ось не требует карты")
+        }, { error("Нет новой карты") }))
+        assertEquals(2, api.sectionCalls)
+
+        api.failNetwork = true
+        assertEquals(OfflineDownloadResult.FAILED, repo.refreshSection("s1", { true }, {}))
+        assertEquals("h1", repo.cached("s1")?.axisHash)
+
+        api.failNetwork = false
+        assertEquals(OfflineDownloadResult.OK, repo.refreshSection("s1", { true }, {}))
+        assertEquals(4, api.sectionCalls)
+    }
+
+    @Test
+    fun openProfileRefreshReplacesAnOfflineAxisOnlyAfterItsMapIsReady() = runBlocking {
+        val api = ProfileApi()
+        val cache = MemProfileCache()
+        val repo = SectionProfileRepository(api, cache, hasOfflineMap = { true })
+        repo.section("s1")
+        api.axisHash = "new-axis"
+        api.updatedAt = 3000.0
+
+        assertEquals(OfflineDownloadResult.FAILED, repo.refreshSection("s1", {
+            assertEquals("new-axis", it.axisHash)
+            assertEquals("h1", repo.cached("s1")?.axisHash)
+            false
+        }, { error("Карта ещё не готова") }))
+        assertEquals("h1", repo.cached("s1")?.axisHash)
+
+        assertEquals(OfflineDownloadResult.OK, repo.refreshSection("s1", { true }, {
+            assertEquals("new-axis", repo.cached("s1")?.axisHash)
+        }))
+        assertEquals("new-axis", SectionProfileRepository(api, cache).cached("s1")?.axisHash)
+    }
+
     @Test
     fun downloads_once_then_uses_cache_until_updatedAt_changes() = runBlocking {
         val api = ProfileApi()
@@ -127,6 +172,15 @@ class SectionProfileRepositoryTest {
         val repo = SectionProfileRepository(api, MemProfileCache())
         repo.summaries()
         assertEquals(setOf("s1", "s2"), repo.sectionsNear(55.01, 37.0).map { it.id }.toSet())
+    }
+
+    @Test
+    fun near_with_download_limit_prioritizes_newer_section_with_same_bounds_distance() = runBlocking {
+        val api = ProfileApi().apply { withBox = true; sameBox = true }
+        val repo = SectionProfileRepository(api, MemProfileCache())
+        repo.summaries()
+        assertEquals(listOf("s2"), repo.sectionsNear(55.01, 37.0, limit = 1).map { it.id })
+        assertEquals(mapOf("s2" to 1), api.sectionCallsById)
     }
 
     @Test

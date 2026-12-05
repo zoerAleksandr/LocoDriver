@@ -46,6 +46,7 @@ data class OfflineSectionsState(
     val outdatedCount: Int = 0,
     val totalBytes: Long = 0L,
     val busy: Boolean = false,
+    val refreshingSectionId: String? = null,
     val message: String? = null,
     val tilePrompt: TilePrompt? = null,
     val tileProgress: TileProgress? = null,
@@ -135,15 +136,65 @@ class OfflineSectionsViewModel(
     }
 
     /** Скачивание целиком: данные участка и карта (тайлы) вместе. Одновременно - одна загрузка. */
-    fun download(id: String) {
+    fun download(id: String, onUpdated: suspend (String) -> Unit = {}) {
         viewModelScope.launch {
             if (!operationMutex.tryLock()) {
                 _state.update { it.copy(message = "Дождитесь завершения текущего скачивания.") }
                 return@launch
             }
             try {
-                withBusy(id) { downloadAtomically(id) }
+                withBusy(id) { if (downloadAtomically(id)) onUpdated(id) }
             } finally {
+                operationMutex.unlock()
+            }
+        }
+    }
+
+    internal fun refreshOpenSection(id: String, onUpdated: suspend (String) -> Unit) {
+        viewModelScope.launch {
+            if (!operationMutex.tryLock()) {
+                _state.update { it.copy(message = "Дождитесь завершения текущего скачивания.") }
+                return@launch
+            }
+            try {
+                _state.update { it.copy(refreshingSectionId = id) }
+                withBusy(id) {
+                    _state.update { it.copy(message = null) }
+                    val result = try {
+                        withContext(Dispatchers.Default) {
+                            repo.refreshSection(
+                                id,
+                                prepareMap = { profile ->
+                                    withContext(Dispatchers.Main) {
+                                        val pack = MapTilePrefetch.downloadedPacks(app)[id]
+                                        pack?.bytesFor(profile.axisHash) != null || prepareTiles(profile, announceSuccess = false)
+                                    }
+                                },
+                                commitMap = { profile ->
+                                    withContext(Dispatchers.Main) { MapTilePrefetch.commit(app, id, profile.axisHash) }
+                                },
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        OfflineDownloadResult.FAILED
+                    }
+                    if (result == OfflineDownloadResult.OK) {
+                        onUpdated(id)
+                        offline.value = withContext(Dispatchers.Default) { repo.offlineSections() }
+                        refreshPacks()
+                    }
+                    _state.update { state ->
+                        state.copy(message = when (result) {
+                            OfflineDownloadResult.OK -> "Участок обновлён"
+                            OfflineDownloadResult.FAILED -> state.message ?: "Не удалось обновить участок. Проверьте соединение."
+                            else -> downloadError(result)
+                        })
+                    }
+                }
+            } finally {
+                _state.update { it.copy(refreshingSectionId = null) }
                 operationMutex.unlock()
             }
         }
@@ -197,6 +248,14 @@ class OfflineSectionsViewModel(
             _state.update { it.copy(message = "Не удалось сохранить участок. Попробуйте позже.") }
             return false
         }
+        return prepareTiles(section)
+    }
+
+    private suspend fun prepareTiles(
+        section: com.z_company.domain.track.SectionProfile,
+        announceSuccess: Boolean = true,
+    ): Boolean {
+        val id = section.id
         val accepted = if (MapTilePrefetch.isUnmetered(app)) {
             true
         } else {
@@ -217,7 +276,7 @@ class OfflineSectionsViewModel(
             _state.update { it.copy(message = "Скачивание отменено") }
             return false
         }
-        return startTiles(section)
+        return startTiles(section, announceSuccess)
     }
 
     /** Пользователь согласился качать карту по мобильной сети (данные уже сохранены - вместе с картой). */
@@ -235,7 +294,7 @@ class OfflineSectionsViewModel(
     }
 
     /** Скачивание тайлов с диалогом прогресса и кнопкой «Отмена». true - пак на телефоне. */
-    private suspend fun startTiles(section: com.z_company.domain.track.SectionProfile): Boolean {
+    private suspend fun startTiles(section: com.z_company.domain.track.SectionProfile, announceSuccess: Boolean): Boolean {
         if (_state.value.tileProgress != null) {
             _state.update { it.copy(message = "Карта уже скачивается - дождитесь или отмените текущую.") }
             return false
@@ -249,7 +308,9 @@ class OfflineSectionsViewModel(
         finished = true
         if (ok) {
             refreshPacks()
-            _state.update { it.copy(tileProgress = null, message = "Участок и обе темы карты сохранены на телефоне") }
+            _state.update {
+                it.copy(tileProgress = null, message = if (announceSuccess) "Участок и обе темы карты сохранены на телефоне" else null)
+            }
         } else {
             val byUser = cancelRequested.remove(section.id)
             _state.update {
@@ -327,15 +388,17 @@ class OfflineSectionsViewModel(
     private suspend fun downloadOne(id: String): OfflineDownloadResult {
         val result = withContext(Dispatchers.Default) { repo.downloadForOffline(id) }
         offline.value = withContext(Dispatchers.Default) { repo.offlineSections() }
-        val text = when (result) {
-            OfflineDownloadResult.OK -> null // успех объявляется после карты: данные и карта скачиваются вместе
-            OfflineDownloadResult.RATE_LIMITED -> "Достигнут суточный предел загрузки участков. Продолжите позже."
-            OfflineDownloadResult.DEVICE_REJECTED -> "Не удалось зарегистрировать защищённый ключ устройства: загрузка участков недоступна."
-            OfflineDownloadResult.NOT_AVAILABLE -> "У этого участка пока нет данных для загрузки."
-            OfflineDownloadResult.FAILED -> "Не удалось скачать участок. Проверьте соединение с сервером."
-        }
+        val text = downloadError(result)
         if (text != null) _state.update { it.copy(message = text) }
         return result
+    }
+
+    private fun downloadError(result: OfflineDownloadResult): String? = when (result) {
+        OfflineDownloadResult.OK -> null
+        OfflineDownloadResult.RATE_LIMITED -> "Достигнут суточный предел загрузки участков. Продолжите позже."
+        OfflineDownloadResult.DEVICE_REJECTED -> "Не удалось зарегистрировать защищённый ключ устройства: загрузка участков недоступна."
+        OfflineDownloadResult.NOT_AVAILABLE -> "У этого участка пока нет данных для загрузки."
+        OfflineDownloadResult.FAILED -> "Не удалось скачать участок. Проверьте соединение с сервером."
     }
 
     private fun publish(loading: Boolean = _state.value.loading) {

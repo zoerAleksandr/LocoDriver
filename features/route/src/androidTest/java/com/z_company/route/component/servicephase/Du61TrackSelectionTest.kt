@@ -17,7 +17,10 @@ import com.z_company.domain.track.RestrictionTrackOptions
 import com.z_company.domain.track.TrackWarning
 import com.z_company.domain.track.WarningType
 import com.z_company.domain.util.GeoFix
+import com.z_company.repository.remote_rest.RemoteRestClient
 import com.z_company.repository.remote_rest.tracks.AdvisorApi
+import com.z_company.repository.remote_rest.tracks.AdvisorBrakeTestDto
+import com.z_company.repository.remote_rest.tracks.OfflineDownloadResult
 import com.z_company.repository.remote_rest.tracks.AdvisorElementDto
 import com.z_company.repository.remote_rest.tracks.AdvisorGeoPointDto
 import com.z_company.repository.remote_rest.tracks.AdvisorGraphDto
@@ -47,6 +50,119 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class Du61TrackSelectionTest {
+
+    @Test
+    fun refreshedProfileShowsNewTracksAndBrakeTestsWithoutReselectingSection() = runBlocking(Dispatchers.Main) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val oldToken = RemoteRestClient.advisorBearerToken
+        RemoteRestClient.advisorBearerToken = { "test" }
+        try {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val api = FixtureApi(ready = false)
+            val repo = SectionProfileRepository(api, MemoryCache())
+            val model = ProfileModel(repo, ProfileCalibrationStore(context), scope)
+            model.load()
+            model.choose(SECTION_ID)
+            withTimeout(5_000) {
+                while (model.section == null) delay(10)
+            }
+            model.toggleDirection()
+            assertNull(model.inventoryView)
+            assertEquals(0, model.section?.brakeTests?.size)
+            assertNull(model.sectionWithUpdate)
+
+            api.ready = true
+            api.updatedAt = 2.0
+            api.brakeTests = listOf(AdvisorBrakeTestDto(4.0, label = "Проба", direction = "reverse"))
+            repo.syncAll(downloadedIds = emptySet())
+            model.refreshSectionVersions()
+            assertEquals(SECTION_ID, model.sectionWithUpdate)
+            assertEquals(OfflineDownloadResult.OK, repo.refreshSection(SECTION_ID, { true }, {}))
+            model.reloadCachedSection(SECTION_ID)
+
+            assertNull(model.sectionWithUpdate)
+            assertEquals(SECTION_ID, model.manualId)
+            assertEquals(true, model.live?.reversed)
+            assertEquals(listOf("III", "IV"), model.inventoryView?.labels)
+            assertEquals("Проба", model.section?.brakeTests?.single()?.label)
+            assertNull(model.emptyReason)
+        } finally {
+            scope.cancel()
+            RemoteRestClient.advisorBearerToken = oldToken
+        }
+    }
+
+    @Test
+    fun manualSectionShowsBaseProfileWhileGpsCannotResolveTrack() = runBlocking(Dispatchers.Main) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val oldToken = RemoteRestClient.advisorBearerToken
+        RemoteRestClient.advisorBearerToken = { "test" }
+        try {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val api = FixtureApi(ready = true).apply { firstBaseTrack = null }
+            val model = ProfileModel(SectionProfileRepository(api, MemoryCache()), ProfileCalibrationStore(context), scope)
+            model.load()
+            model.choose(SECTION_ID)
+            withTimeout(5_000) {
+                while (model.section == null) delay(10)
+            }
+            model.onFix(GeoFix(55.012, 37.0, 60f), speedKmh = 40.0, timeMs = System.currentTimeMillis())
+
+            assertEquals(SECTION_ID, model.section?.id)
+            assertEquals(true, model.viewingBaseWhileChoosingTrack)
+            assertNull(model.emptyReason)
+            assertNull(model.position)
+            assertNull(model.permanentSpeedKmh)
+            assertEquals(listOf("I", "II"), model.inventoryView?.labels)
+
+            model.chooseInventoryTrack("II")
+            assertEquals("II", model.inventoryView?.selected)
+            assertEquals(false, model.viewingBaseWhileChoosingTrack)
+            assertNull(model.emptyReason)
+        } finally {
+            scope.cancel()
+            RemoteRestClient.advisorBearerToken = oldToken
+        }
+    }
+
+    @Test
+    fun uncachedSectionShowsProfileWithoutGpsAndUsesDirectionDefaults() = runBlocking(Dispatchers.Main) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val oldToken = RemoteRestClient.advisorBearerToken
+        RemoteRestClient.advisorBearerToken = { "test" }
+        try {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val repo = SectionProfileRepository(FixtureApi(ready = true), MemoryCache())
+            val model = ProfileModel(repo, ProfileCalibrationStore(context), scope)
+            model.updateTrain(ProfileTrain("train", "101", null, "route"))
+            model.load()
+            assertNull(repo.cached(SECTION_ID))
+
+            model.choose(SECTION_ID)
+            assertEquals(ProfileEmpty.LOADING, model.emptyReason)
+            withTimeout(5_000) {
+                while (model.section == null) delay(10)
+            }
+            assertEquals(SECTION_ID, model.section?.id)
+            assertNull(model.emptyReason)
+            assertNull(model.position)
+            assertEquals("I", model.inventoryView?.selected)
+
+            model.toggleDirection()
+            assertEquals("III", model.inventoryView?.selected)
+            assertNull(model.emptyReason)
+            model.chooseInventoryTrack("IV")
+            assertEquals("IV", model.inventoryView?.selected)
+
+            model.onFix(GeoFix(56.0, 38.0, 5f), speedKmh = null, timeMs = System.currentTimeMillis())
+            assertEquals(SECTION_ID, model.section?.id)
+            assertNull(model.emptyReason)
+            assertEquals("IV", model.inventoryView?.selected)
+        } finally {
+            scope.cancel()
+            RemoteRestClient.advisorBearerToken = oldToken
+        }
+    }
 
     @Test
     fun trainFormFindsInteriorStationsOfLegWithoutCoordinates() = runBlocking {
@@ -235,27 +351,31 @@ class Du61TrackSelectionTest {
         type = WarningType.SPEED, speedKmh = 40, note = "", place = "Alpha — Beta", trackLabel = label,
     )
 
-    private class FixtureApi(private val ready: Boolean) : AdvisorApi {
+    private class FixtureApi(var ready: Boolean) : AdvisorApi {
+        var brakeTests: List<AdvisorBrakeTestDto> = emptyList()
+        var updatedAt = 1.0
+        var firstBaseTrack: String? = "I"
         override suspend fun sections() = listOf(
             AdvisorSectionSummaryDto(
                 id = SECTION_ID, hasGeometry = true, axisHash = "du61-axis", name = "Alpha — Delta",
-                fromStation = "Alpha", toStation = "Delta", lengthKm = 9.0, elementsCount = 1, updatedAt = 1.0,
+                fromStation = "Alpha", toStation = "Delta", lengthKm = 9.0, elementsCount = 1, updatedAt = updatedAt,
                 bbox = listOf(55.0, 37.0, 55.09, 37.0),
             )
         )
 
         override suspend fun section(id: String) = AdvisorSectionDto(
             id = id, axisHash = "du61-axis", name = "Alpha — Delta", fromStation = "Alpha", toStation = "Delta",
-            lengthKm = 9.0, updatedAt = 1.0,
+            lengthKm = 9.0, updatedAt = updatedAt,
             geometry = listOf(AdvisorGeoPointDto(0.0, 55.0, 37.0), AdvisorGeoPointDto(9.0, 55.09, 37.0)),
             stations = listOf(
                 AdvisorStationDto(0.0, "Alpha"), AdvisorStationDto(3.0, "Beta"),
                 AdvisorStationDto(6.0, "Gamma"), AdvisorStationDto(9.0, "Delta"),
             ),
             elements = listOf(AdvisorElementDto(0.0, 9.0)),
+            brakeTests = brakeTests,
             multitrackReady = ready,
             trackRanges = listOf(
-                AdvisorTrackInventoryRangeDto(0.0, 3.0, listOf("I", "II"), "I",
+                AdvisorTrackInventoryRangeDto(0.0, 3.0, listOf("I", "II"), firstBaseTrack,
                     forwardDefaults = mapOf("odd" to "I", "even" to "II"),
                     reverseDefaults = mapOf("odd" to "II", "even" to "I")),
                 AdvisorTrackInventoryRangeDto(3.0, 6.0, listOf("III", "IV"), "III",

@@ -68,14 +68,14 @@ object TrackChoiceCoordinator {
         if ((!directionKnown && inside != null) || ambiguous) {
             return TrackChoiceDecision(null, inside, 0.0, emptyList(), false, true)
         }
-        val defaultChoice = upcoming?.selected
-        if (active == null && inside == null && upcoming != null && upcoming.distanceKm <= 10.0 && defaultChoice != null) {
-            active = ActiveTrackChoice(section.id, upcoming.divergence.id, defaultChoice.id, reversed, trainId, trainNumber)
-        }
         val divergence = active?.let { choice -> section.trackDivergences.firstOrNull { it.id == choice.divergenceId } }
             ?: inside ?: upcoming?.takeIf { it.distanceKm <= 10.0 }?.divergence
         if (divergence == null) return TrackChoiceDecision(active, null, 0.0, emptyList(), directionKnown, false)
         val rules = section.trackChoiceRules(divergence, reversed)
+        val defaultChoice = if (directionKnown) rules.select(parity) else null
+        if (active == null && defaultChoice != null) {
+            active = ActiveTrackChoice(section.id, divergence.id, defaultChoice.id, reversed, trainId, trainNumber)
+        }
         val distance = if (projection == null) 0.0 else (if (reversed) projection.kmM / 1000.0 - divergence.toKm
                                                         else divergence.fromKm - projection.kmM / 1000.0).coerceAtLeast(0.0)
         return TrackChoiceDecision(active, divergence, distance, rules.available(parity), directionKnown, active == null && inside != null)
