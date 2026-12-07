@@ -253,7 +253,7 @@ fun ShoulderEditBottomSheet(
 
     var snackbar by remember { mutableStateOf<EditorSnackbar?>(null) }
     /** Подозрительный километраж: текст предупреждения и действие «Применить» (по умолчанию — отмена). */
-    var falseMileage by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var falseMileage by remember { mutableStateOf<Triple<String, () -> Unit, () -> Unit>?>(null) }
 
     // Автоподбор: координаты крайних станций запоминаются вместе с названием, к которому относятся.
     val autoVm: ServicePhaseAutoFillViewModel = viewModel()
@@ -372,7 +372,7 @@ fun ShoulderEditBottomSheet(
         )
     }
 
-    /** «Добавить станции маршрута»: станции выбранного варианта → промежуточные станции плеча (без дублей). */
+    /** Станции выбранного варианта сохраняются как промежуточные станции плеча. */
     fun addVariantStations(vias: List<RouteVia>) {
         val found = vias.map { v ->
             ServicePhaseStation(
@@ -390,9 +390,6 @@ fun ShoulderEditBottomSheet(
         stations.clear()
         stations.addAll(merged)
         freshIds = added
-        // Эти точки входят в только что выбранный и измеренный сервером маршрут. После изменения
-        // списка станций подпись нужно собрать заново, иначе чип «Измерено» исчезнет при автосохранении.
-        measured = MeasuredDistance(distance.text.toIntOrZero(), coordinateSignature())
     }
 
     /** «Построить другой маршрут»: выбранная существующая станция сразу становится via-точкой. */
@@ -426,37 +423,41 @@ fun ShoulderEditBottomSheet(
     }
 
     /** Записать результат молча, если он правдоподобен; иначе — диалог с подтверждением. */
-    fun applyChecked(lengthKm: Double, apply: () -> Unit) {
+    fun applyChecked(lengthKm: Double, onCancel: () -> Unit = {}, apply: () -> Unit) {
         val straight = straightSumKm()
         val entered = distance.text.toIntOrZero()
         if (FalseMileage.isSuspicious(lengthKm, entered, straight)) {
-            falseMileage = FalseMileage.message(lengthKm, entered, straight) to apply
+            falseMileage = Triple(FalseMileage.message(lengthKm, entered, straight), apply, onCancel)
         } else apply()
     }
 
-    /** «Выбрать маршрут»: расстояние плеча = длина варианта; станции варианта — по предложению. */
-    fun applyVariant(choice: VariantChoice, v: RouteVariant) = applyChecked(v.lengthKm) {
-        val km = kotlin.math.round(v.lengthKm).toInt()
-        distance = TextFieldValue(km.toString(), TextRange(km.toString().length))
-        stations.filter { it.hasCoordinates }.forEachIndexed { i, station ->
-            val kmAt = choice.kmAt.getOrNull(i + 1) ?: return@forEachIndexed
-            val index = stations.indexOfFirst { it.id == station.id }
-            if (index >= 0) stations[index] = stations[index].copy(kmFromStart = kmAt)
+    /** «Выбрать маршрут»: сохраняем километраж вместе с точками выбранного варианта. */
+    fun applyVariant(choice: VariantChoice, variant: RouteVariant) =
+        applyChecked(variant.lengthKm, onCancel = { variantChoice = choice }) {
+            val km = kotlin.math.round(variant.lengthKm).toInt()
+            distance = TextFieldValue(km.toString(), TextRange(km.toString().length))
+            if (choice.variants.size > 1) {
+                addVariantStations(variant.addableStations())
+            } else {
+                stations.filter { it.hasCoordinates }.forEachIndexed { index, station ->
+                    val kmAt = choice.kmAt.getOrNull(index + 1) ?: return@forEachIndexed
+                    val stationIndex = stations.indexOfFirst { it.id == station.id }
+                    if (stationIndex >= 0) stations[stationIndex] = stations[stationIndex].copy(kmFromStart = kmAt)
+                }
+            }
+            measured = MeasuredDistance(km, coordinateSignature())
+            val start = pointFor(depPoint, choice.from)
+            val end = pointFor(arrPoint, choice.to)
+            if (start != null && end != null) {
+                val points = listOf(start.latitude to start.longitude) +
+                    stations.filter { it.hasCoordinates }.map { it.latitude!! to it.longitude!! } +
+                    listOf(end.latitude to end.longitude)
+                autoVm.rememberPlannedRailLine(points, variant.line)
+            }
+            pendingCustomRoute = null
+            customRetry = null
+            notifyAutoFound(choice.autoFound)
         }
-        measured = MeasuredDistance(km, coordinateSignature())
-        val addable = v.addableStations()
-        val shortest = v.id == choice.variants.first().id
-        when {
-            // Кратчайший — это и есть путь, по которому дальше ходит замер без станций.
-            shortest -> notifyAutoFound(choice.autoFound)
-            addable.isNotEmpty() -> snackbar = EditorSnackbar(
-                text = "Выбран маршрут $km км. Добавить его станции?",
-                actionLabel = "Добавить",
-                undo = { addVariantStations(addable) },
-            )
-            else -> snackbar = EditorSnackbar("Выбран маршрут $km км. Чтобы замер шёл им, добавьте станции")
-        }
-    }
 
     fun measureByMap(
         previewSingleRoute: Boolean = false,
@@ -679,25 +680,7 @@ fun ShoulderEditBottomSheet(
             title = listOf(dep, arr).filter { it.isNotBlank() }.joinToString(" — ").ifBlank { "Плечо" },
             stops = stops,
             missing = (total - stops.size).coerceAtLeast(0),
-            // Сначала используем геометрию скачанного участка: карта плеча доступна без сети.
-            // Если пары станций на одной сохранённой оси нет, сохраняем прежнее построение через сервер.
-            loadRailLine = { points ->
-                val offline = runCatching {
-                    com.z_company.domain.track.OfflineLeg.determine(
-                        sectionRepo.cachedSections(), dep, arr,
-                    )
-                }.getOrNull()
-                val offlineLine = offline?.line?.takeIf { it.size >= 2 }
-                if (offlineLine != null) {
-                    com.z_company.route.viewmodel.ServicePhaseAutoFillViewModel.RailLineResult.Ok(
-                        line = offlineLine,
-                        fromCache = true,
-                        fromOfflineSection = true,
-                    )
-                } else {
-                    autoVm.railLine(points)
-                }
-            },
+            loadRailLine = { points -> autoVm.plannedRailLine(sectionRepo, dep, arr, points) },
             onDismiss = { showRouteMap = false },
             departureName = dep,
             arrivalName = arr,
@@ -984,8 +967,6 @@ fun ShoulderEditBottomSheet(
             onSelect = { v ->
                 variantChoice = null
                 applyVariant(choice, v)
-                pendingCustomRoute = null
-                customRetry = null
             },
             onDismiss = {
                 customRetry = null
@@ -1045,9 +1026,12 @@ fun ShoulderEditBottomSheet(
         )
     }
 
-    falseMileage?.let { (message, apply) ->
+    falseMileage?.let { (message, apply, cancel) ->
         AppAlertDialog(
-            onDismissRequest = { falseMileage = null },
+            onDismissRequest = {
+                falseMileage = null
+                cancel()
+            },
             title = "Проверьте станции",
             text = message,
             confirmText = "Применить",

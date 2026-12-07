@@ -207,6 +207,7 @@ internal fun TrainMapScreen(
     stops: List<TrainMapStop>,
     loadRailLine: suspend (List<Pair<Double, Double>>) -> ServicePhaseAutoFillViewModel.RailLineResult,
     currentFix: suspend () -> GeoFix?,
+    loadPlannedRailLine: suspend (List<Pair<Double, Double>>) -> ServicePhaseAutoFillViewModel.RailLineResult = loadRailLine,
     loadTrack: suspend () -> TrainFormViewModel.TrainMapTrack? = { null },
     /** Состояние записи «АВТО» для точного пустого экрана графика (§6.9); null - неизвестно. */
     loadRecordingState: suspend () -> com.z_company.domain.track.TrackRecordingState? = { null },
@@ -857,7 +858,7 @@ internal fun TrainMapScreen(
             if (hasRoute) {
                 // Уже показанную линию (из кэша) не убираем на время перезапроса - карта не мигает.
                 if (railState !is ServicePhaseAutoFillViewModel.RailLineResult.Ok) railState = null
-                railState = loadRailLine(stops.map { it.latitude to it.longitude })
+                railState = loadPlannedRailLine(routePointsKey)
             }
         }
         // Станции плеча и остановки по треку точками; подписи — только те, что помещаются на текущем зуме

@@ -109,22 +109,11 @@ internal fun HomeTrainMap(
     TrainMapScreen(
         missingStation = { viewModel.trainMapMissingStation() },
         stops = remember(formUiState.selectedServicePhase, viewModel.fullSelectedPhaseOrNull()) { viewModel.trainMapStops() },
-        loadRailLine = { points ->
+        loadRailLine = railVm::railLine,
+        loadPlannedRailLine = { points ->
             val phase = viewModel.fullSelectedPhaseOrNull()
-            val offlineLine = phase?.let {
-                runCatching {
-                    com.z_company.domain.track.OfflineLeg.determine(
-                        sectionRepo.cachedSections(), it.departureStation, it.arrivalStation,
-                    )?.line?.takeIf { line -> line.size >= 2 }
-                }.getOrNull()
-            }
-            if (offlineLine != null) {
-                ServicePhaseAutoFillViewModel.RailLineResult.Ok(
-                    offlineLine, fromCache = true, fromOfflineSection = true,
-                )
-            } else {
-                railVm.railLine(points)
-            }
+            if (phase == null) railVm.railLine(points)
+            else railVm.plannedRailLine(sectionRepo, phase.departureStation, phase.arrivalStation, points)
         },
         currentFix = { viewModel.trainMapCurrentFix() },
         loadTrack = { viewModel.trainMapTrack() },

@@ -60,6 +60,31 @@ class OfflineLegTest {
     }
 
     @Test
+    fun map_prefers_the_axis_that_follows_route_points_in_order() {
+        val departure = 48.70 to 44.30
+        val arrival = 48.70 to 44.40
+        val via = 48.73 to 44.34
+        val next = 48.73 to 44.37
+        fun candidate(id: String, points: List<AxisPoint>): SectionProfile {
+            val stations = arrayOf(SectionStation(0.0, "А", null, null), SectionStation(points.last().km, "Б", null, null))
+            return section(id, *stations).copy(axis = SectionAxis(id, "h", points))
+        }
+        val short = candidate("city", listOf(
+            AxisPoint(0.0, 48.70, 44.30), AxisPoint(10.0, 48.70, 44.40),
+        ))
+        val bypass = candidate("bypass", listOf(
+            AxisPoint(0.0, 48.70, 44.30), AxisPoint(5.0, 48.73, 44.34),
+            AxisPoint(9.0, 48.73, 44.37), AxisPoint(15.0, 48.70, 44.40),
+        ))
+
+        assertEquals("city", OfflineLeg.determine(listOf(short, bypass), "А", "Б")?.sectionId)
+        assertEquals("bypass", OfflineLeg.determine(listOf(short, bypass), "А", "Б", listOf(departure, via, next, arrival))?.sectionId)
+        assertEquals("bypass", OfflineLeg.determine(listOf(short, bypass), "Б", "А", listOf(arrival, next, via, departure))?.sectionId)
+        assertNull(OfflineLeg.determine(listOf(short, bypass), "А", "Б", listOf(departure, next, via, arrival)))
+        assertNull(OfflineLeg.determine(listOf(short), "А", "Б", listOf(departure, via, arrival)))
+    }
+
+    @Test
     fun repeated_names_on_axis_collapse_into_one_station() {
         val dup = section(
             "d",

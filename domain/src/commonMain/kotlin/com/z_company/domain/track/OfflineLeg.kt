@@ -1,5 +1,7 @@
 package com.z_company.domain.track
 
+import com.z_company.domain.util.TrainMapRoute
+
 /*
  * Плечо без сети: расстояние, координаты крайних станций и промежуточные станции берутся из участков советника, уже
  * скачанных на телефон (экран «Скачанные участки»). Чистая логика KMP. Работает, когда обе станции плеча лежат на оси
@@ -25,13 +27,44 @@ object OfflineLeg {
     /** Минимальное расстояние между станциями плеча, км: меньше - это одна и та же станция/дубль названия на оси. */
     private const val MIN_LENGTH_KM = 0.05
 
+    private const val ROUTE_POINT_TOLERANCE_M = 400.0
+
     /**
-     * Плечо [from] -> [to] по скачанным [sections]. Среди участков, где есть обе станции, берётся с самым коротким расстоянием
-     * (на пересечениях участков одна пара станций может быть на двух осях). null - ни на одном участке обеих станций нет.
+     * Кратчайшее плечо по скачанному участку. Если для карты переданы [routePoints], ось должна
+     * начинаться и заканчиваться у этих точек и проходить через промежуточные точки по порядку.
      */
-    fun determine(sections: Collection<SectionProfile>, from: String, to: String): OfflineLegResult? {
+    fun determine(
+        sections: Collection<SectionProfile>,
+        from: String,
+        to: String,
+        routePoints: List<Pair<Double, Double>> = emptyList(),
+    ): OfflineLegResult? {
         if (from.isBlank() || to.isBlank() || SectionPicker.sameStation(from, to)) return null
-        return sections.mapNotNull { build(it, from, to) }.minByOrNull { it.lengthKm }
+        return sections.asSequence()
+            .mapNotNull { build(it, from, to) }
+            .filter { routePoints.isEmpty() || followsRoute(it.line, routePoints) }
+            .minByOrNull { it.lengthKm }
+    }
+
+    private fun followsRoute(line: List<Pair<Double, Double>>, points: List<Pair<Double, Double>>): Boolean {
+        if (line.size < 2 || points.size < 2) return false
+        val (startLat, startLon) = points.first()
+        val (endLat, endLon) = points.last()
+        if (TrackAnalysis.distanceM(startLat, startLon, line.first().first, line.first().second) > ROUTE_POINT_TOLERANCE_M ||
+            TrackAnalysis.distanceM(endLat, endLon, line.last().first, line.last().second) > ROUTE_POINT_TOLERANCE_M
+        ) return false
+
+        val cumulative = TrainMapRoute.cumulativeM(line)
+        var previous = 0.0
+        var segment = 0
+        for (index in 1 until points.lastIndex) {
+            val (lat, lon) = points[index]
+            val projection = TrainMapRoute.project(line, cumulative, lat, lon, fromSegment = segment) ?: return false
+            if (projection.offsetM > ROUTE_POINT_TOLERANCE_M || projection.alongM < previous) return false
+            previous = projection.alongM
+            segment = projection.segment
+        }
+        return true
     }
 
     private fun build(section: SectionProfile, from: String, to: String): OfflineLegResult? {

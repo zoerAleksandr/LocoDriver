@@ -2,6 +2,7 @@ package com.z_company.route.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.z_company.domain.track.OfflineLeg
 import com.z_company.repository.SecureTokenStorage
 import com.z_company.repository.remote_rest.GeoRateLimit
 import com.z_company.repository.remote_rest.RemoteRestApi
@@ -13,6 +14,8 @@ import com.z_company.repository.remote_rest.response.RouteLengthResponse
 import com.z_company.repository.remote_rest.response.ServicePhaseLookupRequest
 import com.z_company.repository.remote_rest.response.ServicePhaseSuggestRequest
 import com.z_company.domain.track.StationNameMatcher
+import com.z_company.repository.remote_rest.tracks.SectionProfileRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -25,6 +28,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import java.io.File
 import java.io.IOException
 
 /** Какая крайняя станция плеча. */
@@ -314,7 +318,7 @@ class ServicePhaseAutoFillViewModel : ViewModel(), KoinComponent {
                 api.measureRouteLength(token, request)
             }
         }
-        if (withGeometry) saveRailLine(points, res.geometry)
+        if (withGeometry) saveRailLine(points, res.geometry.mapNotNull { p -> if (p.size >= 2) p[0] to p[1] else null })
         // Геометрия единственного маршрута тоже нужна клиенту: после выбора пользовательской
         // via-точки показываем путь на карте до того, как пользователь его подтвердит.
         val variants = res.routes.mapNotNull(::toVariant).ifEmpty {
@@ -394,6 +398,25 @@ class ServicePhaseAutoFillViewModel : ViewModel(), KoinComponent {
         data class Failed(val failure: AutoFillFailure) : RailLineResult
     }
 
+    /** Скачанный участок подходит только для всей последовательности точек плеча. */
+    internal suspend fun plannedRailLine(
+        repository: SectionProfileRepository,
+        departure: String,
+        arrival: String,
+        points: List<Pair<Double, Double>>,
+    ): RailLineResult {
+        val offline = try {
+            val sections = repository.cachedSections()
+            withContext(Dispatchers.Default) { OfflineLeg.determine(sections, departure, arrival, points) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        return offline?.let { RailLineResult.Ok(it.line, fromCache = true, fromOfflineSection = true) }
+            ?: railLine(points)
+    }
+
     /**
      * Линия плеча по рельсам для карты (через точки по порядку): всегда запрашивается с сервера
      * (один повтор через 2 с при сбое); последняя полученная хранится на устройстве по набору
@@ -405,16 +428,27 @@ class ServicePhaseAutoFillViewModel : ViewModel(), KoinComponent {
 
     private fun railCacheFile(key: String) = railCache.file(key)
 
-    /** Линия, полученная онлайн при замере/просмотре плеча, — запас для «Карты» без сети (тот же кэш, что у [railLine]). */
-    private suspend fun saveRailLine(points: List<Pair<Double, Double>>, geometry: List<List<Double>>) {
-        val line = geometry.mapNotNull { p -> if (p.size >= 2) p[0] to p[1] else null }
-        if (line.size < 2) return
+    /** Сохраняет подтверждённую геометрию по точкам, с которыми плечо откроется на карте. */
+    internal fun rememberPlannedRailLine(points: List<Pair<Double, Double>>, line: List<Pair<Double, Double>>) {
+        viewModelScope.launch { saveRailLine(points, line) }
+    }
+
+    /** Линия, полученная онлайн, — запас для карты без сети. */
+    private suspend fun saveRailLine(points: List<Pair<Double, Double>>, line: List<Pair<Double, Double>>) {
+        if (points.size < 2 || line.size < 2) return
         val key = railCacheKey(points)
         val file = railCacheFile(key)
         withContext(Dispatchers.IO) {
             runCatching {
-                file.parentFile?.mkdirs()
-                file.writeText(key + "\n" + line.joinToString(";") { (lat, lon) -> "$lat,$lon" })
+                val directory = file.parentFile ?: return@runCatching
+                directory.mkdirs()
+                val pending = File.createTempFile("rail-line-", ".tmp", directory)
+                try {
+                    pending.writeText(key + "\n" + line.joinToString(";") { (lat, lon) -> "$lat,$lon" })
+                    pending.renameTo(file)
+                } finally {
+                    pending.delete()
+                }
             }
         }
     }
@@ -460,12 +494,7 @@ class ServicePhaseAutoFillViewModel : ViewModel(), KoinComponent {
             ?: return (if (result is RailLineResult.Failed) withContext(Dispatchers.IO) { readRailLine(file, key) } else null)
                 ?.let { RailLineResult.Ok(it, fromCache = true) }
                 ?: result
-        withContext(Dispatchers.IO) {
-            runCatching {
-                file.parentFile?.mkdirs()
-                file.writeText(key + "\n" + ok.line.joinToString(";") { (lat, lon) -> "$lat,$lon" })
-            }
-        }
+        saveRailLine(points, ok.line)
         return ok
     }
 

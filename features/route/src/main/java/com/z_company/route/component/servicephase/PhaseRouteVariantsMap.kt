@@ -556,14 +556,16 @@ internal fun PhaseRouteVariantsMap(
                                 ) { selected = i }
                             }
                         }
-                        if (current != null && current.addableStations().isEmpty()) {
-                            PanelHint("Чтобы замер шёл этим путём, добавьте промежуточные станции.")
+                        val canKeepRoute = current != null &&
+                            (selected == 0 || current.addableStations().isNotEmpty())
+                        if (current != null && !canKeepRoute) {
+                            PanelHint("Чтобы сохранить этот путь, постройте маршрут через промежуточную станцию.")
                         }
                         if (locationDenied) PanelHint("Нет доступа к местоположению", error = true)
                         PanelActions(
                             leftText = "Построить другой маршрут", onLeft = { customMode = true },
                             leftEnabled = onBuildCustomRoute != null && findCustomRouteStations != null,
-                            rightText = "Выбрать маршрут", rightEnabled = current != null,
+                            rightText = "Выбрать маршрут", rightEnabled = canKeepRoute,
                             onRight = { current?.let(onSelect) },
                             field = field,
                         )
