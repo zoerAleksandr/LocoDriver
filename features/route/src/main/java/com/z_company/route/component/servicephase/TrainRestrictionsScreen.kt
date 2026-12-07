@@ -712,7 +712,7 @@ internal fun restrictionTrainParity(number: String?): com.z_company.domain.track
     }
 
 internal fun restrictionDirectionParity(section: SectionProfile, km: Double, reversed: Boolean): TrainParity? =
-    when (SignalRules.parity(section.signals, km, if (reversed) -1 else 1)) {
+    when (SignalRules.parity(section.signals, km, if (reversed) -1 else 1, section.signalDirections)) {
         TravelParity.EVEN -> TrainParity.EVEN
         TravelParity.ODD -> TrainParity.ODD
         null -> null

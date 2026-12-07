@@ -1997,16 +1997,18 @@ internal class ProfileModel(
 
     private val signalsKm: Double get() = position?.takeIf { !it.offRoute }?.kmAxis ?: 0.0
 
-    /** Чётность направления движения по светофорам участка; null - светофоров нет. */
-    val parity: TravelParity? get() = section?.let { SignalRules.parity(it.signals, signalsKm, travelAxisDir) }
+    /** Чётность направления движения по настройке ленты или по светофорам участка. */
+    val parity: TravelParity? get() = section?.let { SignalRules.parity(it.signals, signalsKm, travelAxisDir, it.signalDirections) }
 
     /** На автомате выбираем светофоры по их ориентации на каждом отрезке. */
     val shownSignals: List<TrackSignal>
         get() {
             val s = section ?: return emptyList()
             val selectedTrack = signalTrackForSelectedPath()
-            return if (selectedTrack != null) s.signals.filter { it.track == selectedTrack }
-            else SignalRules.visibleForTravel(s.signals, travelAxisDir, defaultSignalTrack)
+            if (selectedTrack != null && (usesManualSignalTrack || s.signalDirections.isEmpty())) {
+                return s.signals.filter { it.track == selectedTrack }
+            }
+            return SignalRules.visibleForTravel(s.signals, travelAxisDir, defaultSignalTrack, s.signalDirections, selectedTrack)
         }
 
     /** Ближайшие светофоры впереди по ходу (для строки «Сейчас»). */
@@ -2510,7 +2512,7 @@ internal class ProfileModel(
     /** Направление по чётности: выбор пользователя («Чётное»/«Нечётное»), поверх плеча и движения. */
     fun chooseParity(target: TravelParity) {
         val s = section ?: return
-        val dir = SignalRules.axisDir(s.signals, signalsKm, target) ?: return
+        val dir = SignalRules.axisDir(s.signals, signalsKm, target, s.signalDirections) ?: return
         val wantReversed = dir < 0
         manualReversed = wantReversed
         refreshTrackChoice()
@@ -2536,8 +2538,18 @@ internal class ProfileModel(
         else -> null
     }
 
-    /** Литер светофоров определяется выбранным нумерованным путём или направлением движения. */
-    val signalTrack: SignalTrack get() = signalTrackForSelectedPath() ?: defaultSignalTrack
+    private val usesManualSignalTrack: Boolean
+        get() = inventoryManual?.let { (sectionId, track) ->
+            sectionId == trackBase()?.id && track == inventoryView?.selected
+        } == true
+
+    /** Литер по ручному выбору пути, настройке ленты или автоматическому определению. */
+    val signalTrack: SignalTrack
+        get() {
+            val selected = signalTrackForSelectedPath()
+            val configured = section?.let { SignalRules.configuredDirection(it.signalDirections, signalsKm) }
+            return if (configured != null && !usesManualSignalTrack) defaultSignalTrack else selected ?: defaultSignalTrack
+        }
 
     /**
      * Список для выбора: сверху участки плеча поезда, затем по расстоянию до положения (до оси - если ось загружена, иначе до

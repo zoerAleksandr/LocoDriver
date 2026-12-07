@@ -40,6 +40,19 @@ class VirtualSectionTest {
     private val e2 = GraphEdge("e2", "s2", 0.0, 20.0, "B", "C", 20.0)
 
     @Test
+    fun reverse_traversal_clips_and_flips_configured_signal_directions() {
+        val source = s1.copy(signalDirections = listOf(
+            SignalDirectionRange(0.0, 4.0, 1),
+            SignalDirectionRange(6.0, 10.0, -1),
+        ))
+        val profile = assertNotNull(VirtualSection.compose(
+            listOf(EdgeTraversal(e1, 8.0, 2.0)), mapOf(s1.id to source),
+        ))
+        assertEquals(listOf(SignalDirectionRange(0.0, 2.0, 1), SignalDirectionRange(4.0, 6.0, -1)),
+            profile.signalDirections)
+    }
+
+    @Test
     fun single_edge_forward_slicing() {
         val v = assertNotNull(VirtualSection.compose(listOf(EdgeTraversal(e1, 0.0, 10.0)), byId))
         assertEquals(10.0, v.lengthKm, 1e-9)

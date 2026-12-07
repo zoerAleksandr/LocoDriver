@@ -33,6 +33,7 @@ object VirtualSection {
         val divergences = ArrayList<SectionTrackDivergence>()
         val trackRanges = ArrayList<SectionTrackInventoryRange>()
         val permanentSpeeds = ArrayList<PermanentSpeedRange>()
+        val signalDirections = ArrayList<SignalDirectionRange>()
         var offset = 0.0
         for (t in traversals) {
             val owner = sectionsById[t.edge.sectionId] ?: return null
@@ -48,6 +49,17 @@ object VirtualSection {
                 val a = mapKm(start)
                 val b = mapKm(end)
                 permanentSpeeds += speed.copy(fromKm = min(a, b), toKm = max(a, b))
+            }
+
+            for (range in owner.signalDirections) {
+                val start = max(range.fromKm, lo)
+                val end = min(range.toKm, hi)
+                if (end <= start + 1e-9) continue
+                val a = mapKm(start)
+                val b = mapKm(end)
+                signalDirections += SignalDirectionRange(
+                    min(a, b), max(a, b), if (t.reverse) -range.evenAxisDir else range.evenAxisDir,
+                )
             }
 
             for (range in owner.trackRanges) {
@@ -170,6 +182,7 @@ object VirtualSection {
             trackDivergences = divergences.sortedBy { it.fromKm },
             trackRanges = trackRanges.sortedBy { it.fromKm },
             permanentSpeeds = permanentSpeeds.sortedBy { it.fromKm },
+            signalDirections = signalDirections.sortedBy { it.fromKm },
         )
     }
 

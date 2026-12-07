@@ -47,16 +47,22 @@ data class TrackSignal(
 /** Светофор впереди по ходу и расстояние до него. */
 data class SignalAhead(val signal: TrackSignal, val distanceKm: Double, val backToTrain: Boolean)
 
+/** Участок оси с явно заданным направлением движения по чётным светофорам. */
+data class SignalDirectionRange(val fromKm: Double, val toKm: Double, val evenAxisDir: Int)
+
 object SignalRules {
     /** Дальше этого расстояния светофор другого места не говорит о направлении «чётного» здесь (км оси). */
     private const val LOCAL_KM = 15.0
 
     /**
-     * Куда по оси идёт чётное направление в месте [km]: +1 - к росту км оси, −1 - к убыли; 0 - светофоров нет и узнать не из
-     * чего. Берётся ближайший светофор (литер Ч - его [TrackSignal.facing], литер Н - обратный), в пределах 15 км; дальше -
-     * большинство по всему участку. Так участок, где ось на середине поворачивается относительно нумерации, считается верно.
+     * Чётное направление по оси: +1 к концу, −1 к началу, 0 при отсутствии данных.
+     * Явная настройка ленты имеет приоритет. Иначе используется ближайший светофор в пределах 15 км
+     * (Ч: его [TrackSignal.facing], Н: обратный знак), затем большинство по всему участку.
      */
-    fun evenAxisDir(signals: List<TrackSignal>, km: Double): Int {
+    fun evenAxisDir(
+        signals: List<TrackSignal>, km: Double, directions: List<SignalDirectionRange> = emptyList(),
+    ): Int {
+        configuredDirection(directions, km)?.let { return it }
         if (signals.isEmpty()) return 0
         fun evenDirOf(s: TrackSignal) = if (s.track == SignalTrack.EVEN) s.facing else -s.facing
         val nearest = signals.filter { it.facing != 0 }.minByOrNull { abs(it.km - km) }
@@ -65,16 +71,25 @@ object SignalRules {
         return if (sum > 0) 1 else if (sum < 0) -1 else 0
     }
 
+    fun configuredDirection(directions: List<SignalDirectionRange>, km: Double): Int? =
+        directions.firstOrNull { km >= it.fromKm - 1e-9 && km < it.toKm - 1e-9 }?.evenAxisDir
+
     /** Чётность движения: [travelAxisDir] - сторона оси, в которую идёт поезд (+1 или −1); null - направление чётности неизвестно. */
-    fun parity(signals: List<TrackSignal>, km: Double, travelAxisDir: Int): TravelParity? {
-        val even = evenAxisDir(signals, km)
+    fun parity(
+        signals: List<TrackSignal>, km: Double, travelAxisDir: Int,
+        directions: List<SignalDirectionRange> = emptyList(),
+    ): TravelParity? {
+        val even = evenAxisDir(signals, km, directions)
         if (even == 0) return null
         return if (travelAxisDir == even) TravelParity.EVEN else TravelParity.ODD
     }
 
     /** Сторона оси, в которую идёт поезд заданной чётности; null - неизвестно. */
-    fun axisDir(signals: List<TrackSignal>, km: Double, parity: TravelParity): Int? {
-        val even = evenAxisDir(signals, km)
+    fun axisDir(
+        signals: List<TrackSignal>, km: Double, parity: TravelParity,
+        directions: List<SignalDirectionRange> = emptyList(),
+    ): Int? {
+        val even = evenAxisDir(signals, km, directions)
         if (even == 0) return null
         return if (parity == TravelParity.EVEN) even else -even
     }
@@ -102,11 +117,20 @@ object SignalRules {
     }
 
     /** На одной оси по ходу движения могут встречаться и чётные, и нечётные сигналы. */
-    fun visibleForTravel(signals: List<TrackSignal>, travelAxisDir: Int, fallback: SignalTrack): List<TrackSignal> {
+    fun visibleForTravel(
+        signals: List<TrackSignal>, travelAxisDir: Int, fallback: SignalTrack,
+        directions: List<SignalDirectionRange> = emptyList(),
+        inventoryTrack: SignalTrack? = null,
+    ): List<TrackSignal> {
         val dir = if (travelAxisDir >= 0) 1 else -1
         return signals.filter { signal ->
-            if (signal.facing != 0) signal.facing == dir
-            else signal.track == (parity(signals, signal.km, dir)?.track ?: fallback)
+            val even = configuredDirection(directions, signal.km)
+            when {
+                even != null -> signal.track == (if (even == dir) SignalTrack.EVEN else SignalTrack.ODD)
+                inventoryTrack != null -> signal.track == inventoryTrack
+                signal.facing != 0 -> signal.facing == dir
+                else -> signal.track == (parity(signals, signal.km, dir)?.track ?: fallback)
+            }
         }
     }
 

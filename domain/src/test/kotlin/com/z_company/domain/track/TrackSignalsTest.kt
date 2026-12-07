@@ -19,6 +19,17 @@ class TrackSignalsTest {
     )
 
     @Test
+    fun configured_direction_switches_at_boundary_even_without_signals() {
+        val directions = listOf(SignalDirectionRange(6.0, 9.0, 1), SignalDirectionRange(9.0, 12.0, -1))
+        assertEquals(TravelParity.EVEN, SignalRules.parity(emptyList(), 8.999, 1, directions))
+        assertEquals(TravelParity.ODD, SignalRules.parity(emptyList(), 9.0, 1, directions))
+        assertEquals(-1, SignalRules.axisDir(emptyList(), 9.0, TravelParity.EVEN, directions))
+        assertNull(SignalRules.parity(emptyList(), 12.0, 1, directions))
+        assertEquals(listOf("6", "3", "5", "Ч2"),
+            SignalRules.visibleForTravel(signals, 1, SignalTrack.EVEN, directions).map { it.label })
+    }
+
+    @Test
     fun even_direction_follows_even_signals() {
         assertEquals(+1, SignalRules.evenAxisDir(signals, 8.0))
         assertEquals(TravelParity.EVEN, SignalRules.parity(signals, 8.0, travelAxisDir = +1))

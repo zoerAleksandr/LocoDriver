@@ -24,6 +24,7 @@ import com.z_company.domain.track.SectionGraph
 import com.z_company.domain.track.SectionProfile
 import com.z_company.domain.track.SectionStation
 import com.z_company.domain.track.SectionSummary
+import com.z_company.domain.track.SignalDirectionRange
 import com.z_company.domain.track.SignalKind
 import com.z_company.domain.track.SignalTrack
 import com.z_company.domain.track.TrackSignal
@@ -527,6 +528,13 @@ class SectionProfileRepository(
         // Участок без отметки «данные готовы» (кабинет) работает как однопутный: пути и постоянные скорости
         // не применяются, даже если сервер или офлайн-кэш их отдали.
         val multitrack = d.multitrackReady
+        val marks = d.kmMarks.sortedBy { it.km }
+        val signalDirections = marks.mapIndexedNotNull { index, mark ->
+            val to = minOf(d.lengthKm, marks.getOrNull(index + 1)?.km ?: d.lengthKm)
+            val direction = mark.evenAxisDir
+            if (to > mark.km && (direction == 1 || direction == -1)) SignalDirectionRange(mark.km, to, direction)
+            else null
+        }
         return SectionProfile(
             id = d.id,
             name = d.name,
@@ -537,6 +545,7 @@ class SectionProfileRepository(
             axis = SectionAxis(d.id, hash, d.geometry.map { AxisPoint(it.km, it.lat, it.lon) }),
             elements = d.elements.map { ProfileElement(it.startKm, it.endKm, it.gradePermille, it.curveRadiusM, it.speedLimitKmh, it.noData) },
             kmMarks = d.kmMarks.map { KmMark(it.km, it.kmAbs, it.dir, it.note, strictMarks) },
+            signalDirections = signalDirections,
             updatedAt = d.updatedAt.toLong(),
             stations = d.stations.map { SectionStation(it.km, it.name, it.lat, it.lon) },
             signals = d.signals.map {

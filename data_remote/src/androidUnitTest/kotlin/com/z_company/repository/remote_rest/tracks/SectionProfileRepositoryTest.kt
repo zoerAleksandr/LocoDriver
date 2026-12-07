@@ -1,5 +1,6 @@
 package com.z_company.repository.remote_rest.tracks
 
+import com.z_company.domain.track.SignalDirectionRange
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
 import kotlin.test.Test
@@ -30,6 +31,7 @@ private class ProfileApi : AdvisorApi {
     var withBox = false
     var sameBox = false
     var withEmptySection = false
+    var kmMarks = listOf(AdvisorKmMarkDto(0.0, 100.0, 1))
     var rateLimit = false
     var deviceReject = false
     var failNetwork = false
@@ -61,7 +63,7 @@ private class ProfileApi : AdvisorApi {
             name = "А — Б", fromStation = "А", toStation = "Б", lengthKm = 2.0,
             updatedAt = if (sameBox && id == "s2") updatedAt + 1 else updatedAt,
             elements = listOf(AdvisorElementDto(0.0, 2.0, 3.0)),
-            kmMarks = listOf(AdvisorKmMarkDto(0.0, 100.0, 1)),
+            kmMarks = kmMarks,
         )
     }
 
@@ -75,6 +77,29 @@ private class ProfileApi : AdvisorApi {
 }
 
 class SectionProfileRepositoryTest {
+    @Test
+    fun loads_signal_directions_at_mark_boundaries_online_and_from_cache() = runBlocking {
+        val api = ProfileApi().apply {
+            kmMarks = listOf(
+                AdvisorKmMarkDto(1.5, 101.5, 1, evenAxisDir = -1),
+                AdvisorKmMarkDto(0.0, 100.0, 1, evenAxisDir = 1),
+                AdvisorKmMarkDto(1.0, 101.0, 1),
+            )
+        }
+        val cache = MemProfileCache()
+        val expected = listOf(
+            SignalDirectionRange(0.0, 1.0, 1),
+            SignalDirectionRange(1.5, 2.0, -1),
+        )
+
+        val online = assertNotNull(SectionProfileRepository(api, cache).section("s1"))
+        assertEquals(expected, online.signalDirections)
+
+        api.offline = true
+        val offline = assertNotNull(SectionProfileRepository(api, cache).cached("s1"))
+        assertEquals(expected, offline.signalDirections)
+    }
+
     @Test
     fun openProfileRefreshFetchesFreshDataWithTheSameCachedVersion() = runBlocking {
         val api = ProfileApi()

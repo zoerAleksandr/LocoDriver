@@ -43,6 +43,7 @@ data class AdvisorKmMarkDto(
     val kmAbs: Double,
     val dir: Int = 1,
     val note: String = "",
+    val evenAxisDir: Int? = null,
 )
 
 /** Станция на оси участка. */
