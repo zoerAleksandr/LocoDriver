@@ -229,18 +229,6 @@ fun SalaryCalculationScreen(
 
                 // Итог «К выдаче» — акцентный тёмный блок
                 item { TotalPayoutBlock(amount = uiState.toBeCredited) }
-                if (uiState.travelCompensationMoney > 0.0) {
-                    item {
-                        GroupHeader("Компенсационные выплаты")
-                        TravelCompensationCard(uiState.travelCompensationMoney, uiState.currency)
-                        Text(
-                            text = "Сумма по поездкам, которые удалось определить по маршрутам.",
-                            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
 
                 // Пояснение
                 item { SalaryDisclaimer() }
@@ -1137,13 +1125,6 @@ private fun SalaryDisclaimer() {
     }
 }
 
-@Composable
-internal fun TravelCompensationCard(amount: Double, currency: String) {
-    PayCard {
-        PayTotalRow(name = "Разъездные (461L)", amount = "${formatMoney(amount)} $currency")
-    }
-}
-
 // ===========================================
 // Предупреждение о неустановленной тарифной ставке
 // ===========================================
@@ -1291,6 +1272,7 @@ internal fun buildAccrualRows(uiState: SalaryCalculationUIState): List<AccrualRo
     uiState.restInExcessOfTheNormMoney?.takeIf { it > 0 }?.let {
         AccrualRow(SalaryPaymentId.EXCESS_REST, "Переотдых", uiState.restInExcessOfTheNormTime, null, it)
     },
+    AccrualRow(SalaryPaymentId.TRAVEL_COMPENSATION, "Разъездные", null, null, uiState.travelCompensationMoney),
 
     // Списки надбавок
     *(0 until minOf(

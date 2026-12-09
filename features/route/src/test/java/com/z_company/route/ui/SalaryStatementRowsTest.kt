@@ -1,11 +1,13 @@
 package com.z_company.route.ui
 
+import com.z_company.domain.entities.salary.PayrollPaymentCatalog
 import com.z_company.domain.entities.salary.SalaryPaymentId
 import com.z_company.route.viewmodel.LinearMileageAccrual
 import com.z_company.route.viewmodel.SalaryCalculationUIState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SalaryStatementRowsTest {
@@ -37,6 +39,18 @@ class SalaryStatementRowsTest {
         assertFalse(rows.any { it.paymentId == SalaryPaymentId.TARIFF })
         assertFalse(rows.any { it.paymentId == SalaryPaymentId.NIGHT })
         assertTrue(rows.any { it.paymentId == SalaryPaymentId.UNDERWORK })
+    }
+
+    @Test
+    fun `travel compensation is a coded accrual without hours or percent`() {
+        val row = buildAccrualRows(SalaryCalculationUIState(travelCompensationMoney = 354.54)).single()
+
+        assertEquals(SalaryPaymentId.TRAVEL_COMPENSATION, row.paymentId)
+        assertEquals("461L", PayrollPaymentCatalog[row.paymentId].codeLabel)
+        assertEquals("Разъездные", row.title)
+        assertEquals(354.54, row.money)
+        assertNull(row.hours)
+        assertNull(row.percent)
     }
 
     @Test
@@ -138,6 +152,7 @@ class SalaryStatementRowsTest {
             otherSurchargePercent = 1.0,
             otherSurchargeMoney = 1.0,
             restInExcessOfTheNormMoney = 1.0,
+            travelCompensationMoney = 1.0,
             surchargeExtendedServicePhaseHour = listOf(1L),
             surchargeExtendedServicePhasePercent = listOf("1"),
             surchargeExtendedServicePhaseMoney = listOf(1.0),
@@ -170,7 +185,8 @@ class SalaryStatementRowsTest {
                 SalaryPaymentId.LONG_TRAIN, SalaryPaymentId.ONE_PERSON_FREIGHT,
                 SalaryPaymentId.ONE_PERSON_PASSENGER,
                 SalaryPaymentId.DOUBLED_TRAIN, SalaryPaymentId.DOUBLED_TRAIN,
-                SalaryPaymentId.EXCESS_REST, SalaryPaymentId.DISABLED_CHILD_CARE,
+                SalaryPaymentId.EXCESS_REST, SalaryPaymentId.TRAVEL_COMPENSATION,
+                SalaryPaymentId.DISABLED_CHILD_CARE,
                 SalaryPaymentId.HEAVY_LONG_DISTANCE, SalaryPaymentId.OTHER_SURCHARGE,
             ),
             buildAccrualRows(state).map { it.paymentId },

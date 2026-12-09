@@ -19,6 +19,7 @@ import com.z_company.domain.use_cases.SalarySettingUseCase
 import com.z_company.domain.use_cases.SettingsUseCase
 import com.z_company.domain.util.TimeCalculationContext
 import com.z_company.domain.util.currencySymbol
+import com.z_company.domain.util.roundMoneyToCents
 import com.z_company.domain.util.str
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -517,7 +518,9 @@ class SalaryCalculationViewModel : ViewModel(), KoinComponent {
                         businessTripMoney = combinedPartial.businessTripMoney,
                         technicalStudyHours = combinedPartial.technicalStudyHours,
                         technicalStudyMoney = combinedPartial.technicalStudyMoney,
-                        totalChargedMoney = combinedPartial.totalChargedMoney,
+                        totalChargedMoney = combinedPartial.totalChargedMoney?.let {
+                            (it + travelCompensation).roundMoneyToCents()
+                        },
                         retentionNdfl = combinedPartial.retentionNdfl,
                         unionistsRetention = combinedPartial.unionistsRetention,
                         otherSurchargeMoney = combinedPartial.otherSurchargeMoney,
@@ -526,7 +529,9 @@ class SalaryCalculationViewModel : ViewModel(), KoinComponent {
                         welfareRetention = combinedPartial.welfareRetention,
                         alimonyRetention = combinedPartial.alimonyRetention,
                         totalRetention = combinedPartial.totalRetention,
-                        toBeCredited = combinedPartial.toBeCredited
+                        toBeCredited = combinedPartial.toBeCredited?.let {
+                            (it + travelCompensation).roundMoneyToCents()
+                        },
                     )
                 }
 

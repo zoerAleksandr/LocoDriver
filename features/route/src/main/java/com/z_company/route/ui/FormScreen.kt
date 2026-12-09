@@ -2378,6 +2378,9 @@ private fun CalcBottomSheet(
         title = "Расчёт за смену",
         subtitle = routeNumber?.takeIf { it.isNotBlank() }?.let { "Маршрут №$it" }
     ) {
+        val travelAccrual = salaryForRouteState.travelCompensationMoney.takeIf { it > 0.0 }?.let {
+            Triple("Разъездные (461L)", "За поездку туда и обратно", it)
+        }
         if (!salaryForRouteState.isCalculated) {
             FormMCard {
                 Text(
@@ -2386,6 +2389,10 @@ private fun CalcBottomSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if (travelAccrual != null) {
+                Spacer(Modifier.height(12.dp))
+                ShiftPaymentRows(listOf(travelAccrual), currency)
             }
         } else {
             // Итоговая сумма — filled tonal
@@ -2539,48 +2546,11 @@ private fun CalcBottomSheet(
                 add("Прочие доплаты", "дополнительные начисления", salaryForRouteState.otherSurcharge)
                 add("Переотдых", overRestHint, salaryForRouteState.overRestMoney)
                 add("Командировка (по среднему)", "оплата только по среднему часу", salaryForRouteState.businessTripMoney)
+                if (travelAccrual != null) add(travelAccrual)
             }
 
             if (rows.isNotEmpty()) {
-                FormMCard {
-                    rows.forEachIndexed { index, (label, hint, value) ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 20.dp),
-                                thickness = 1.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(1.dp)
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = hint,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = value.toMoneyString(currency),
-                                style = MaterialTheme.typography.bodyLarge.copy(fontFamily = MonoFont),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
+                ShiftPaymentRows(rows, currency)
             }
 
             if (!salaryForRouteState.isSetTariffRate) {
@@ -2602,12 +2572,48 @@ private fun CalcBottomSheet(
             }
         }
 
-        if (salaryForRouteState.travelCompensationMoney > 0.0) {
-            Spacer(Modifier.height(12.dp))
-            TravelCompensationCard(salaryForRouteState.travelCompensationMoney, currency)
-        }
-
         SheetSettingsRow(text = "Настройки зарплаты", onClick = onSalarySettingClick)
+    }
+}
+
+@Composable
+private fun ShiftPaymentRows(rows: List<Triple<String, String, Double>>, currency: String) {
+    FormMCard {
+        rows.forEachIndexed { index, (label, hint, value) ->
+            if (index > 0) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = value.toMoneyString(currency),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontFamily = MonoFont),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
     }
 }
 

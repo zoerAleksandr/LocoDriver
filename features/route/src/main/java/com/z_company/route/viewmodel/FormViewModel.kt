@@ -699,7 +699,7 @@ class FormViewModel(
                 it.copy(
                     isCalculated = true,
                     isSetTariffRate = isSetTariffRate,
-                    totalPayment = totalMoney,
+                    totalPayment = totalMoney + travelCompensationMoney,
                     paymentAtTariffRate = moneyAtTariffRate,
                     paymentAtNightTime = moneyAtNightHours,
                     zonalSurchargeMoney = zonalSurchargeMoney,
