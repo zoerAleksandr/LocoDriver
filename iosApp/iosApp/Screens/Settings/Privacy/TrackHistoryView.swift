@@ -404,7 +404,7 @@ private struct TrackSwipeReveal<Content: View>: View {
                 }
             }
             .background(
-                TrackHistoryHorizontalPan(
+                DSHorizontalPan(
                     onChanged: { value in
                         drag = value
                         // Пока идёт горизонтальный свайп, прокрутка экрана блокируется.
@@ -428,6 +428,10 @@ private struct TrackSwipeReveal<Content: View>: View {
                                 onSetOpen(false)
                             }
                         }
+                    },
+                    onCancelled: {
+                        lockScroll = false
+                        withAnimation(animation) { drag = 0 }
                     }
                 )
             )
@@ -449,7 +453,7 @@ private struct TrackSwipeReveal<Content: View>: View {
                         .clipShape(RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .opacity(offset < -4 ? 1 : 0)
+                .mask(DSSwipeRevealMask(revealedWidth: -offset, edge: .trailing, radius: DSRadius.card))
                 .allowsHitTesting(offset < -4)
             }
             .background(alignment: .leading) {
@@ -477,7 +481,7 @@ private struct TrackSwipeReveal<Content: View>: View {
                     .clipShape(RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .opacity(offset > 4 ? 1 : 0)
+                .mask(DSSwipeRevealMask(revealedWidth: offset, edge: .leading, radius: DSRadius.card))
                 .allowsHitTesting(offset > 4)
             }
             .onChange(of: isOpen) { open in
@@ -487,98 +491,6 @@ private struct TrackSwipeReveal<Content: View>: View {
             .padding(.vertical, 6)
             .clipped()
             .padding(.vertical, -6)
-    }
-}
-
-/// Горизонтальный pan (копия `LocoHorizontalPan`, §1.3 п.4): начинается только для
-/// преимущественно горизонтального движения; на время жеста прокрутка отключена.
-private struct TrackHistoryHorizontalPan: UIViewRepresentable {
-    let onChanged: (CGFloat) -> Void
-    let onEnded: (CGFloat) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeUIView(context: Context) -> UIView {
-        let view = HostView()
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
-        view.coordinator = context.coordinator
-        context.coordinator.view = view
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.parent = self
-    }
-
-    final class HostView: UIView {
-        weak var coordinator: Coordinator?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            coordinator?.windowChanged(window)
-        }
-    }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var parent: TrackHistoryHorizontalPan
-        weak var view: UIView?
-        private var pan: UIPanGestureRecognizer?
-        private weak var scroll: UIScrollView?
-
-        init(_ parent: TrackHistoryHorizontalPan) { self.parent = parent }
-
-        deinit { if let pan = pan { pan.view?.removeGestureRecognizer(pan) } }
-
-        func windowChanged(_ window: UIWindow?) {
-            if let pan = pan { pan.view?.removeGestureRecognizer(pan); self.pan = nil }
-            guard let window = window else { return }
-            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handle(_:)))
-            recognizer.delegate = self
-            recognizer.cancelsTouchesInView = false
-            window.addGestureRecognizer(recognizer)
-            pan = recognizer
-        }
-
-        private func enclosingScroll() -> UIScrollView? {
-            var v: UIView? = view
-            while let current = v {
-                if let s = current as? UIScrollView { return s }
-                v = current.superview
-            }
-            return nil
-        }
-
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = view, let window = view.window else { return false }
-            guard view.bounds.contains(pan.location(in: view)) else { return false }
-            if let scroll = enclosingScroll() {
-                let velocity = pan.velocity(in: window)
-                guard abs(velocity.x) > abs(velocity.y) else { return false }
-                self.scroll = scroll
-                scroll.isScrollEnabled = false
-            }
-            return true
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            true
-        }
-
-        @objc private func handle(_ pan: UIPanGestureRecognizer) {
-            guard let view = view, let window = view.window else { return }
-            let translation = pan.translation(in: window).x
-            switch pan.state {
-            case .changed:
-                parent.onChanged(translation)
-            case .ended, .cancelled, .failed:
-                parent.onEnded(translation)
-                pan.setTranslation(.zero, in: window)
-                scroll?.isScrollEnabled = true
-                scroll = nil
-            default:
-                break
-            }
-        }
     }
 }
 

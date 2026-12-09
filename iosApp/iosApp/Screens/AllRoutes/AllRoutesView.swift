@@ -27,6 +27,7 @@ struct AllRoutesView: View {
     }
 
     @State private var sheet: ActiveSheet?
+    @State private var openSwipeId: String? = nil
     @State private var deleteRequest: DSDeleteRequest?
     @State private var shareItem: SharePayload?
     @State private var newRouteGate: NewRouteGateAlert?
@@ -52,9 +53,11 @@ struct AllRoutesView: View {
             vm.syncOnScreenOpen()
         }
         .onDisappear {
+            openSwipeId = nil
             vm.stopScreenSync()
         }
         .onChange(of: vm.ui?.isSelectionMode) { sel in
+            openSwipeId = nil
             if sel != true { selectedIds.removeAll() }
         }
         .sheet(item: $shareItem) { RouteShareSheet(text: $0.text, subject: $0.subject) }
@@ -306,6 +309,7 @@ struct AllRoutesView: View {
     private func cardRow(_ card: AllRouteCardUi, rowGroup: Int32) -> some View {
         AllRoutesCardRow(
             card: card,
+            openSwipeId: $openSwipeId,
             isExpanded: vm.ui?.isExpandedView == true,
             isSelectionMode: vm.ui?.isSelectionMode == true,
             isSelected: selectedIds.contains(card.basicId),
@@ -606,6 +610,7 @@ private func chunked(_ rows: [AllRouteRowUi]) -> [RowChunk] {
 /// долгое нажатие → быстрый просмотр; тап по значкам → легенда; свайп → удаление.
 struct AllRoutesCardRow: View {
     let card: AllRouteCardUi
+    @Binding var openSwipeId: String?
     let isExpanded: Bool
     let isSelectionMode: Bool
     let isSelected: Bool
@@ -614,43 +619,15 @@ struct AllRoutesCardRow: View {
     let onLegend: () -> Void
     let onDelete: () -> Void
 
-    @State private var revealed = false
-    @GestureState private var dragX: CGFloat = 0
-
-    private let deleteWidth: CGFloat = 88
-
-    private var rowOffset: CGFloat {
-        let base: CGFloat = revealed ? -deleteWidth : 0
-        return min(0, max(-deleteWidth * 1.3, base + dragX))
-    }
-
     var body: some View {
-        ZStack(alignment: .trailing) {
-            if !isSelectionMode {
-                Button {
-                    withAnimation(.easeOut(duration: 0.2)) { revealed = false }
-                    onDelete()
-                } label: {
-                    DSIcon.trash.image
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(DSColor.accentInk)
-                        .frame(width: deleteWidth)
-                        .frame(maxHeight: .infinity)
-                        .background(DSColor.danger)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Удалить маршрут"))
-                .opacity(rowOffset < 0 ? 1 : 0)
-            }
-
-            content
-                .background(background)
-                .overlay(selectionOverlay)
-                .clipShape(RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous))
-                .offset(x: rowOffset)
-                .simultaneousGesture(isSelectionMode ? nil : swipe)
-        }
-        .clipped()
+        content
+            .background(background)
+            .overlay(selectionOverlay)
+            .clipShape(RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous))
+            .dsSwipeToDelete(
+                id: card.basicId, openId: $openSwipeId, cornerRadius: DSRadius.card,
+                enabled: !isSelectionMode, label: "Удалить маршрут", action: onDelete
+            )
     }
 
     private var selectionOverlay: some View {
@@ -695,16 +672,8 @@ struct AllRoutesCardRow: View {
         .padding(.vertical, DSMetrics.rowPadY)
         .frame(maxWidth: .infinity, minHeight: 65, alignment: .leading)
         .contentShape(Rectangle())
-        .onTapGesture {
-            if revealed {
-                withAnimation(.easeOut(duration: 0.2)) { revealed = false }
-            } else {
-                onTap()
-            }
-        }
-        .onLongPressGesture(minimumDuration: 0.5) {
-            if !revealed { onLongPress() }
-        }
+        .onTapGesture(perform: onTap)
+        .onLongPressGesture(minimumDuration: 0.5, perform: onLongPress)
     }
 
     private var selectionMarker: some View {
@@ -825,21 +794,6 @@ struct AllRoutesCardRow: View {
         .onTapGesture { onLegend() }
     }
 
-    private var swipe: some Gesture {
-        DragGesture(minimumDistance: 20)
-            .updating($dragX) { value, state, _ in
-                if abs(value.translation.width) > abs(value.translation.height) * 1.5 {
-                    state = value.translation.width
-                }
-            }
-            .onEnded { value in
-                guard abs(value.translation.width) > abs(value.translation.height) * 1.5 else { return }
-                withAnimation(.easeOut(duration: 0.2)) {
-                    let final = (revealed ? -deleteWidth : 0) + value.translation.width
-                    revealed = final < -deleteWidth / 2
-                }
-            }
-    }
 }
 
 // MARK: - Алерт «Нужна подписка / Пробный период»

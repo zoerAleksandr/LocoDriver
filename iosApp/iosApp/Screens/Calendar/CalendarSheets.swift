@@ -26,15 +26,15 @@ struct AddEventSheetView: View {
                     dismiss()
                     onRoute()
                 }
-                row(title: "Отвлечение", color: DSColor.warning) {
+                row(title: "Отвлечение", color: DSAbsenceColor.sick.tint) {
                     dismiss()
                     onAbsence()
                 }
-                row(title: "Выходной", color: DSColor.success) {
+                row(title: "Выходной", color: DSAbsenceColor.dayOff.tint) {
                     dismiss()
                     onDayOff()
                 }
-                row(title: "Технические занятия", color: DSColor.text, showsDivider: false) {
+                row(title: "Технические занятия", color: DSAbsenceColor.technicalStudy.tint, showsDivider: false) {
                     dismiss()
                     onTechStudy()
                 }

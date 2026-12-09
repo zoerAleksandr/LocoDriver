@@ -82,6 +82,9 @@ internal fun iosDayOfMonth(millis: Long, settings: UserSettings?): Int =
 internal fun iosMonthIndex(millis: Long, settings: UserSettings?): Int =
     Instant.fromEpochMilliseconds(millis).toLocalDateTime(iosDisplayTimeZone(settings)).monthNumber - 1
 
+/** Индекс дня в сетке ПН…ВС; kotlinx.datetime уже начинает перечисление с понедельника. */
+internal fun LocalDate.iosWeekdayIndex(): Int = dayOfWeek.ordinal
+
 internal fun iosDaysInMonth(year: Int, month0: Int): Int = when (month0) {
     1 -> if (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) 29 else 28
     3, 5, 8, 10 -> 30

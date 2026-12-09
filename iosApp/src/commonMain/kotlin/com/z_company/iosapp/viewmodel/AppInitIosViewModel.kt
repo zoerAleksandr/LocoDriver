@@ -21,11 +21,11 @@ import com.z_company.repository.remote_rest.SessionRefresher
 import com.z_company.repository.remote_rest.SettingManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.offsetAt
 import kotlinx.datetime.toLocalDateTime
@@ -64,9 +64,6 @@ class AppInitIosViewModel(
     private val isFirstEntry = sharedPrefs.tokenIsFirstAppEntry()
 
     private val _appInitialized = MutableStateFlow(false)
-
-    private var saveCalendarInLocalJob: Job? = null
-    private var setDefaultSetting: Job? = null
 
     init {
         if (isFirstEntry) {
@@ -246,207 +243,107 @@ class AppInitIosViewModel(
         }
     }
 
-    /**
-     * Загружает производственный календарь с сервера если он ещё не загружен.
-     * С 1 декабря также пробует загрузить календарь на следующий год.
-     * После загрузки стандартного календаря — восстанавливает региональные праздники,
-     * если выбран регион. Порт Android MainViewModel.fetchProductionCalendarIfNeeded.
-     */
-    private suspend fun fetchProductionCalendarIfNeeded() {
+    /** Восстанавливает текущий год, а с декабря также следующий, не удаляя локальные месяцы. */
+    private suspend fun fetchProductionCalendarIfNeeded() = withContext(Dispatchers.Default) {
         try {
             val settings = settingsUseCase.getUserSetting()
             val country = settings.country.ifBlank { "RU" }
-            val region = settings.region
             val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
-            val currentYear = now.year
-            val currentMonth = now.monthNumber
-            var calendarUpdated = false
-
-            // Загружаем текущий год если нужно
-            if (productionCalendarUseCase.needsFetch(country, currentYear)) {
-                fetchAndApplyCalendar(country, currentYear)
-                calendarUpdated = true
-            }
-
-            // С 1 декабря — пробуем следующий год (не ошибка если нет на сервере)
-            productionCalendarUseCase.nextYearToFetchIfDecember(currentMonth, currentYear)?.let { nextYear ->
-                if (productionCalendarUseCase.needsFetch(country, nextYear)) {
-                    fetchAndApplyCalendar(country, nextYear)
-                    calendarUpdated = true
+            val years = listOfNotNull(
+                now.year,
+                productionCalendarUseCase.nextYearToFetchIfDecember(now.monthNumber, now.year),
+            )
+            for (year in years) {
+                val localByMonth = calendarUseCase.loadMonthOfYearList()
+                    .filter { it.year == year }
+                    .groupBy { it.month }
+                    .mapValues { (_, months) -> months.maxBy { it.days.size } }
+                val incomplete = (0..11).filter { month ->
+                    val allDays = (1..iosDaysInMonth(year, month)).toSet()
+                    localByMonth[month]?.days?.map { it.dayOfMonth }?.toSet() != allDays
                 }
-            }
-
-            // После загрузки стандартного календаря — восстанавливаем региональные праздники.
-            // applyProductionCalendar сбрасывает теги дней к стандартным, поэтому если
-            // выбран регион — нужно снова применить regional HOLIDAY-метки.
-            if (calendarUpdated && region != null) {
-                try {
-                    calendarUseCase.applyRegionalHolidays(region, currentYear).collect {}
-                    productionCalendarUseCase.nextYearToFetchIfDecember(currentMonth, currentYear)?.let { nextYear ->
-                        calendarUseCase.applyRegionalHolidays(region, nextYear).collect {}
+                val cached = incomplete.associateWith { month ->
+                    productionCalendarUseCase.getByYearMonth(country, year, month)
+                        .takeIf { days ->
+                            days.map { it.dayOfMonth }.toSet() == (1..iosDaysInMonth(year, month)).toSet()
+                        }
+                }
+                val recovered = cached.mapNotNull { (month, days) ->
+                    val baseDays = days ?: return@mapNotNull null
+                    val existing = localByMonth[month] ?: MonthOfYear(year = year, month = month)
+                    val byNumber = existing.days.associateBy { it.dayOfMonth }
+                    val merged = baseDays.sortedBy { it.dayOfMonth }.map { day ->
+                        byNumber[day.dayOfMonth]?.copy(tag = day.tag) ?: Day(dayOfMonth = day.dayOfMonth, tag = day.tag)
                     }
-                } catch (e: Exception) {
-                    println("AppInitIosViewModel.fetchProductionCalendarIfNeeded_regional: ${e.message}")
+                    existing.copy(days = merged)
+                }
+                val restored = recovered.isNotEmpty() &&
+                    calendarUseCase.saveCalendar(recovered).first { it !is ResultState.Loading } is ResultState.Success
+                val shouldFetch = productionCalendarUseCase.needsFetch(country, year) ||
+                    cached.values.any { it == null }
+                val fetched = shouldFetch && fetchAndApplyCalendar(country, year)
+                if (restored || fetched) {
+                    calendarUseCase.applyRegionalHolidays(settings.region, year).first { it !is ResultState.Loading }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             println("AppInitIosViewModel.fetchProductionCalendarIfNeeded: ${e.message}")
         }
     }
 
-    /**
-     * Загружает и применяет производственный календарь для страны и года.
-     * Порт Android MainViewModel.fetchAndApplyCalendar.
-     */
-    private suspend fun fetchAndApplyCalendar(country: String, year: Int) {
+    private suspend fun fetchAndApplyCalendar(country: String, year: Int): Boolean {
+        val response = settingManager.getProductionCalendarFromRemote(country, year)
+            .first { it !is ResultState.Loading }
+        if (response !is ResultState.Success || response.data.isEmpty()) return false
+        val days = response.data
+        val applied = calendarUseCase.applyProductionCalendar(days).first { it !is ResultState.Loading }
+        if (applied !is ResultState.Success) return false
+        productionCalendarUseCase.saveCalendar(days).first { it !is ResultState.Loading }
+        return true
+    }
+
+    /** Встроенный календарь дополняет недостающие дни, не меняя скачанные теги и тарифы. */
+    private suspend fun loadCalendar() = withContext(Dispatchers.Default) {
         try {
-            settingManager.getProductionCalendarFromRemote(country, year).collect { state ->
-                if (state is ResultState.Success) {
-                    val days = state.data
-                    productionCalendarUseCase.saveCalendar(days).collect {}
-                    calendarUseCase.applyProductionCalendar(days).collect {}
+            val savedMonths = calendarUseCase.loadMonthOfYearList()
+            val stored = savedMonths.groupBy { it.year to it.month }
+                .mapValues { (_, months) -> months.maxBy { it.days.size } }
+            val lastTariffRate = savedMonths.findLast { it.tariffRate != 0.0 }
+                ?.let { salarySettingUseCase.getTariffRateFromCurrentMonthOfYear(it) } ?: 0.0
+            val bundled = loadCalendarFromStorage.getMonthOfYearList().first { it !is ResultState.Loading }
+            if (bundled is ResultState.Success) {
+                val additions = bundled.data.mapNotNull { fallback ->
+                    val saved = stored[fallback.year to fallback.month]
+                        ?: return@mapNotNull fallback.copy(tariffRate = lastTariffRate)
+                    val dayNumbers = saved.days.map { it.dayOfMonth }.toSet()
+                    val missing = fallback.days.filterNot { it.dayOfMonth in dayNumbers }
+                    if (missing.isEmpty()) null else {
+                        saved.copy(days = (saved.days + missing).sortedBy { it.dayOfMonth })
+                    }
+                }
+                if (additions.isNotEmpty()) {
+                    calendarUseCase.saveCalendar(additions).first { it !is ResultState.Loading }
                 }
             }
+            val settings = settingsUseCase.getUserSetting()
+            val selected = settings.selectMonthOfYear
+            val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+            val months = calendarUseCase.loadMonthOfYearList()
+            val target = months.filter { it.year == selected.year && it.month == selected.month }
+                .maxByOrNull { it.days.size }
+                ?: months.filter { it.year == today.year && it.month == today.monthNumber - 1 }
+                    .maxByOrNull { it.days.size }
+                ?: months.lastOrNull()
+                ?: return@withContext
+            if (target != selected) {
+                settingsUseCase.updateMonthOfYearInUserSetting(target).first { it !is ResultState.Loading }
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            // Не критично — сервер может не иметь данных за этот год
-            println("AppInitIosViewModel.fetchAndApplyCalendar: ${e.message}")
+            println("AppInitIosViewModel.loadCalendar: ${e.message}")
         }
-    }
-
-    /**
-     * Склейка календаря: жёстко заданный базовый календарь (LoadCalendarFromStorage)
-     * накладывается поверх локального, сохраняя дни отвлечений и тариф.
-     * Порт Android MainViewModel.loadCalendar.
-     */
-    private fun loadCalendar() {
-        viewModelScope.launch(Dispatchers.Default) {
-            try {
-                val monthOfYearList = mutableListOf<MonthOfYear>()
-                this.launch {
-                    calendarUseCase.loadFlowMonthOfYearListState().collect { monthListResult ->
-                        monthListResult.forEach { monthOfYear ->
-                            monthOfYearList.add(monthOfYear)
-                        }
-                        this.cancel()
-                    }
-                }.join()
-
-                val lastMonthWithTariffRate = monthOfYearList.findLast { it.tariffRate != 0.0 }
-
-                val lastTariffRate = lastMonthWithTariffRate?.let { month ->
-                    salarySettingUseCase.getTariffRateFromCurrentMonthOfYear(month)
-                } ?: 0.0
-
-                this.launch {
-                    loadCalendarFromStorage.getMonthOfYearList()
-                        .collect { resultState ->
-                            if (resultState is ResultState.Success) {
-                                val newMonthOfYearList = mutableListOf<MonthOfYear>()
-                                resultState.data.forEach { monthOfYear ->
-                                    var month =
-                                        monthOfYearList.find { it.month == monthOfYear.month && it.year == monthOfYear.year }
-                                    val newDays = mutableListOf<Day>()
-                                    if (month != null) {
-                                        month.days.forEachIndexed { index, day ->
-                                            if (!day.isReleaseDay) {
-                                                newDays.add(monthOfYear.days[index])
-                                            } else {
-                                                newDays.add(
-                                                    monthOfYear.days[index].copy(
-                                                        isReleaseDay = true,
-                                                        releaseType = day.releaseType
-                                                    )
-                                                )
-                                            }
-                                        }
-                                        month = month.copy(days = newDays)
-                                        if (month.tariffRate == 0.0) {
-                                            month = month.copy(tariffRate = lastTariffRate)
-                                        }
-                                        newMonthOfYearList.add(month)
-                                    } else {
-                                        newMonthOfYearList.add(monthOfYear.copy(tariffRate = lastTariffRate))
-                                    }
-                                }
-                                saveCalendarInLocal(newMonthOfYearList)
-                                this.cancel()
-                            }
-                        }
-                }
-            } catch (e: Exception) {
-                println("AppInitIosViewModel.loadCalendar: ${e.message}")
-            }
-        }
-    }
-
-    /**
-     * Порт Android MainViewModel.saveCalendarInLocal: очистка + сохранение
-     * склеенного календаря, восстановление региональных праздников,
-     * обновление месяца в настройках и дефолтных настроек при первом запуске.
-     */
-    private fun saveCalendarInLocal(calendar: List<MonthOfYear>) {
-        saveCalendarInLocalJob?.cancel()
-        saveCalendarInLocalJob = viewModelScope.launch {
-            try {
-                this.launch {
-                    calendarUseCase.clearCalendar().collect { clearResult ->
-                        if (clearResult is ResultState.Success) {
-                            this.cancel()
-                        }
-                    }
-                }.join()
-
-                calendarUseCase.saveCalendar(calendar).collect { resultState ->
-                    if (resultState is ResultState.Success) {
-                        val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
-                        val currentYear = now.year
-                        val currentMonth = now.monthNumber - 1 // 0-based, как MonthOfYear
-                        val searchMonthOfYear = calendar.find {
-                            it.month == currentMonth && it.year == currentYear
-                        }
-
-                        // Календарь хранит только стандартные теги дней.
-                        // После saveCalendar региональные HOLIDAY-метки утрачены — восстанавливаем их.
-                        val region = try {
-                            settingsUseCase.getUserSetting().region
-                        } catch (e: Exception) {
-                            null
-                        }
-                        val monthForSettings = if (region != null) {
-                            try {
-                                calendarUseCase.applyRegionalHolidays(region, currentYear).collect {}
-                                // После applyRegionalHolidays все дубли MonthOfYear обновлены —
-                                // выбираем тот у которого больше дней (та же логика что в SettingsViewModel).
-                                calendarUseCase.loadMonthOfYearList()
-                                    .filter {
-                                        it.year == currentYear && it.month == currentMonth
-                                    }
-                                    .maxByOrNull { it.days.size }
-                            } catch (e: Exception) {
-                                println("AppInitIosViewModel.saveCalendarInLocal_regional: ${e.message}")
-                                searchMonthOfYear
-                            }
-                        } else {
-                            searchMonthOfYear
-                        }
-
-                        settingsUseCase.updateMonthOfYearInUserSetting(
-                            monthForSettings ?: searchMonthOfYear ?: calendar.first()
-                        ).collect {}
-                        if (isFirstEntry) {
-                            setDefaultSettings(searchMonthOfYear ?: calendar.first())
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                println("AppInitIosViewModel.saveCalendarInLocal: ${e.message}")
-            }
-        }
-    }
-
-    private fun setDefaultSettings(currentMonthOfYear: MonthOfYear) {
-        setDefaultSetting?.cancel()
-        setDefaultSetting =
-            settingsUseCase.setDefaultSettings(currentMonthOfYear).launchIn(viewModelScope)
     }
 }

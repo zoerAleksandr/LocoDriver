@@ -33,6 +33,7 @@ data class AbsenceIosDay(
     val selection: String? = null,
     /** Бейдж уже сохранённого отвлечения («ОТП», …) или null. */
     val existingBadge: String? = null,
+    val existingKind: String? = null,
 )
 
 /** Вариант типа отвлечения для списка выбора. */

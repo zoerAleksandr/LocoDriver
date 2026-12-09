@@ -20,6 +20,7 @@ struct HomeView: View {
     @State private var isMonthSheetShown = false
     @State private var isSiteSheetShown = false
     @State private var unitsSheet: HomeUnitsSheetItem? = nil
+    @State private var openSwipeId: String? = nil
     @State private var routeToDelete: HomeDeleteRequest? = nil
     @State private var isReorderMode = false
 
@@ -44,6 +45,7 @@ struct HomeView: View {
                     .onTapGesture { if isReorderMode { isReorderMode = false } }
             )
         }
+        .onDisappear { openSwipeId = nil }
         .refreshable { await vm.pullToSync() }
         .background(DSColor.bg.ignoresSafeArea())
         .dsHideSystemNavBar()
@@ -283,6 +285,7 @@ struct HomeView: View {
                     ForEach(Array(ui.lastRoutes.enumerated()), id: \.element.basicId) { index, card in
                         HomeRouteCardRow(
                             card: card,
+                            openSwipeId: $openSwipeId,
                             onTap: { router.showRouteForm(basicId: card.basicId) },
                             onLongPress: { router.present(.routeQuickView(basicId: card.basicId)) },
                             onLegend: { router.present(.routeLegend) },

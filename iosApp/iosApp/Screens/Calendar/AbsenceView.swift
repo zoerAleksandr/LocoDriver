@@ -105,50 +105,56 @@ struct AbsenceView: View {
 
     private func grid(_ ui: AbsenceIosUi?) -> some View {
         let days = (ui?.days as? [AbsenceIosDay]) ?? []
+        let palette = selectedPalette(ui)
         let leading = days.first.map { Int($0.weekdayIndex) } ?? 0
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 7), spacing: 6) {
             ForEach(0..<leading, id: \.self) { _ in Color.clear.frame(height: 52) }
             ForEach(days, id: \.day) { day in
-                dayCell(day)
+                dayCell(day, palette: palette)
             }
         }
     }
 
-    private func dayCell(_ day: AbsenceIosDay) -> some View {
+    private func dayCell(_ day: AbsenceIosDay, palette: DSAbsenceColor) -> some View {
         let selection = day.selection
+        let isAnchor = selection == "start" || selection == "end" || selection == "single"
+        let existing = day.existingKind.map { DSAbsenceColor(kind: $0).tint }
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return Button {
             vm.onDayTap(Int(day.day))
         } label: {
             VStack(spacing: 2) {
                 Text("\(day.day)")
                     .font(DSFont.mono(13, .semibold))
-                    .foregroundColor(foreground(selection, day))
-                if let badge = day.existingBadge {
+                    .foregroundColor(isAnchor ? palette.solidInk : (
+                        selection == nil && day.isWeekend ? DSColor.textMuted : DSColor.text
+                    ))
+                if selection == nil, let badge = day.existingBadge, let existing {
                     Text(badge)
-                        .font(DSFont.mono(7, .bold))
-                        .foregroundColor(DSColor.textMuted)
+                        .font(DSFont.mono(10, .bold))
+                        .foregroundColor(DSColor.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(existing.opacity(0.20), in: Capsule())
                 }
             }
             .frame(maxWidth: .infinity)
             .frame(height: 52)
-            .background(cellBackground(selection, day))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(isAnchor ? palette.tint : (
+                selection == "inside" ? palette.tint.opacity(0.30) : (existing?.opacity(0.10) ?? .clear)
+            ))
+            .background(DSColor.surface)
+            .clipShape(shape)
+            .overlay {
+                shape.strokeBorder(
+                    selection != nil ? palette.tint : (existing?.opacity(0.50) ?? DSColor.border),
+                    lineWidth: selection != nil ? 1.5 : 1
+                )
+            }
         }
         .buttonStyle(DSPressableStyle())
-    }
-
-    private func foreground(_ selection: String?, _ day: AbsenceIosDay) -> Color {
-        if selection == "start" || selection == "end" || selection == "single" { return DSColor.accentInk }
-        if day.isWeekend { return DSColor.textFaint }
-        return DSColor.text
-    }
-
-    private func cellBackground(_ selection: String?, _ day: AbsenceIosDay) -> Color {
-        switch selection {
-        case "start", "end", "single": return DSColor.accent
-        case "inside": return DSColor.accent.opacity(0.30)
-        default: return DSColor.surface
-        }
     }
 
     // MARK: - Тип отвлечения (§16.4)
@@ -163,6 +169,7 @@ struct AbsenceView: View {
                         .font(DSFont.sans(13))
                         .foregroundColor(DSColor.textMuted)
                     Spacer()
+                    typeDot(selectedPalette(ui))
                     Text(selectedTypeLabel(ui))
                         .font(DSFont.sans(15, .medium))
                         .foregroundColor(DSColor.text)
@@ -171,6 +178,7 @@ struct AbsenceView: View {
                         .foregroundColor(DSColor.textFaint)
                 }
                 .padding(.vertical, 14)
+                .contentShape(Rectangle())
             }
             .buttonStyle(DSRowPressStyle())
 
@@ -180,6 +188,7 @@ struct AbsenceView: View {
                         vm.setType(option.kind)
                     } label: {
                         HStack {
+                            typeDot(DSAbsenceColor(kind: option.kind))
                             Text(option.label)
                                 .font(DSFont.sans(15))
                                 .foregroundColor(DSColor.text)
@@ -187,10 +196,11 @@ struct AbsenceView: View {
                             if ui?.selectedKind == option.kind {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(DSColor.accent)
+                                    .foregroundColor(DSColor.text)
                             }
                         }
                         .padding(.vertical, 12)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(DSRowPressStyle())
                 }
@@ -199,6 +209,17 @@ struct AbsenceView: View {
         .padding(.horizontal, DSMetrics.rowPadX)
         .background(DSColor.surface)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func typeDot(_ palette: DSAbsenceColor) -> some View {
+        Circle()
+            .fill(palette.tint)
+            .frame(width: 10, height: 10)
+            .accessibilityHidden(true)
+    }
+
+    private func selectedPalette(_ ui: AbsenceIosUi?) -> DSAbsenceColor {
+        DSAbsenceColor(kind: ui?.selectedKind ?? "vacation")
     }
 
     private func selectedTypeLabel(_ ui: AbsenceIosUi?) -> String {
@@ -210,7 +231,7 @@ struct AbsenceView: View {
     private func summaryCard(_ ui: AbsenceIosUi?) -> some View {
         HStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 2)
-                .fill(DSColor.accent)
+                .fill(selectedPalette(ui).tint)
                 .frame(width: 4, height: 36)
             VStack(alignment: .leading, spacing: 2) {
                 Text(selectedTypeLabel(ui))

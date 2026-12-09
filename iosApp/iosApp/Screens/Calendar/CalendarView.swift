@@ -19,6 +19,7 @@ struct CalendarView: View {
     @State private var snackQueue: [DSSnackbarItem] = []
     @State private var deleteRequest: DSDeleteRequest? = nil
     @State private var absenceDelete: AbsenceDeleteChoice? = nil
+    @State private var openSwipeId: String? = nil
     @State private var shareText: String? = nil
 
     var body: some View {
@@ -26,6 +27,7 @@ struct CalendarView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: DSSpacing.md) {
                 header(ui)
+                    .padding(.top, DSSpacing.md)
                 if planActive {
                     planHint
                     planTimeChips
@@ -47,11 +49,22 @@ struct CalendarView: View {
         }
         .background(DSColor.bg.ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
-        .overlay(alignment: .top) { navBarOverlay }
+        .safeAreaInset(edge: .top, spacing: 0) { calendarNavBar }
         .onAppear {
             vm.prepareScreen()
-            if selectedDay == nil { selectedDay = vm.ui?.today?.intValue ?? 1 }
+            if selectedDay == nil, let current = vm.ui, !current.days.isEmpty {
+                selectedDay = current.today?.intValue ?? 1
+            }
         }
+        .onChange(of: ui.flatMap { $0.days.isEmpty ? nil : Int($0.year) * 12 + Int($0.month) }) { _ in
+            openSwipeId = nil
+            if let current = vm.ui, !current.days.isEmpty {
+                selectedDay = current.today?.intValue ?? 1
+            }
+        }
+        .onChange(of: selectedDay) { _ in openSwipeId = nil }
+        .onChange(of: filter) { _ in openSwipeId = nil }
+        .onDisappear { openSwipeId = nil }
         .onChange(of: vm.message) { text in
             guard let text = text, !text.isEmpty else { return }
             snackQueue.append(DSSnackbarItem(text: text))
@@ -74,7 +87,7 @@ struct CalendarView: View {
         .dsSheet(isPresented: $showAddEvent, detents: [.medium]) {
             AddEventSheetView(
                 day: selectedDay ?? 1,
-                monthLabel: ui?.monthLabelNormal ?? "",
+                monthLabel: ui?.monthLabelGenitive ?? "",
                 onRoute: {
                     vm.enterRoutePlan(initialDay: selectedDay ?? 1)
                 },
@@ -92,7 +105,7 @@ struct CalendarView: View {
         .dsSheet(isPresented: $showTechStudy, detents: [.height(340)]) {
             TechnicalStudyDialog(
                 day: selectedDay ?? 1,
-                monthLabel: ui?.monthLabelNormal ?? "",
+                monthLabel: ui?.monthLabelGenitive ?? "",
                 averagePayText: { hours in vm.techStudyPayText(hours: hours) },
                 onSave: { hours in
                     if let d = selectedDay { vm.addTechnicalStudy(d, hours: hours) }
@@ -203,7 +216,7 @@ struct CalendarView: View {
     }
 
     private var weekdayRow: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 6) {
             ForEach(0..<7, id: \.self) { i in
                 let labels = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"]
                 Text(labels[i])
@@ -221,7 +234,7 @@ struct CalendarView: View {
         let shown = visibleDays(days)
         let leading = leadingBlanks(shown)
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 7), spacing: 6) {
-            ForEach(0..<leading, id: \.self) { _ in Color.clear.frame(height: 64) }
+            ForEach(0..<leading, id: \.self) { _ in Color.clear.frame(height: DayCellView.height) }
             ForEach(shown, id: \.day) { day in
                 DayCellView(
                     day: day,
@@ -251,11 +264,8 @@ struct CalendarView: View {
     }
 
     private func leadingBlanks(_ shown: [CalendarIosDay]) -> Int {
-        guard isWeekCollapsed, let first = shown.first else {
-            // Первый день месяца: пустые ячейки до его дня недели.
-            return 0
-        }
-        return Int(first.weekdayIndex)
+        // Начало месяца и неполная неделя используют один и тот же индекс ПН…ВС.
+        shown.first.map { Int($0.weekdayIndex) } ?? 0
     }
 
     private func planTime(for day: Int) -> String? {
@@ -303,8 +313,8 @@ struct CalendarView: View {
 
     private var addEventTitle: String {
         let day = selectedDay ?? 1
-        let monthLabel = (vm.ui?.monthLabelNormal ?? "").split(separator: " ").first.map(String.init) ?? ""
-        return "+ Добавить событие на \(day) \(monthLabel.lowercased())"
+        let monthLabel = vm.ui?.monthLabelGenitive ?? ""
+        return "Добавить событие на \(day) \(monthLabel)"
     }
 
     // MARK: - Режим планирования (§14.4)
@@ -365,7 +375,7 @@ struct CalendarView: View {
                     holidayPlate(day)
                 }
                 if let absence = day.absence {
-                    AbsenceCardView(absence: absence) {
+                    AbsenceCardView(absence: absence, openSwipeId: $openSwipeId) {
                         if absence.periodDays > 1 {
                             absenceDelete = AbsenceDeleteChoice(
                                 day: Int(day.day),
@@ -395,6 +405,7 @@ struct CalendarView: View {
                 ForEach(trips, id: \.basicId) { trip in
                     HomeRouteCardRow(
                         card: trip.card,
+                        openSwipeId: $openSwipeId,
                         onTap: { router.show(.routeForm(basicId: trip.basicId)) },
                         onLongPress: { router.present(.routeQuickView(basicId: trip.basicId)) },
                         onLegend: { router.present(.routeLegend) },
@@ -419,10 +430,10 @@ struct CalendarView: View {
     }
 
     private func dayTitle(_ day: CalendarIosDay) -> String {
-        let monthLabel = (vm.ui?.monthLabelNormal ?? "").split(separator: " ").first.map(String.init) ?? ""
+        let monthLabel = vm.ui?.monthLabelGenitive ?? ""
         let weekdays = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
         let wd = weekdays[Int(day.weekdayIndex) % 7]
-        return "\(day.day) \(monthLabel.lowercased()) · \(wd)"
+        return "\(day.day) \(monthLabel) · \(wd)"
     }
 
     private func tripLabel(_ trip: CalendarIosTrip) -> String {
@@ -445,7 +456,7 @@ struct CalendarView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private var navBarOverlay: some View {
+    private var calendarNavBar: some View {
         DSNavBar(title: "Календарь", style: .text(backLabel: "Назад"), onBack: { router.back() })
     }
 }
@@ -453,6 +464,8 @@ struct CalendarView: View {
 // MARK: - Ячейка дня
 
 private struct DayCellView: View {
+    static let height: CGFloat = 68
+
     let day: CalendarIosDay
     let isSelected: Bool
     let isPlanActive: Bool
@@ -469,7 +482,7 @@ private struct DayCellView: View {
                     if day.isToday {
                         Circle()
                             .fill(DSColor.accent)
-                            .frame(width: 26, height: 26)
+                            .frame(width: 22, height: 22)
                     }
                     Text("\(day.day)")
                         .font(DSFont.mono(14, .semibold))
@@ -482,25 +495,19 @@ private struct DayCellView: View {
                 } else {
                     tripTimes
                     if filter != "trips", let absence = day.absence {
-                        Text(absence.badge)
-                            .font(DSFont.mono(8, .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(badgeColor(absence.kind))
-                            .clipShape(Capsule())
+                        absenceBadge(absence)
                     }
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 64)
+            .frame(height: Self.height)
             .background(isPlanMarked ? DSColor.accentSoft : DSColor.surface)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(isSelected ? DSColor.accent : DSColor.border, lineWidth: isSelected ? 2 : 1)
             )
-            .opacity(isPlanDisabled ? 0.45 : 1)
+            .opacity(isPlanActive && isPlanDisabled ? 0.45 : 1)
         }
         .buttonStyle(DSPressableStyle())
     }
@@ -527,15 +534,17 @@ private struct DayCellView: View {
         }
     }
 
-    private func badgeColor(_ kind: String) -> Color {
-        switch kind {
-        case "vacation": return DSColor.accent
-        case "sick": return DSColor.warning
-        case "courses": return DSColor.success
-        case "dayOff": return DSColor.textMuted
-        case "technicalStudy": return DSColor.text
-        default: return DSColor.textMuted
-        }
+    private func absenceBadge(_ absence: CalendarIosAbsence) -> some View {
+        Text(absence.badge)
+            .font(DSFont.mono(11, .bold))
+            .foregroundColor(DSColor.text)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(DSAbsenceColor(kind: absence.kind).tint.opacity(0.20), in: Capsule())
+            .padding(.horizontal, 2)
+            .accessibilityLabel(Text(absence.label))
     }
 }
 
@@ -543,10 +552,17 @@ private struct DayCellView: View {
 
 private struct AbsenceCardView: View {
     let absence: CalendarIosAbsence
+    @Binding var openSwipeId: String?
     let onDelete: () -> Void
+
+    private var tint: Color { DSAbsenceColor(kind: absence.kind).tint }
 
     var body: some View {
         HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(tint)
+                .frame(width: 4, height: 36)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(absence.label)
                     .font(DSFont.sans(15, .semibold))
@@ -566,9 +582,13 @@ private struct AbsenceCardView: View {
         }
         .padding(.horizontal, DSMetrics.rowPadX)
         .padding(.vertical, DSMetrics.rowPadY)
+        .background(tint.opacity(0.16))
         .background(DSColor.surface)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .swipeToDelete(action: onDelete)
+        .dsSwipeToDelete(
+            id: "absence", openId: $openSwipeId, width: 80, cornerRadius: 14,
+            label: "Удалить отвлечение", action: onDelete
+        )
     }
 
     private var subtitle: String {
@@ -633,57 +653,5 @@ struct BlockingProgressView: View {
             .background(DSColor.surface)
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
-    }
-}
-
-// MARK: - Свайп влево → удаление (паттерн HomeRouteCardRow)
-
-struct SwipeToDeleteModifier: ViewModifier {
-    let action: () -> Void
-    @State private var revealed = false
-    @GestureState private var dragX: CGFloat = 0
-
-    private let deleteWidth: CGFloat = 80
-
-    func body(content: Content) -> some View {
-        let offset = min(0, max(-deleteWidth * 1.3, (revealed ? -deleteWidth : 0) + dragX))
-        ZStack(alignment: .trailing) {
-            Button {
-                withAnimation(.easeOut(duration: 0.2)) { revealed = false }
-                action()
-            } label: {
-                DSIcon.trash.image
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(DSColor.accentInk)
-                    .frame(width: deleteWidth)
-                    .frame(maxHeight: .infinity)
-                    .background(DSColor.danger)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Удалить"))
-            .opacity(offset < 0 ? 1 : 0)
-
-            content
-                .background(DSColor.surface)
-                .offset(x: offset)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 20)
-                        .updating($dragX) { value, state, _ in
-                            state = value.translation.width
-                        }
-                        .onEnded { value in
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                revealed = value.translation.width < -40
-                            }
-                        }
-                )
-        }
-        .clipped()
-    }
-}
-
-extension View {
-    func swipeToDelete(action: @escaping () -> Void) -> some View {
-        modifier(SwipeToDeleteModifier(action: action))
     }
 }

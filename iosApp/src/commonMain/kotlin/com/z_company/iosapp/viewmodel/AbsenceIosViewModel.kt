@@ -209,13 +209,14 @@ class AbsenceIosViewModel(
         existing: Map<Int, ReleaseType>,
     ): List<AbsenceIosDay> = (1..daysInMonth).map { day ->
         val date = LocalDate(year, month0 + 1, day)
-        val weekdayIndex = (date.dayOfWeek.ordinal + 6) % 7
+        val weekdayIndex = date.iosWeekdayIndex()
         AbsenceIosDay(
             day = day,
             weekdayIndex = weekdayIndex,
             isWeekend = weekdayIndex >= 5,
             selection = null,
             existingBadge = existing[day]?.iosBadge(),
+            existingKind = existing[day]?.iosKind(),
         )
     }
 

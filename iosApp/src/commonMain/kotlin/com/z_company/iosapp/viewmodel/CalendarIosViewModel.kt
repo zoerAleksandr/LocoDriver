@@ -314,13 +314,14 @@ class CalendarIosViewModel(
             }
         }
 
-        val today = Clock.System.now().toEpochMilliseconds().let { now ->
-            if (iosMonthIndex(now, setting) == month.month) iosDayOfMonth(now, setting) else null
+        val displayDate = iosLocal(Clock.System.now().toEpochMilliseconds(), iosDisplayOffsetMs(setting)).date
+        val today = displayDate.dayOfMonth.takeIf {
+            displayDate.year == month.year && displayDate.monthNumber == month.month + 1
         }
 
         val days = (1..iosDaysInMonth(month.year, month.month)).map { day ->
             val date = LocalDate(month.year, month.month + 1, day)
-            val weekdayIndex = (date.dayOfWeek.ordinal + 6) % 7 // 0 = понедельник
+            val weekdayIndex = date.iosWeekdayIndex() // 0 = понедельник
             CalendarIosDay(
                 day = day,
                 weekdayIndex = weekdayIndex,
@@ -341,6 +342,7 @@ class CalendarIosViewModel(
                 month = month.month,
                 monthLabelUpper = "${iosMonthName(month.month)} ${month.year}".uppercase(),
                 monthLabelNormal = "${iosMonthName(month.month)} ${month.year}",
+                monthLabelGenitive = iosMonthGenitive(month.month),
                 totalWorkedText = iosFormatWorkTime(totalWorked, setting),
                 summaryText = buildSummary(tripCount, absenceByDay),
                 days = days,

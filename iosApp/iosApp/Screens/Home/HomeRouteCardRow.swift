@@ -7,44 +7,19 @@ import ComposeApp
 /// долгое нажатие на значки → «Обозначения» (§9.3); свайп влево → красная кнопка удаления.
 struct HomeRouteCardRow: View {
     let card: HomeIosRouteCard
+    @Binding var openSwipeId: String?
     let onTap: () -> Void
     let onLongPress: () -> Void
     let onLegend: () -> Void
     let onDelete: () -> Void
 
-    @State private var revealed = false
-    @GestureState private var dragX: CGFloat = 0
-
-    private let deleteWidth: CGFloat = 88
-
-    private var rowOffset: CGFloat {
-        let base: CGFloat = revealed ? -deleteWidth : 0
-        return min(0, max(-deleteWidth * 1.3, base + dragX))
-    }
-
     var body: some View {
-        ZStack(alignment: .trailing) {
-            Button {
-                withAnimation(.easeOut(duration: 0.2)) { revealed = false }
-                onDelete()
-            } label: {
-                DSIcon.trash.image
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(DSColor.accentInk)
-                    .frame(width: deleteWidth)
-                    .frame(maxHeight: .infinity)
-                    .background(DSColor.danger)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Удалить маршрут"))
-            .opacity(rowOffset < 0 ? 1 : 0)
-
-            content
-                .background(background)
-                .offset(x: rowOffset)
-                .simultaneousGesture(swipe)
-        }
-        .clipped()
+        content
+            .background(background)
+            .dsSwipeToDelete(
+                id: card.basicId, openId: $openSwipeId,
+                label: "Удалить маршрут", action: onDelete
+            )
     }
 
     /// Будущий маршрут — светлее обычного, переходный — приглушённый фон (§4.5).
@@ -76,16 +51,8 @@ struct HomeRouteCardRow: View {
         .padding(.vertical, DSMetrics.rowPadY)
         .frame(maxWidth: .infinity, minHeight: 65, alignment: .leading)
         .contentShape(Rectangle())
-        .onTapGesture {
-            if revealed {
-                withAnimation(.easeOut(duration: 0.2)) { revealed = false }
-            } else {
-                onTap()
-            }
-        }
-        .onLongPressGesture(minimumDuration: 0.5) {
-            if !revealed { onLongPress() }
-        }
+        .onTapGesture(perform: onTap)
+        .onLongPressGesture(minimumDuration: 0.5, perform: onLongPress)
     }
 
     /// «явка — сдача» и продолжительность; не помещается — явка и сдача столбцом (обе с датой).
@@ -132,21 +99,6 @@ struct HomeRouteCardRow: View {
         .onLongPressGesture(minimumDuration: 0.5) { onLegend() }
     }
 
-    private var swipe: some Gesture {
-        DragGesture(minimumDistance: 20)
-            .updating($dragX) { value, state, _ in
-                if abs(value.translation.width) > abs(value.translation.height) * 1.5 {
-                    state = value.translation.width
-                }
-            }
-            .onEnded { value in
-                guard abs(value.translation.width) > abs(value.translation.height) * 1.5 else { return }
-                withAnimation(.easeOut(duration: 0.2)) {
-                    let final = (revealed ? -deleteWidth : 0) + value.translation.width
-                    revealed = final < -deleteWidth / 2
-                }
-            }
-    }
 }
 
 /// Значок признака маршрута (порядок и смысл — §4.5, легенда — §9.3).

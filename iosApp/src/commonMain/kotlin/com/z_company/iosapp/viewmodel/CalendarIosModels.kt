@@ -13,6 +13,7 @@ data class CalendarIosUi(
     val month: Int = 0,                 // 0-based
     val monthLabelUpper: String = "",   // «МАЙ 2026»
     val monthLabelNormal: String = "",  // «Май 2026»
+    val monthLabelGenitive: String = "", // «мая»
     val totalWorkedText: String = "00:00",
     val summaryText: String = "",
     val days: List<CalendarIosDay> = emptyList(),

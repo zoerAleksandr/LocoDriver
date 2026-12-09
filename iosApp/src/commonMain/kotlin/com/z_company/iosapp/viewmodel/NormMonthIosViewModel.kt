@@ -171,7 +171,7 @@ class NormMonthIosViewModel(
                     if (tag == TagForDay.HOLIDAY) continue
                     if (day in absenceDays) continue
                     val date = LocalDate(year, month + 1, day)
-                    val slot = weekTemplate[(date.dayOfWeek.ordinal + 6) % 7]
+                    val slot = weekTemplate[date.iosWeekdayIndex()]
                     if (slot.isDayOff) {
                         if (day !in dayOffDays) newDayOffs.add(date)
                         continue
@@ -291,7 +291,7 @@ class NormMonthIosViewModel(
         val dayCells = normDays.map { nd ->
             cumulative += nd.countedHours
             val date = LocalDate(year, month + 1, nd.day)
-            val weekdayIndex = (date.dayOfWeek.ordinal + 6) % 7
+            val weekdayIndex = date.iosWeekdayIndex()
             val absence = absenceByDay[nd.day]
             val label = when {
                 nd.isDayOff -> "ВЫХ"
