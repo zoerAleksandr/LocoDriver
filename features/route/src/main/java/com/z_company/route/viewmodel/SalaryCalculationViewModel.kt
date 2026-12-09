@@ -7,7 +7,9 @@ import com.z_company.core.ResultState
 import com.z_company.core.util.ConverterLongToTime
 import com.z_company.core.util.MonthFullText.getMonthFullText
 import com.z_company.domain.entities.MonthOfYear
+import com.z_company.domain.salary.calculateTravelCompensations
 import com.z_company.domain.salary.isUnderworkPeriodClosed
+import com.z_company.domain.salary.travelBusinessTripDates
 import com.z_company.domain.entities.setting.SalarySetting
 import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.use_cases.CalendarUseCase
@@ -34,6 +36,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import com.z_company.domain.entities.route.Route
@@ -105,14 +108,19 @@ class SalaryCalculationViewModel : ViewModel(), KoinComponent {
                     // Реактивная подписка на маршруты: при добавлении/удалении маршрута
                     // автоматически пересчитывается зарплата без смены настроек.
                     val context = TimeCalculationContext.from(userRes)
+                    val month = userRes.selectMonthOfYear
+                    val travelRoutes = if (userRes.country == "RU") {
+                        routeUseCase.routesForTravelCompensationFlow(month.year, month.month + 1, context)
+                    } else flowOf(emptyList())
                     combine(
-                        routeUseCase.listRoutesByMonth(userRes.selectMonthOfYear, context)
+                        routeUseCase.listRoutesByMonth(month, context)
                             .filter { it is ResultState.Success }
                             .map { (it as ResultState.Success).data },
                         // Соседи месяца — только для переотдыха на стыке месяцев.
-                        routeUseCase.adjacentRoutesOfMonthFlow(userRes.selectMonthOfYear, context),
-                    ) { routes, adjacent -> MonthRoutes(userRes, salaryRes, routes, adjacent) }
-                }.distinctUntilChanged().collectLatest { (userRes, salaryRes, routes, adjacent) ->
+                        routeUseCase.adjacentRoutesOfMonthFlow(month, context),
+                        travelRoutes,
+                    ) { routes, adjacent, travel -> MonthRoutes(userRes, salaryRes, routes, adjacent, travel) }
+                }.distinctUntilChanged().collectLatest { (userRes, salaryRes, routes, adjacent, travel) ->
                     if (!startupDelayPassed) {
                         // Синглтон создаётся на старте приложения: первый полный расчёт
                         // откладываем, чтобы он не конкурировал с первыми кадрами.
@@ -122,7 +130,7 @@ class SalaryCalculationViewModel : ViewModel(), KoinComponent {
                     _uiState.update { it.copy(screenState = ResultState.Loading("Пересчет...")) }
                     // Подготовка расчёта (норма, годовая переработка, хелпер) — не на Main.
                     withContext(calcDispatcher) {
-                        calculationSalary(userRes, salaryRes, routes, adjacent)
+                        calculationSalary(userRes, salaryRes, routes, adjacent, travel)
                     }
                 }
             } catch (e: Exception) {
@@ -169,6 +177,7 @@ class SalaryCalculationViewModel : ViewModel(), KoinComponent {
         val salarySetting: SalarySetting,
         val routes: List<Route>,
         val adjacentRoutes: List<Route>,
+        val travelRoutes: List<Route>,
     )
 
     private suspend fun calculationSalary(
@@ -176,6 +185,7 @@ class SalaryCalculationViewModel : ViewModel(), KoinComponent {
         salarySetting: SalarySetting,
         allRoutes: List<Route>,
         adjacentRoutes: List<Route> = emptyList(),
+        travelRoutes: List<Route> = emptyList(),
     ) {
         val currentTimeInMillis = Calendar.getInstance().timeInMillis
         val currentMonthOfYear = userSettings.selectMonthOfYear
@@ -210,6 +220,19 @@ class SalaryCalculationViewModel : ViewModel(), KoinComponent {
             job?.cancel()
             // Параллельный вызов методов с ожиданием завершения
             job = CoroutineScope(calcDispatcher).launch {
+                val travelCompensationMoney = async {
+                    if (travelRoutes.isEmpty()) return@async 0.0
+                    val calendarMonths = calendarUseCase.loadFlowMonthOfYearListState().first()
+                    calculateTravelCompensations(
+                        travelRoutes,
+                        TimeCalculationContext.from(userSettings).crossMonthTZ,
+                        calendarMonths.travelBusinessTripDates(),
+                        completedBy = currentTimeInMillis.takeUnless { userSettings.isConsiderFutureRoute },
+                    ).filter {
+                        it.departureDate.year == currentMonthOfYear.year &&
+                            it.departureDate.monthNumber == currentMonthOfYear.month + 1
+                    }.sumOf { it.rateKopecks * it.multiplier } / 100.0
+                }
                 // Список асинхронных задач, каждая возвращает PartialState
                 val tasks = listOf(
                     async { setHeaderData(currentMonthOfYear, salaryCalculationHelper, currency) },
@@ -253,6 +276,7 @@ class SalaryCalculationViewModel : ViewModel(), KoinComponent {
 
                 // Дожидаемся завершения всех задач и собираем PartialState в один объект
                 val allPartialStates = tasks.awaitAll()  // List<PartialState>
+                val travelCompensation = travelCompensationMoney.await()
 
                 // Объединяем все PartialState в один полный (используем fold для слияния)
                 val combinedPartial = allPartialStates.fold(PartialState()) { acc, partial ->
@@ -420,6 +444,7 @@ class SalaryCalculationViewModel : ViewModel(), KoinComponent {
                         currency = currency,
                         normaHours = combinedPartial.normaHours,
                         totalWorkTime = combinedPartial.totalWorkTime,
+                        travelCompensationMoney = travelCompensation,
                         tariffRate = combinedPartial.tariffRate,
                         paymentAtTariffHours = combinedPartial.paymentAtTariffHours,
                         paymentAtTariffMoney = combinedPartial.paymentAtTariffMoney,

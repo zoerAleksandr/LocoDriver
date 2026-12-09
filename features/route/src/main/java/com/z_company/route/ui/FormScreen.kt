@@ -2602,6 +2602,11 @@ private fun CalcBottomSheet(
             }
         }
 
+        if (salaryForRouteState.travelCompensationMoney > 0.0) {
+            Spacer(Modifier.height(12.dp))
+            TravelCompensationCard(salaryForRouteState.travelCompensationMoney, currency)
+        }
+
         SheetSettingsRow(text = "Настройки зарплаты", onClick = onSalarySettingClick)
     }
 }

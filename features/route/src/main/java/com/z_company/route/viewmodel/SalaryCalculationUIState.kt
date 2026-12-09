@@ -13,6 +13,7 @@ data class SalaryCalculationUIState(
     val tariffRate: String? = null,
     val normaHours: Int? = null,
     val totalWorkTime: Long? = null,
+    val travelCompensationMoney: Double = 0.0,
     val paymentAtTariffHours: Long? = null,
     val paymentAtTariffMoney: Double? = null,
     val paymentAtPassengerHours: Long? = null,

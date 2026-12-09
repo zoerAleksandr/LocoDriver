@@ -37,6 +37,7 @@ data class SalaryForRouteState(
     val paymentAtOnePerson: Double? = null,
     val otherSurcharge: Double? = null,
     val overRestMoney: Double? = null,
+    val travelCompensationMoney: Double = 0.0,
     // Оплата за маршрут командировки — только по среднему часу (без надбавок).
     // Когда > 0, остальные строки расчёта равны 0 (маршрут исключён из обычного расчёта).
     val businessTripMoney: Double? = null,

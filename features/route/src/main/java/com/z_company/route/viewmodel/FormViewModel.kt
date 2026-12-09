@@ -30,6 +30,9 @@ import com.z_company.domain.entities.route.UtilsForEntities.getPureWorkTime
 import com.z_company.domain.entities.route.UtilsForEntities.getWorkingTimeOnAHoliday
 import com.z_company.domain.util.usesOnePersonPassengerRate
 import com.z_company.domain.repositories.SharedPreferencesRepositories
+import com.z_company.domain.salary.calculateTravelCompensations
+import com.z_company.domain.salary.travelBusinessTripDates
+import com.z_company.domain.use_cases.CalendarUseCase
 import com.z_company.domain.use_cases.LocomotiveUseCase
 import com.z_company.domain.use_cases.OtherWorkUseCase
 import com.z_company.domain.use_cases.RoutePartnerUseCase
@@ -74,9 +77,11 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.toLocalDateTime
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.util.UUID
+import kotlin.time.Instant
 
 class FormViewModel(
     private val routeId: String?,
@@ -84,6 +89,7 @@ class FormViewModel(
     private val application: Application,
 ) : AndroidViewModel(application), KoinComponent {
     private val routeUseCase: RouteUseCase by inject()
+    private val calendarUseCase: CalendarUseCase by inject()
     private val locoUseCase: LocomotiveUseCase by inject()
     private val trainUseCase: TrainUseCase by inject()
     private val passengerUseCase: PassengerUseCase by inject()
@@ -427,6 +433,21 @@ class FormViewModel(
         return ConverterLongToTime.getTimeInStringFormat(timeToLong)
     }
 
+    @OptIn(kotlin.time.ExperimentalTime::class)
+    private suspend fun travelCompensationForRoute(route: Route, settings: UserSettings): Double {
+        if (settings.country != "RU") return 0.0
+        val start = route.basicData.timeStartWork ?: return 0.0
+        val context = TimeCalculationContext.from(settings)
+        val date = Instant.fromEpochMilliseconds(start).toLocalDateTime(context.crossMonthTZ).date
+        val routes = routeUseCase.routesForTravelCompensationFlow(date.year, date.monthNumber, context).first()
+        val calendar = calendarUseCase.loadFlowMonthOfYearListState().first()
+        return calculateTravelCompensations(
+            listOf(route) + routes,
+            context.crossMonthTZ,
+            calendar.travelBusinessTripDates(),
+        ).firstOrNull { it.paymentRouteId == route.basicData.id }?.money ?: 0.0
+    }
+
     // Реактивные вычисления
     private suspend fun calculateSalary(
         salaryCalculationHelper: SalaryCalculationHelper,
@@ -435,7 +456,10 @@ class FormViewModel(
     ) {
         val workTime = route.getPureWorkTime()
         if (workTime == null) {
-            _salaryForRouteState.update { it.copy(isCalculated = false) }
+            val travelCompensationMoney = travelCompensationForRoute(route, setting)
+            _salaryForRouteState.update {
+                it.copy(isCalculated = false, travelCompensationMoney = travelCompensationMoney)
+            }
             return
         }
 
@@ -444,6 +468,7 @@ class FormViewModel(
         // Оборачиваем параллельные вычисления в coroutineScope для создания вложенного scope корутин.
         // Это позволит запустить все .first() асинхронно и дождаться их завершения.
         coroutineScope {
+            val travelCompensation = async { travelCompensationForRoute(route, setting) }
             // Создаём Deferred для каждого асинхронного вызова .first().
             // Deferred — это объект, который представляет будущий результат вычисления.
             // Мы используем async { ... } для запуска в параллель.
@@ -663,6 +688,7 @@ class FormViewModel(
 
             val totalMoney =
                 moneyAtTariffRate + moneyAtNightHours + zonalSurchargeMoney + moneyAtPassengerTime + moneyAtPassengerWaiting + moneyAtPassengerOutside + moneyAtHoliday + linearMileageMoney + surchargeAtTrains + moneyAtOnePerson + otherSurcharge + overRestMoney + businessTripMoney
+            val travelCompensationMoney = travelCompensation.await()
 
             // Логи (оставляем как есть)
             Log.d("zzz", "moneyAtTariffRate $moneyAtTariffRate")
@@ -689,6 +715,7 @@ class FormViewModel(
                     paymentAtOnePerson = moneyAtOnePerson,
                     otherSurcharge = otherSurcharge,
                     overRestMoney = overRestMoney,
+                    travelCompensationMoney = travelCompensationMoney,
                     businessTripMoney = businessTripMoney,
                     isBusinessTrip = hasBusinessTripPart,
                     tariffRate = setting.selectMonthOfYear.tariffRate,

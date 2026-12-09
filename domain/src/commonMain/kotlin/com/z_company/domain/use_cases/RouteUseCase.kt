@@ -212,6 +212,20 @@ class RouteUseCase(
         ) { before, after -> (before + after).adjacentRoutesOfMonth(monthOfYear, context) }
     }
 
+    /** Целые плечи вокруг расчётного месяца, чтобы связать поездку через его границу. */
+    fun routesForTravelCompensationFlow(
+        year: Int,
+        month: Int,
+        context: TimeCalculationContext,
+    ): Flow<List<Route>> {
+        val firstDay = LocalDate(year, month, 1)
+        val zone = context.crossMonthTZ
+        return repository.loadRouteByPeriodFlow(
+            startPeriod = firstDay.minus(1, DateTimeUnit.MONTH).atStartOfDayIn(zone).toEpochMilliseconds(),
+            endPeriod = firstDay.plus(2, DateTimeUnit.MONTH).atStartOfDayIn(zone).toEpochMilliseconds(),
+        )
+    }
+
     fun listRouteWithDeleting(): List<Route> {
         return repository.loadRoutesWithDeleting()
     }
