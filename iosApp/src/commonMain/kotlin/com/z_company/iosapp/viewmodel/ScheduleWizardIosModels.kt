@@ -16,7 +16,7 @@ data class WizardIosUi(
     /** Индекс дня цикла с открытым пикером типа, -1 — закрыт. */
     val pickerIndex: Int = -1,
     /** Дни «своего» цикла: "day" | "night" | "off". */
-    val customCycle: List<String> = emptyList(),
+    val customCycle: List<String> = listOf("day", "night", "off"),
     val cycleCaption: String = "",
     val dayStartText: String = "08:00",
     val dayEndText: String = "20:00",

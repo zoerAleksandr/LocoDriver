@@ -416,6 +416,7 @@ val iosUseCaseModule = module {
             settingsUseCase = get(),
             salarySettingUseCase = get(),
             calendarUseCase = get(),
+            normaUseCase = get(),
             routeUseCase = get(),
             partnerUseCase = get(),
             releaseDayUseCase = get(),

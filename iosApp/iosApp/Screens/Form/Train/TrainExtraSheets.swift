@@ -327,7 +327,9 @@ struct TrainHistorySheet: View {
                 Spacer()
                 DSIconButton(icon: .close, variant: .subtle, size: 30, accessibilityLabel: "Закрыть") { dismiss() }
             }
-            .padding(.horizontal, DSMetrics.rowPadX).padding(.top, 14).padding(.bottom, 8)
+            .padding(.horizontal, DSMetrics.rowPadX)
+            .padding(.top, DSMetrics.sheetHeaderTopInset)
+            .padding(.bottom, 8)
             // Удаление карточки — свайпом влево (постоянной иконки удаления нет).
             List {
                 ForEach(versions, id: \.index) { v in

@@ -18,12 +18,18 @@ struct ScheduleWizardView: View {
         var id: String { rawValue }
     }
 
+    private struct CycleDayPicker: Identifiable {
+        let index: Int
+        let canRemove: Bool
+        var id: Int { index }
+    }
+
     var body: some View {
         let ui = vm.ui
         ScrollView {
             VStack(alignment: .leading, spacing: DSSpacing.md) {
                 stepIndicator(ui)
-                if ui?.step == 1 {
+                if (ui?.step ?? 1) == 1 {
                     step1(ui)
                 } else {
                     step2(ui)
@@ -35,7 +41,7 @@ struct ScheduleWizardView: View {
         .background(DSColor.bg.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) { bottomBar(ui) }
         .navigationBarBackButtonHidden(true)
-        .overlay(alignment: .top) {
+        .safeAreaInset(edge: .top, spacing: 0) {
             DSNavBar(title: "Заполнить месяц", style: .text(backLabel: backLabel(ui)), onBack: {
                 if ui?.step == 2 { vm.goToStep(1) } else { router.back() }
             })
@@ -71,6 +77,9 @@ struct ScheduleWizardView: View {
         } message: {
             Text(ui?.limitMessage ?? "")
         }
+        .dsSheet(item: cycleDayPicker, detents: [.height(350), .large]) { day in
+            cycleDaySheet(day)
+        }
         .dsSheet(item: $timePickerTarget, detents: [.height(320)]) { target in
             PlanCustomTimeSheet { hour, minute in
                 switch target {
@@ -90,27 +99,63 @@ struct ScheduleWizardView: View {
 
     private func backLabel(_ ui: WizardIosUi?) -> String {
         let month = ui?.monthName ?? ""
-        return month.isEmpty ? "Назад" : "‹ \(month)"
+        return month.isEmpty ? "Назад" : month
     }
 
     private func stepIndicator(_ ui: WizardIosUi?) -> some View {
-        HStack(spacing: 20) {
-            stepBadge(index: 1, title: "График", done: (ui?.step ?? 1) > 1, active: ui?.step == 1)
-            stepBadge(index: 2, title: "Старт и предпросмотр", done: false, active: ui?.step == 2)
-            Spacer()
+        let step = Int(ui?.step ?? 1)
+        return VStack(alignment: .leading, spacing: DSSpacing.md) {
+            Text("ШАГ \(step) ИЗ 2")
+                .font(DSFont.mono(10, .semibold))
+                .tracking(1.2)
+                .foregroundColor(DSColor.textMuted)
+            HStack(alignment: .top, spacing: DSSpacing.md) {
+                stepBadge(index: 1, title: "График", currentStep: step)
+                stepBadge(index: 2, title: "Старт и предпросмотр", currentStep: step)
+            }
         }
-        .padding(.top, 56)
+        .padding(DSSpacing.md)
+        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+                .strokeBorder(DSColor.border, lineWidth: 1)
+        }
+        .padding(.top, DSSpacing.md)
     }
 
-    private func stepBadge(index: Int, title: String, done: Bool, active: Bool) -> some View {
-        VStack(spacing: 4) {
-            Text(done ? "✓" : "\(index)")
-                .font(DSFont.mono(14, .bold))
-                .foregroundColor(active ? DSColor.accent : DSColor.textFaint)
-            Text(title)
-                .font(DSFont.sans(11, .medium))
-                .foregroundColor(active ? DSColor.text : DSColor.textFaint)
+    private func stepBadge(index: Int, title: String, currentStep: Int) -> some View {
+        let done = index < currentStep
+        let active = index == currentStep
+        return VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            Capsule()
+                .fill(active ? DSColor.accent : (done ? DSColor.accent.opacity(0.55) : DSColor.borderStrong))
+                .frame(height: 3)
+                .accessibilityHidden(true)
+            HStack(spacing: DSSpacing.sm) {
+                Group {
+                    if done {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                    } else {
+                        Text("\(index)")
+                            .font(DSFont.mono(12, .bold))
+                    }
+                }
+                .foregroundColor(active ? DSColor.ctaInk : (done ? DSColor.accent : DSColor.textMuted))
+                .frame(width: 26, height: 26)
+                .background(active ? DSColor.cta : (done ? DSColor.accentSoft : DSColor.chipBg), in: Circle())
+                .accessibilityHidden(true)
+                Text(title)
+                    .font(DSFont.sans(12, active ? .semibold : .medium))
+                    .foregroundColor(active || done ? DSColor.text : DSColor.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Шаг \(index): \(title)")
+        .accessibilityValue(active ? "Текущий" : (done ? "Завершён" : "Предстоит"))
     }
 
     // MARK: - Шаг 1
@@ -203,24 +248,28 @@ struct ScheduleWizardView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(Array(cycle.enumerated()), id: \.offset) { index, kind in
+                        let shift = CycleShift(kind)
                         Button {
                             vm.openTypePicker(index)
                         } label: {
-                            VStack(spacing: 2) {
-                                Text(shiftWord(kind))
-                                    .font(DSFont.sans(12, .semibold))
-                                    .foregroundColor(kind == "off" ? DSColor.textMuted : DSColor.text)
-                                if ui?.pickerIndex == Int32(index) {
-                                    typePicker(index: index, dayNumber: index + 1, canRemove: cycle.count > 1)
-                                        .frame(width: 160)
-                                }
+                            HStack(spacing: 5) {
+                                Image(systemName: shift.icon).font(.system(size: 12, weight: .semibold))
+                                Text(shift.title).font(DSFont.sans(12, .semibold))
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(ui?.pickerIndex == Int32(index) ? DSColor.accentSoft : DSColor.chipBg)
-                            .clipShape(Capsule())
+                            .foregroundColor(shift.ink)
+                            .padding(.horizontal, 10)
+                            .frame(height: 36)
+                            .background(shift.background, in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(
+                                    shift.border,
+                                    lineWidth: ui?.pickerIndex == Int32(index) ? 2 : 1
+                                )
+                            }
                         }
                         .buttonStyle(DSPressableStyle())
+                        .accessibilityLabel("День \(index + 1), \(shift.title)")
+                        .accessibilityIdentifier("wizard.cycle.day.\(index + 1)")
                     }
                     Button {
                         vm.addCycleDay()
@@ -233,6 +282,7 @@ struct ScheduleWizardView: View {
                             .clipShape(Circle())
                     }
                     .buttonStyle(DSPressableStyle())
+                    .accessibilityLabel("Добавить день в цикл")
                 }
             }
             Text(ui?.cycleCaption ?? "")
@@ -241,43 +291,34 @@ struct ScheduleWizardView: View {
         }
     }
 
-    private func typePicker(index: Int, dayNumber: Int, canRemove: Bool) -> some View {
-        VStack(spacing: 6) {
-            Text("День \(dayNumber) — выберите тип")
-                .font(DSFont.sans(11, .semibold))
-                .foregroundColor(DSColor.textMuted)
-            ForEach([("day", "День"), ("night", "Ночь"), ("off", "Выходной")], id: \.0) { item in
-                Button {
-                    vm.setCycleDayType(index, kind: item.0)
-                } label: {
-                    Text(item.1)
-                        .font(DSFont.sans(13))
-                        .foregroundColor(DSColor.text)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(DSRowPressStyle())
-            }
-            if canRemove {
-                Button {
-                    vm.removeCycleDay(index)
-                } label: {
-                    Text("Удалить день \(dayNumber) из цикла")
-                        .font(DSFont.sans(12))
-                        .foregroundColor(DSColor.danger)
-                }
-                .buttonStyle(DSRowPressStyle())
-            }
-            Button {
-                vm.closeTypePicker()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(DSColor.textFaint)
-            }
+    private var cycleDayPicker: Binding<CycleDayPicker?> {
+        Binding(
+            get: {
+                guard let ui = vm.ui else { return nil }
+                let cycle = ui.customCycle as? [String] ?? []
+                let index = Int(ui.pickerIndex)
+                guard ui.step == 1, ui.isCustom, cycle.indices.contains(index) else { return nil }
+                return CycleDayPicker(index: index, canRemove: cycle.count > 1)
+            },
+            set: { if $0 == nil { vm.closeTypePicker() } }
+        )
+    }
+
+    private func cycleDaySheet(_ day: CycleDayPicker) -> some View {
+        var actions = CycleShift.allCases.map { shift in
+            DSActionSheetAction(title: shift.title) { vm.setCycleDayType(day.index, kind: shift.rawValue) }
         }
-        .padding(10)
-        .background(DSColor.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        if day.canRemove {
+            actions.append(DSActionSheetAction(title: "Удалить день из цикла", role: .destructive) {
+                vm.removeCycleDay(day.index)
+            })
+        }
+        return DSActionSheet(
+            title: "День \(day.index + 1)",
+            message: "Выберите тип смены",
+            actions: actions,
+            onDismiss: { vm.closeTypePicker() }
+        )
     }
 
     private func shiftTimeCards(_ ui: WizardIosUi?) -> some View {
@@ -342,20 +383,12 @@ struct ScheduleWizardView: View {
     @ViewBuilder
     private func step2(_ ui: WizardIosUi?) -> some View {
         DSGroupHeader("ПЕРВЫЙ ДЕНЬ ЦИКЛА")
-        HStack {
-            Button { vm.shiftMonth(-1) } label: {
-                Image(systemName: "chevron.left")
-                    .foregroundColor(DSColor.text)
-            }
-            Text("\(ui?.monthName ?? "") \(String(ui?.year ?? 0))")
-                .font(DSFont.sans(15, .semibold))
-                .foregroundColor(DSColor.text)
-            Button { vm.shiftMonth(1) } label: {
-                Image(systemName: "chevron.right")
-                    .foregroundColor(DSColor.text)
-            }
-            Spacer()
-        }
+        let monthTitle = ui.flatMap { $0.year > 0 ? "\($0.monthName) \($0.year)" : nil }
+        DSMonthStepper(
+            title: monthTitle ?? "",
+            isEnabled: monthTitle != nil,
+            onShift: { vm.shiftMonth($0) }
+        )
         Text("Число месяца, с которого начинается ваш цикл смен.")
             .font(DSFont.sans(12))
             .foregroundColor(DSColor.textMuted)
@@ -384,74 +417,148 @@ struct ScheduleWizardView: View {
             .foregroundColor(DSColor.textMuted)
     }
 
+    private static let weekdayLabels = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"]
+    private static let gridSpacing: CGFloat = 6
+
     private func firstDayGrid(_ ui: WizardIosUi?) -> some View {
         let days = Int(ui?.daysInMonth ?? 0)
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 7), spacing: 6) {
-            ForEach(1...max(days, 1), id: \.self) { day in
-                if day <= days {
-                    Button {
-                        vm.setFirstDay(day)
-                    } label: {
-                        Text("\(day)")
-                            .font(DSFont.mono(13, .semibold))
-                            .foregroundColor(ui?.firstDay == Int32(day) ? DSColor.accentInk : DSColor.text)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 36)
-                            .background(ui?.firstDay == Int32(day) ? DSColor.accent : DSColor.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .buttonStyle(DSPressableStyle())
+        return monthGrid(ui, count: days) { day in
+            let isSelected = ui?.firstDay == Int32(day)
+            Button {
+                vm.setFirstDay(day)
+            } label: {
+                calendarSquare(
+                    background: isSelected ? DSColor.accent : DSColor.surface,
+                    border: isSelected ? DSColor.accent : DSColor.border
+                ) {
+                    Text("\(day)")
+                        .font(DSFont.mono(13, .semibold))
+                        .foregroundColor(isSelected ? DSColor.accentInk : DSColor.text)
                 }
             }
+            .buttonStyle(DSPressableStyle())
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityIdentifier("wizard.start.day.\(day)")
         }
     }
 
     private func previewGrid(_ ui: WizardIosUi?) -> some View {
         let preview = ui?.preview as? [String] ?? []
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 4) {
-            ForEach(Array(preview.enumerated()), id: \.offset) { index, kind in
-                Text(shortKind(kind))
-                    .font(DSFont.mono(9, .bold))
-                    .foregroundColor(kindColor(kind))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 26)
-                    .background(kindBackground(kind))
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(Text("\(index + 1)").font(DSFont.mono(7)).foregroundColor(DSColor.textFaint), alignment: .topTrailing)
+        return monthGrid(ui, count: preview.count) { day in
+            let shift = CycleShift(preview[day - 1])
+            calendarSquare(background: shift.background, border: shift.border) {
+                VStack(spacing: 2) {
+                    Text("\(day)")
+                        .font(DSFont.mono(13, .semibold))
+                        .foregroundColor(DSColor.text)
+                    Text(shift.shortTitle)
+                        .font(DSFont.mono(9, .bold))
+                        .foregroundColor(shift.ink)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(day), \(shift.title)")
+            .accessibilityIdentifier("wizard.preview.day.\(day)")
+        }
+    }
+
+    @ViewBuilder
+    private func monthGrid<Cell: View>(
+        _ ui: WizardIosUi?, count: Int, @ViewBuilder cell: @escaping (Int) -> Cell
+    ) -> some View {
+        if count > 0 {
+            let offset = firstWeekdayOffset(ui)
+            VStack(spacing: Self.gridSpacing) {
+                HStack(spacing: Self.gridSpacing) {
+                    ForEach(Self.weekdayLabels.indices, id: \.self) { index in
+                        Text(Self.weekdayLabels[index])
+                            .font(DSFont.mono(10, .semibold))
+                            .foregroundColor(index >= 5 ? DSColor.accent : DSColor.textMuted)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .accessibilityHidden(true)
+
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: Self.gridSpacing), count: 7),
+                    spacing: Self.gridSpacing
+                ) {
+                    ForEach(0..<(offset + count), id: \.self) { slot in
+                        if slot < offset {
+                            Color.clear
+                                .aspectRatio(1, contentMode: .fit)
+                                .accessibilityHidden(true)
+                        } else {
+                            cell(slot - offset + 1)
+                        }
+                    }
+                }
             }
         }
     }
 
-    private func shortKind(_ kind: String) -> String {
-        switch kind {
-        case "day": return "Дн"
-        case "night": return "Ноч"
-        default: return "Вых"
-        }
+    /// В модели месяц начинается с нуля; сетка всегда начинается с понедельника.
+    private func firstWeekdayOffset(_ ui: WizardIosUi?) -> Int {
+        guard let ui, ui.year > 0 else { return 0 }
+        let calendar = Calendar(identifier: .gregorian)
+        let components = DateComponents(year: Int(ui.year), month: Int(ui.month) + 1, day: 1)
+        guard let date = calendar.date(from: components) else { return 0 }
+        return (calendar.component(.weekday, from: date) + 5) % 7
     }
 
-    private func shiftWord(_ kind: String) -> String {
-        switch kind {
-        case "day": return "Дн"
-        case "night": return "Ноч"
-        default: return "Вых"
-        }
+    private func calendarSquare<Cell: View>(
+        background: Color, border: Color, @ViewBuilder cell: () -> Cell
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .background(background, in: shape)
+            .overlay { shape.strokeBorder(border, lineWidth: 1) }
+            .overlay { cell() }
+            .contentShape(shape)
     }
 
-    private func kindColor(_ kind: String) -> Color {
-        switch kind {
-        case "day": return DSColor.text
-        case "night": return DSColor.accent
-        default: return DSColor.textFaint
-        }
-    }
+    private enum CycleShift: String, CaseIterable {
+        case day, night, off
 
-    private func kindBackground(_ kind: String) -> Color {
-        switch kind {
-        case "day": return DSColor.chipBg
-        case "night": return DSColor.accentSoft
-        default: return DSColor.surfaceAlt
+        init(_ value: String) { self = Self(rawValue: value) ?? .off }
+
+        var title: String {
+            switch self {
+            case .day: return "День"
+            case .night: return "Ночь"
+            case .off: return "Выходной"
+            }
         }
+        var shortTitle: String {
+            switch self {
+            case .day: return "Дн"
+            case .night: return "Ноч"
+            case .off: return "Вых"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .day: return "sun.max"
+            case .night: return "moon.stars"
+            case .off: return "bed.double"
+            }
+        }
+        var background: Color {
+            switch self {
+            case .day: return DSColor.warning.opacity(0.17)
+            case .night: return DSColor.accentSoft
+            case .off: return DSColor.chipBg
+            }
+        }
+        var border: Color {
+            switch self {
+            case .day: return DSColor.warning.opacity(0.48)
+            case .night: return DSColor.accent.opacity(0.42)
+            case .off: return DSColor.borderStrong
+            }
+        }
+        var ink: Color { self == .off ? DSColor.textMuted : DSColor.text }
     }
 
     // MARK: - Нижняя панель

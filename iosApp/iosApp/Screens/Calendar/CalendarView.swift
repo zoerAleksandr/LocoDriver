@@ -171,48 +171,52 @@ struct CalendarView: View {
     // MARK: - Шапка (§14.2 п.2)
 
     private func header(_ ui: CalendarIosUi?) -> some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(ui?.monthLabelUpper ?? "")
-                    .dsTextStyle(.group)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Отработано")
-                        .font(DSFont.sans(13))
-                        .foregroundColor(DSColor.textMuted)
-                    Text(ui?.totalWorkedText ?? "00:00")
-                        .dsTextStyle(.metricLg)
-                }
-            }
-            Spacer()
+        VStack(alignment: .leading, spacing: DSSpacing.sm) {
             if planActive {
-                Button("Отмена") { vm.exitRoutePlan() }
-                    .font(DSFont.sans(15, .semibold))
-                    .foregroundColor(DSColor.accent)
+                HStack(spacing: DSSpacing.sm) {
+                    Text(ui?.monthLabelNormal ?? "")
+                        .font(.headline)
+                        .foregroundColor(DSColor.text)
+                    Spacer()
+                    Button("Отмена") { vm.exitRoutePlan() }
+                        .font(.body)
+                        .foregroundColor(DSColor.accent)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
             } else {
-                HStack(spacing: 12) {
-                    Button { vm.shiftMonth(-1) } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(DSColor.text)
-                    }
-                    Button { vm.shiftMonth(1) } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(DSColor.text)
-                    }
+                DSMonthStepper(
+                    title: ui?.monthLabelNormal ?? "",
+                    isEnabled: ui?.isLoading == false,
+                    onShift: { vm.shiftMonth($0) }
+                )
+            }
+            let worked = ui?.totalWorkedText ?? "00:00"
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(worked)
+                    .dsTextStyle(.metricLg)
+                    .accessibilityLabel(Text("Отработанное время: \(worked)"))
+                    .accessibilityIdentifier("calendar.worked")
+                if let ui, ui.year > 0 {
+                    Text("из \(ui.monthNormHours)")
+                        .font(DSFont.sans(15, .medium))
+                        .foregroundColor(DSColor.textMuted)
+                        .accessibilityLabel(Text("Норма на месяц: \(ui.monthNormHours) часов"))
+                        .accessibilityIdentifier("calendar.norm")
                 }
             }
         }
     }
 
     private var filterBar: some View {
-        HStack(spacing: 8) {
-            ForEach([("all", "Всё"), ("trips", "Поездки"), ("absences", "Отвлечения")], id: \.0) { item in
-                DSChip(title: item.1, style: .choice(isSelected: filter == item.0)) {
-                    filter = item.0
-                }
-            }
+        Picker("События календаря", selection: $filter) {
+            Text("Всё").tag("all")
+            Text("Поездки").tag("trips")
+            Text("Отвлечения").tag("absences")
         }
+        .pickerStyle(.segmented)
+        .frame(maxWidth: .infinity)
+        .accessibilityIdentifier("calendar.eventFilter")
     }
 
     private var weekdayRow: some View {
@@ -475,11 +479,32 @@ private struct DayCellView: View {
     let filter: String
     let onTap: () -> Void
 
+    private var visibleAbsence: CalendarIosAbsence? { filter == "trips" ? nil : day.absence }
+    private var visibleTrips: [CalendarIosTrip] {
+        filter == "absences" ? [] : (day.trips as? [CalendarIosTrip] ?? [])
+    }
+    private var absenceTint: Color? { visibleAbsence.map { DSAbsenceColor(kind: $0.kind).tint } }
+    private var isPlanned: Bool { isPlanActive && isPlanMarked }
+
+    private var cellFill: Color {
+        if isPlanned { return DSColor.accent }
+        if let absenceTint { return absenceTint.opacity(0.16) }
+        if !visibleTrips.isEmpty { return DSColor.accent.opacity(0.05) }
+        return DSColor.surface
+    }
+
+    private var cellBorder: Color {
+        if isSelected || isPlanned { return DSColor.accent }
+        if let absenceTint { return absenceTint.opacity(0.27) }
+        if !visibleTrips.isEmpty { return DSColor.accent.opacity(0.13) }
+        return DSColor.border
+    }
+
     var body: some View {
         Button(action: onTap) {
             VStack(spacing: 2) {
                 ZStack {
-                    if day.isToday {
+                    if day.isToday && !isPlanned {
                         Circle()
                             .fill(DSColor.accent)
                             .frame(width: 22, height: 22)
@@ -488,31 +513,33 @@ private struct DayCellView: View {
                         .font(DSFont.mono(14, .semibold))
                         .foregroundColor(numberColor)
                 }
-                if isPlanActive && isPlanMarked {
+                if isPlanned {
                     Text(planTimeText ?? "")
                         .font(DSFont.mono(9, .semibold))
-                        .foregroundColor(DSColor.accent)
+                        .foregroundColor(DSColor.ink)
                 } else {
                     tripTimes
-                    if filter != "trips", let absence = day.absence {
+                    if let absence = visibleAbsence {
                         absenceBadge(absence)
                     }
                 }
             }
             .frame(maxWidth: .infinity)
             .frame(height: Self.height)
-            .background(isPlanMarked ? DSColor.accentSoft : DSColor.surface)
+            .background(cellFill)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(isSelected ? DSColor.accent : DSColor.border, lineWidth: isSelected ? 2 : 1)
+                    .strokeBorder(cellBorder, lineWidth: isSelected || isPlanned ? 2 : 1)
             )
-            .opacity(isPlanActive && isPlanDisabled ? 0.45 : 1)
+            .opacity(isPlanActive && isPlanDisabled && !isPlanned ? 0.45 : 1)
         }
         .buttonStyle(DSPressableStyle())
+        .accessibilityIdentifier("calendar.day.\(day.day)")
     }
 
     private var numberColor: Color {
+        if isPlanned { return DSColor.ink }
         if day.isToday { return DSColor.accentInk }
         if day.isHoliday { return DSColor.danger }
         if day.isWeekend { return DSColor.textFaint }
@@ -521,8 +548,8 @@ private struct DayCellView: View {
 
     @ViewBuilder
     private var tripTimes: some View {
-        let trips = (day.trips as? [CalendarIosTrip]) ?? []
-        if filter != "absences" && !trips.isEmpty {
+        let trips = visibleTrips
+        if !trips.isEmpty {
             Text(trips[0].timeText)
                 .font(DSFont.mono(9, .medium))
                 .foregroundColor(DSColor.textMuted)

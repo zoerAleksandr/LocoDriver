@@ -18,6 +18,7 @@ import com.z_company.domain.entities.setting.SalarySetting
 import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.use_cases.CalendarUseCase
+import com.z_company.domain.use_cases.NormaUseCase
 import com.z_company.domain.use_cases.PartnerUseCase
 import com.z_company.domain.use_cases.ReleaseDayUseCase
 import com.z_company.domain.use_cases.RouteUseCase
@@ -56,6 +57,7 @@ class CalendarIosViewModel(
     private val settingsUseCase: SettingsUseCase,
     private val salarySettingUseCase: SalarySettingUseCase,
     private val calendarUseCase: CalendarUseCase,
+    private val normaUseCase: NormaUseCase,
     private val routeUseCase: RouteUseCase,
     private val partnerUseCase: PartnerUseCase,
     private val releaseDayUseCase: ReleaseDayUseCase,
@@ -334,6 +336,7 @@ class CalendarIosViewModel(
             )
         }
 
+        val monthNormHours = normaUseCase.normaHoursFlow(month.year, month.month).first()
         val tripCount = tripsByDay.values.sumOf { it.size }
         _ui.update {
             it.copy(
@@ -343,7 +346,8 @@ class CalendarIosViewModel(
                 monthLabelUpper = "${iosMonthName(month.month)} ${month.year}".uppercase(),
                 monthLabelNormal = "${iosMonthName(month.month)} ${month.year}",
                 monthLabelGenitive = iosMonthGenitive(month.month),
-                totalWorkedText = iosFormatWorkTime(totalWorked, setting),
+                totalWorkedText = iosFormatHhMm(totalWorked),
+                monthNormHours = monthNormHours,
                 summaryText = buildSummary(tripCount, absenceByDay),
                 days = days,
                 today = today,

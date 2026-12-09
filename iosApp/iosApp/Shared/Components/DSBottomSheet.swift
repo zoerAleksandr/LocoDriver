@@ -41,13 +41,22 @@ struct DSBottomSheet<Content: View>: View {
                     content()
                 }
                 .padding(.horizontal, DSMetrics.screenPadX)
-                .padding(.top, DSSpacing.sm)
+                .padding(.top, contentTopInset)
                 .padding(.bottom, 28)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .background(DSColor.bg.ignoresSafeArea())
         .dsSheetCornerRadius(DSRadius.sheet)
+    }
+
+    private var headerTopInset: CGFloat {
+        showsGrabber ? DSSpacing.lg : DSMetrics.sheetHeaderTopInset
+    }
+
+    private var contentTopInset: CGFloat {
+        if case .none = header { return headerTopInset }
+        return DSSpacing.sm
     }
 
     @ViewBuilder
@@ -65,7 +74,7 @@ struct DSBottomSheet<Content: View>: View {
                 DSIconButton(icon: .close, variant: .subtle, size: 30, accessibilityLabel: "Закрыть", action: onClose)
             }
             .padding(.horizontal, DSMetrics.rowPadX)
-            .padding(.top, 12)
+            .padding(.top, headerTopInset)
             .padding(.bottom, 8)
         case let .cancelDone(title, cancel, done, onDone):
             VStack(spacing: 0) {
@@ -81,7 +90,7 @@ struct DSBottomSheet<Content: View>: View {
                         .foregroundColor(DSColor.accent)
                 }
                 .padding(.horizontal, DSMetrics.screenPadX)
-                .padding(.top, 8)
+                .padding(.top, headerTopInset)
                 .padding(.bottom, 14)
                 DSDivider(inset: 0)
             }

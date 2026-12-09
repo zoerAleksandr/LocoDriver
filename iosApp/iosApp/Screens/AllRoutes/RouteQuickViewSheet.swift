@@ -81,7 +81,8 @@ struct RouteQuickViewSheet: View {
                 isMono: false
             )
         }
-        .padding(DSMetrics.screenPadX)
+        .padding([.horizontal, .bottom], DSMetrics.screenPadX)
+        .padding(.top, DSMetrics.sheetHeaderTopInset)
         .background(DSColor.accentSoft)
     }
 
