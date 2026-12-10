@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,6 +26,7 @@ import androidx.compose.ui.Modifier
 import android.widget.Toast
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -187,10 +190,11 @@ internal data class MapLegEditor(val phase: ServicePhase?, val autoFill: Boolean
  * определение (сфера-загрузка; варианты маршрута и неоднозначные станции — как в справочнике плеча, остальное —
  * редактором поверх карты). null — плеча на карте нет (просмотр трека) или экрану не передан [LegPicker].
  *
- * [blocked] — поверх карты открыта экскурсия: определение ждёт её закрытия.
+ * [blocked] — поверх карты открыта экскурсия: определение ждёт её закрытия. [ready] — плечи ещё загружаются (карта без
+ * поезда): неизвестно, выбрано ли запомненное плечо, поэтому блок «Плечо не выбрано» не показывается.
  */
 @Composable
-internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean): MapLeg? {
+internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean, ready: Boolean = true): MapLeg? {
     val ctx = leg ?: return null
     val picker = ctx.picker ?: return null
     if (!enabled) return null
@@ -443,7 +447,7 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
     val pending = pendingEditor
     return MapLeg(
         context = context,
-        noLeg = ctx.title == null,
+        noLeg = ctx.title == null && ready,
         unresolved = needs && noResult && !dismissed,
         running = runId > 0,
         failure = failure,
@@ -546,5 +550,36 @@ internal fun MapLegBlockView(
                 else PstButton("Повторить", block.onRetry, kind = PstButtonKind.FILLED, height = 36.dp, fontSize = 13)
             }
         }
+    }
+}
+
+/**
+ * Чип выбранного плеча — под индикатором GPS: какое плечо показывает карта. Нажатие — окно выбора плеча (сменить
+ * или создать новое), то же, что открывает блок «Плечо не выбрано».
+ */
+@Composable
+internal fun MapLegChip(title: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .height(32.dp)
+            // Длинное название («Лужская — Гатчина Товарная Балтийская») помещается целиком; длиннее — обрезается.
+            .widthIn(max = 340.dp)
+            .shadow(2.dp, RoundedCornerShape(16.dp))
+            .background(Pst.surface, RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClickLabel = "Сменить плечо", onClick = onClick)
+            .padding(start = 10.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        PstIcon(PstIcons.Shoulder, 16.dp, Pst.accent)
+        Text(
+            title,
+            style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+            color = Pst.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        PstIcon(PstIcons.ChevronDown, 16.dp, Pst.textMuted)
     }
 }

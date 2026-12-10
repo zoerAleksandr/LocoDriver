@@ -358,7 +358,8 @@ internal fun LegRow(title: String?, onSelectLeg: () -> Unit, modifier: Modifier 
 
 /**
  * Компактный выбор плеча прямо на карте поезда (SCREEN_SPECS §6.9, «Выбор плеча на карте»): те же плечи, что в окне
- * «Плечи» в «Поезде». Плеч нет — предложение создать новое ([onCreate]; без него — только подсказка, где создать).
+ * «Плечи» в «Поезде». Новое плечо создаётся здесь же ([onCreate]; без него — только подсказка, где создать): плеч нет —
+ * кнопка «Создать плечо», есть — та же строка в конце списка.
  */
 @Composable
 internal fun LegPickerDialog(
@@ -398,6 +399,24 @@ internal fun LegPickerDialog(
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                         )
                         Text("${p.distance} км", style = Pst.mono.copy(fontSize = 12.sp), color = Pst.textMuted)
+                    }
+                }
+                // Новое плечо — и когда плечи уже есть: окно закрывает сам onCreate (за ним открывается редактор).
+                if (phases.isNotEmpty() && onCreate != null) {
+                    item(key = "create") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable(onClick = onCreate).padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            PstIcon(PstIcons.Plus, 18.dp, Pst.accent)
+                            Text(
+                                "Создать плечо",
+                                style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.accent,
+                                maxLines = 1, modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }

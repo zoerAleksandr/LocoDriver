@@ -84,7 +84,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -478,12 +477,11 @@ fun HomeScreen(
             resolveTarget = { bareAutoManager.resolveRecordTarget(null) },
         )
         // Плечо на карте без поезда: выбирается прямо на карте (TrainMapLeg.kt), хранится среди общих плеч; сам выбор
-        // относится только к карте - поезду его приписать нечего.
+        // относится только к карте (поезду его приписать нечего) и запоминается между её открытиями. Пока плечи не
+        // загружены, неизвестно, выбрано ли запомненное плечо, — блок «Плечо не выбрано» не показываем.
         val legVm: com.z_company.route.viewmodel.TrainMapLegViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
-        // Выбор плеча живёт, пока эта карта открыта: закрыв её, плечо выбирают заново — иначе после выбора сменить
-        // его было бы нечем (блока «Плечо не выбрано» уже нет).
-        DisposableEffect(legVm) { onDispose { legVm.select(null) } }
         val legPhase by legVm.selected.collectAsState()
+        val legLoaded by legVm.loaded.collectAsState()
         val legPhases by legVm.phases.collectAsState()
         val legStationNames by legVm.stationNames.collectAsState()
         val legCountry by legVm.country.collectAsState()
@@ -521,6 +519,7 @@ fun HomeScreen(
                     pickerTitle = "Плечо на карте",
                 ),
             ),
+            legReady = legLoaded,
         )
     }
     var copyRouteId by remember { mutableStateOf<String?>(null) }

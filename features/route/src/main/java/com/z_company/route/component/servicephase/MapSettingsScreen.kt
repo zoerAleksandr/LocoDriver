@@ -75,6 +75,7 @@ internal object TrainMapPrefs {
     private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
     private const val KEY_MAP_THEME = "map_theme"
     private const val KEY_MORE_PATHS = "more_paths_at_low_zoom"
+    private const val KEY_BARE_LEG = "bare_leg_id"
 
     private val _sensitivity = MutableStateFlow(LocationSensitivity.DEFAULT)
     private val _profileVisible = MutableStateFlow(true)
@@ -83,6 +84,8 @@ internal object TrainMapPrefs {
     private val _keepScreenOn = MutableStateFlow(true)
     private val _mapTheme = MutableStateFlow(MapTheme.APP)
     private val _morePaths = MutableStateFlow(false)
+    /** Плечо, выбранное на карте без поезда: карта открывается с ним снова, пока не выберут другое (null — не выбрано). */
+    private val _bareLegId = MutableStateFlow<String?>(null)
     private var loaded = false
 
     fun sensitivity(context: Context): StateFlow<Int> {
@@ -167,6 +170,17 @@ internal object TrainMapPrefs {
         _morePaths.value = value
     }
 
+    fun bareLegId(context: Context): StateFlow<String?> {
+        ensureLoaded(context)
+        return _bareLegId.asStateFlow()
+    }
+
+    fun setBareLegId(context: Context, id: String?) {
+        ensureLoaded(context)
+        runCatching { prefs(context).edit().putString(KEY_BARE_LEG, id).apply() }
+        _bareLegId.value = id
+    }
+
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     @Synchronized
@@ -182,6 +196,7 @@ internal object TrainMapPrefs {
             _keepScreenOn.value = p.getBoolean(KEY_KEEP_SCREEN_ON, true)
             _mapTheme.value = p.getString(KEY_MAP_THEME, null)?.let { runCatching { MapTheme.valueOf(it) }.getOrNull() } ?: MapTheme.APP
             _morePaths.value = p.getBoolean(KEY_MORE_PATHS, false)
+            _bareLegId.value = p.getString(KEY_BARE_LEG, null)
         }
     }
 }

@@ -8,6 +8,7 @@ import com.z_company.domain.entities.setting.upsertServicePhase
 import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.use_cases.SettingsUseCase
 import com.z_company.domain.use_cases.StationDirectoryUseCase
+import com.z_company.route.component.servicephase.TrainMapPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -26,12 +27,14 @@ import org.koin.core.component.inject
 /**
  * Плечи карты без поезда (плитка «Карта» с Главного, когда в текущем маршруте нет поезда): список плеч из настроек,
  * сохранение — то же, что в «Поезде». Выбранное плечо относится только к карте (приписать его не к чему): в данных
- * поезда и маршрута ничего не меняется.
+ * поезда и маршрута ничего не меняется, а сам выбор запоминается на устройстве (`TrainMapPrefs.bareLegId`) — карта
+ * снова открывается с этим плечом, пока не выберут другое.
  */
 class TrainMapLegViewModel : ViewModel(), KoinComponent {
     private val settingsUseCase: SettingsUseCase by inject()
     private val sharedPreferenceStorage: SharedPreferencesRepositories by inject()
     private val stationDirectory: StationDirectoryUseCase by inject()
+    private val appContext: android.content.Context by inject()
 
     private val _phases = MutableStateFlow<List<ServicePhase>>(emptyList())
     /** Плечи из настроек с координатами станций из справочника (единый источник), как в «Поезде». */
@@ -45,10 +48,14 @@ class TrainMapLegViewModel : ViewModel(), KoinComponent {
     /** Названия станций справочника и списка станций — подсказки в полях редактора плеча (как в «Поезде»). */
     val stationNames: StateFlow<List<String>> = _stationNames.asStateFlow()
 
-    private val selectedId = MutableStateFlow<String?>(null)
+    /** Плечи загружены хотя бы раз: до этого неизвестно, выбрано ли запомненное плечо — блок «Плечо не выбрано» не показываем. */
+    private val _loaded = MutableStateFlow(false)
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
-    /** Выбранное плечо (полное); null — плечо не выбрано. */
-    val selected: StateFlow<ServicePhase?> = combine(_phases, selectedId) { list, id -> list.firstOrNull { it.id == id } }
+    private val selectedId = MutableStateFlow(TrainMapPrefs.bareLegId(appContext).value)
+
+    /** Выбранное плечо (полное); null — плечо не выбрано или его больше нет среди плеч. */
+    val selected: StateFlow<ServicePhase?> = combine(_phases, selectedId) { list, id -> list.legById(id) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     // Правки плеч и справочника станций — read-modify-write одних настроек: по очереди.
@@ -67,13 +74,15 @@ class TrainMapLegViewModel : ViewModel(), KoinComponent {
                 }
                 _phases.value = phases
                 _stationNames.value = names
+                _loaded.value = true
             }
         }
     }
 
-    /** Выбрать плечо для карты; null — снять выбор. */
+    /** Выбрать плечо для карты (запоминается между открытиями); null — снять выбор. */
     fun select(phase: ServicePhase?) {
         selectedId.value = phase?.id
+        TrainMapPrefs.setBareLegId(appContext, phase?.id)
     }
 
     /** Сохранить плечо из редактора: новое добавляется, существующее обновляется; [createReverse] — создать и обратное. */
@@ -109,3 +118,6 @@ class TrainMapLegViewModel : ViewModel(), KoinComponent {
         viewModelScope.launch { settingsUseCase.removeStation(value) }
     }
 }
+
+/** Плечо по запомненному id среди загруженных плеч; id нет или такого плеча больше нет (удалено, другой аккаунт) — null. */
+internal fun List<ServicePhase>.legById(id: String?): ServicePhase? = firstOrNull { it.id == id }

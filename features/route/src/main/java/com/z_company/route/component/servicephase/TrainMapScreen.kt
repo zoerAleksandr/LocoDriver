@@ -250,6 +250,8 @@ internal fun TrainMapScreen(
     onSelectTrain: (String) -> Unit = {},
     /** Выбор плеча поезда прямо из экрана «Предупреждения» (существующий выбор плеча хозяина карты); null - кнопки нет. */
     leg: LegContext? = null,
+    /** Плечи ещё загружаются (карта без поезда): неизвестно, выбрано ли запомненное плечо — блок «Плечо не выбрано» не показывается. */
+    legReady: Boolean = true,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -360,7 +362,7 @@ internal fun TrainMapScreen(
         // Плечо на карте (§6.9, «Выбор плеча на карте»): выбор прямо на карте, редактор поверх карты и автоматическое
         // определение станций. Пока идёт экскурсия по экрану, определение не начинаем. legCtx — то же плечо для экранов
         // под картой: у него выбор плеча и редактор возвращают на эту карту.
-        val mapLeg = rememberMapLeg(leg, enabled = !viewOnly, blocked = mapHintsOpen)
+        val mapLeg = rememberMapLeg(leg, enabled = !viewOnly, blocked = mapHintsOpen, ready = legReady)
         val legCtx: LegContext? = mapLeg?.context ?: leg
         // У плеча нет координат крайних станций (так у всех, кто обновился с версии без геоданных плеч): определяем плечо целиком.
         val geoPhase = legCtx?.takeIf { it.title != null }?.phase?.takeIf { it.departurePoint == null || it.arrivalPoint == null }
@@ -1962,6 +1964,9 @@ internal fun TrainMapScreen(
                             .background(Pst.surface, RoundedCornerShape(16.dp)),
                     ) { com.z_company.route.autorecord.GnssSignalIndicator(quality = gnss, labelColor = Pst.textMuted) }
                 }
+                // Чип выбранного плеча: какое плечо показывает карта; нажатие — окно выбора (сменить плечо или создать
+                // новое), то же, что у блока «Плечо не выбрано» (§6.9, «Выбор плеча на карте»).
+                mapLeg?.let { m -> m.context.title?.let { legTitle -> MapLegChip(title = legTitle, onClick = m.context.onSelect) } }
                 selection?.let { sel ->
                     Column(
                         modifier = Modifier
