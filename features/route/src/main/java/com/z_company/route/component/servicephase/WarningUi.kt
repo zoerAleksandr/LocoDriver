@@ -357,8 +357,8 @@ internal fun LegRow(title: String?, onSelectLeg: () -> Unit, modifier: Modifier 
 }
 
 /**
- * Компактный выбор плеча для карты, открытой с Главного (там нет формы «Поезд» с её окном «Плечи»): те же плечи, тот же путь
- * сохранения (`TrainFormViewModel.setSelectedServicePhase`), что у окна «Плечи» в «Поезде».
+ * Компактный выбор плеча прямо на карте поезда (SCREEN_SPECS §6.9, «Выбор плеча на карте»): те же плечи, что в окне
+ * «Плечи» в «Поезде». Плеч нет — предложение создать новое ([onCreate]; без него — только подсказка, где создать).
  */
 @Composable
 internal fun LegPickerDialog(
@@ -366,12 +366,22 @@ internal fun LegPickerDialog(
     selectedId: String?,
     onSelect: (com.z_company.domain.entities.setting.ServicePhase) -> Unit,
     onDismiss: () -> Unit,
+    /** Создать новое плечо — редактор открывается поверх карты; null — здесь создать нельзя. */
+    onCreate: (() -> Unit)? = null,
+    title: String = "Плечо поезда",
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         WarningPanel(widthFraction = 0.9f, fill = false) {
-            Text("Плечо поезда", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+            Text(title, style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
             if (phases.isEmpty()) {
-                Text("Плеч пока нет. Создайте плечо в разделе «Поезд».", style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted)
+                Text(
+                    if (onCreate != null) "Плеч пока нет. Создайте плечо — и оно появится на карте."
+                    else "Плеч пока нет. Создайте плечо в разделе «Поезд».",
+                    style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted,
+                )
+                if (onCreate != null) {
+                    PstButton("Создать плечо", onCreate, kind = PstButtonKind.CTA, height = 48.dp, modifier = Modifier.fillMaxWidth())
+                }
             }
             LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(phases, key = { it.id }) { p ->

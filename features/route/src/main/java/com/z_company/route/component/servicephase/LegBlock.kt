@@ -19,8 +19,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import com.z_company.domain.track.OfflineLeg
-import com.z_company.domain.track.OfflineLegResult
-import com.z_company.domain.track.OfflineLegStation
 import com.z_company.repository.remote_rest.tracks.SectionProfileRepository
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -30,12 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.z_company.domain.entities.setting.ServicePhase
-import com.z_company.domain.entities.setting.ServicePhasePoint
-import com.z_company.domain.entities.setting.ServicePhaseStation
-import com.z_company.domain.entities.setting.ServicePhaseStationKind
-import com.z_company.domain.entities.setting.ServicePhaseStationSource
 import com.z_company.domain.use_cases.StationDirectoryUseCase
-import com.z_company.domain.util.ServicePhaseStationsMerge
 import org.koin.compose.koinInject
 import com.z_company.route.viewmodel.AutoFillFailure
 import com.z_company.route.viewmodel.AutoFillState
@@ -62,6 +55,11 @@ internal class LegContext(
     val onEditLeg: (() -> Unit)? = null,
     /** Редактор плеча открывается поверх карты (карта остаётся); false - карта закрывается перед открытием редактора. */
     val editOverMap: Boolean = false,
+    /**
+     * Плечи для выбора прямо на карте поезда (SCREEN_SPECS §6.9, «Выбор плеча на карте»): список, выбор и редактор,
+     * который карта открывает поверх себя. null - выбора на карте нет (просмотр трека, старые входы).
+     */
+    val picker: LegPicker? = null,
 )
 
 /** Строка плеча + пометка «проверено на карте» или кнопка «Определить» (расстояние, координаты и промежуточные станции одной кнопкой). */
@@ -106,11 +104,10 @@ internal fun LegDetermineRow(ctx: LegContext, phase: ServicePhase, wideButtonTex
         if (!running) return@LaunchedEffect
         when (val st = state) {
             is AutoFillState.Ready -> {
-                val found = st.stations.filter { it.kind != "halt" }.map { it.toPhaseStation() }
-                ctx.onAddNames(found.map { it.name })
+                ctx.onAddNames(LegDetermination.stationNames(st))
                 // Координаты станций берутся из справочника (единый источник): подпись «измерено по карте» считается по плечу уже в таком
                 // виде, иначе при следующем показе справочник подменит координаты и пометка пропадёт.
-                ctx.onUpdate(withSignature(directory.resolve(determinedPhase(phase, st))))
+                ctx.onUpdate(LegDetermination.withSignature(directory.resolve(LegDetermination.fromAutoFill(phase, st))))
                 vm.cancel()
                 applying = true
                 running = false
@@ -130,9 +127,8 @@ internal fun LegDetermineRow(ctx: LegContext, phase: ServicePhase, wideButtonTex
                     else -> {
                         val offline = OfflineLeg.determine(repo.cachedSections(), phase.departureStation, phase.arrivalStation)
                         if (offline != null) {
-                            val found = offline.stations.map { it.toPhaseStation() }
-                            ctx.onAddNames(found.map { it.name })
-                            ctx.onUpdate(withSignature(directory.resolve(offlinePhase(phase, offline))))
+                            ctx.onAddNames(offline.stations.map { it.name })
+                            ctx.onUpdate(LegDetermination.withSignature(directory.resolve(LegDetermination.fromOffline(phase, offline))))
                             applying = true
                             offlineNote = "Нет связи с сервером: плечо определено по скачанному участку «${offline.sectionName}»."
                         } else {
@@ -157,19 +153,7 @@ internal fun LegDetermineRow(ctx: LegContext, phase: ServicePhase, wideButtonTex
     val start = {
         message = null
         running = true
-        vm.start(
-            departure = phase.departureStation,
-            arrival = phase.arrivalStation,
-            country = ctx.country,
-            departureOsmId = phase.departurePoint?.osmId,
-            arrivalOsmId = phase.arrivalPoint?.osmId,
-            departurePoint = phase.departurePoint?.let { it.latitude to it.longitude },
-            arrivalPoint = phase.arrivalPoint?.let { it.latitude to it.longitude },
-            // Как «Подобрать станции» в справочнике: уже есть станции с координатами - путь строго через них (по выбранному
-            // маршруту); нет - сперва выбор маршрута, если путей несколько (это делает справочник).
-            viaPoints = phase.intermediateStations.filter { it.hasCoordinates }.map { it.latitude!! to it.longitude!! },
-            pickRoute = phase.intermediateStations.none { it.hasCoordinates },
-        )
+        LegDetermination.start(vm, phase, ctx.country)
     }
     // Широкая кнопка без пояснительного блока (шторка карты «У плеча нет геоданных»: пояснение уже в её заголовке).
     if (wideButtonText != null) {
@@ -208,51 +192,3 @@ internal fun LegDetermineRow(ctx: LegContext, phase: ServicePhase, wideButtonTex
         offlineNote?.let { Text(it, style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted) }
     }
 }
-
-/** Плечо, определённое по скачанному участку (без сети): та же сборка, что у [determinedPhase], источник станций - карта участка. */
-private fun offlinePhase(phase: ServicePhase, r: OfflineLegResult): ServicePhase {
-    val found = r.stations.map { it.toPhaseStation() }
-    val (merged, _) = ServicePhaseStationsMerge.merge(phase.intermediateStations, found, found.map { it.id }.toSet())
-    fun point(s: OfflineLegStation) = if (s.lat != null && s.lon != null) ServicePhasePoint(s.lat!!, s.lon!!) else null
-    return phase.copy(
-        distance = kotlin.math.round(r.lengthKm).toInt(),
-        intermediateStations = merged,
-        departurePoint = phase.departurePoint ?: point(r.departure),
-        arrivalPoint = phase.arrivalPoint ?: point(r.arrival),
-    )
-}
-
-private fun OfflineLegStation.toPhaseStation() = ServicePhaseStation(
-    name = name, latitude = lat, longitude = lon, kmFromStart = kmFromStart,
-    kind = ServicePhaseStationKind.STATION, source = ServicePhaseStationSource.MAP,
-)
-
-/** Результат автоподбора, применённый целиком (все найденные станции, расстояние по карте, координаты крайних станций): «проверено». */
-private fun determinedPhase(phase: ServicePhase, ready: AutoFillState.Ready): ServicePhase {
-    // Только станции: остановочные пункты (о.п.) автоопределение не добавляет.
-    val found = ready.stations.filter { it.kind != "halt" }.map { it.toPhaseStation() }
-    val (merged, _) = ServicePhaseStationsMerge.merge(phase.intermediateStations, found, found.map { it.id }.toSet())
-    val km = kotlin.math.round(ready.lengthKm).toInt()
-    val updated = phase.copy(
-        distance = km,
-        intermediateStations = merged,
-        departurePoint = phase.departurePoint ?: ServicePhasePoint(ready.departure.latitude, ready.departure.longitude, ready.departure.osmId, ready.departure.esr?.takeIf(String::isNotBlank)),
-        arrivalPoint = phase.arrivalPoint ?: ServicePhasePoint(ready.arrival.latitude, ready.arrival.longitude, ready.arrival.osmId, ready.arrival.esr?.takeIf(String::isNotBlank)),
-    )
-    return updated
-}
-
-/** Подпись «измерено по карте» по координатам плеча в том виде, в каком оно будет показано. */
-private fun withSignature(phase: ServicePhase): ServicePhase = phase.copy(measuredSignature = phase.measuredSignatureFor(phase.distance))
-
-
-private fun com.z_company.repository.remote_rest.response.OsmPathStation.toPhaseStation() = ServicePhaseStation(
-    name = name,
-    latitude = latitude,
-    longitude = longitude,
-    kmFromStart = kmFromStart,
-    kind = if (kind == "halt") ServicePhaseStationKind.HALT else ServicePhaseStationKind.STATION,
-    esr = esr?.takeIf(String::isNotBlank),
-    osmId = osmId,
-    source = ServicePhaseStationSource.OSM,
-)

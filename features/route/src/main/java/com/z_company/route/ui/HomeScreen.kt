@@ -450,7 +450,7 @@ fun HomeScreen(
     }
 
     var isShowDialogConfirmRemoveRoute by remember { mutableStateOf(false) }
-    // Плитка «Карта» без поезда: только карта с текущим положением (TrainMapScreen, состояние 1), без записи данных.
+    // Плитка «Карта» без поезда: карта с текущим положением (TrainMapScreen, состояние 1) и выбором плеча прямо на карте, без записи данных.
     val autoRecordForMap: com.z_company.route.autorecord.AutoRecordManager = koinInject()
     val trackRepoForMap: com.z_company.domain.track.TrackRepository = koinInject()
     var showBareMap by rememberSaveable { mutableStateOf(false) }
@@ -476,10 +476,24 @@ fun HomeScreen(
             bareAutoManager,
             resolveTarget = { bareAutoManager.resolveRecordTarget(null) },
         )
+        // Плечо на карте без поезда: выбирается прямо на карте (TrainMapLeg.kt), хранится среди общих плеч; сам выбор
+        // относится только к карте - поезду его приписать нечего.
+        val legVm: com.z_company.route.viewmodel.TrainMapLegViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+        val legPhase by legVm.selected.collectAsState()
+        val legPhases by legVm.phases.collectAsState()
+        val legStationNames by legVm.stationNames.collectAsState()
+        val legCountry by legVm.country.collectAsState()
+        val railVm: com.z_company.route.viewmodel.ServicePhaseAutoFillViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+        val sectionRepo: com.z_company.repository.remote_rest.tracks.SectionProfileRepository = org.koin.compose.koinInject()
         TrainMapScreen(
             missingStation = { null },
-            stops = emptyList(),
-            loadRailLine = { com.z_company.route.viewmodel.ServicePhaseAutoFillViewModel.RailLineResult.NoPath },
+            stops = remember(legPhase) { legPhase?.let(com.z_company.domain.util.TrainMapRoute::stops).orEmpty() },
+            loadRailLine = { railVm.railLine(it) },
+            loadPlannedRailLine = { points ->
+                val phase = legPhase
+                if (phase == null) railVm.railLine(points)
+                else railVm.plannedRailLine(sectionRepo, phase.departureStation, phase.arrivalStation, points)
+            },
             currentFix = { com.z_company.route.util.DeviceLocation.currentFix(mapContext.applicationContext) },
             autoRecording = bareAutoState.enabled,
             onToggleRecording = bareToggle,
@@ -490,6 +504,19 @@ fun HomeScreen(
             profileWorkPeriod = currentRoute?.basicData?.let {
                 com.z_company.route.component.servicephase.ProfileWorkPeriod(it.id, it.timeEndWork)
             },
+            leg = com.z_company.route.component.servicephase.mapLegContext(
+                title = legPhase?.let { "${it.departureStation} — ${it.arrivalStation}" },
+                phase = legPhase,
+                country = legCountry,
+                picker = com.z_company.route.component.servicephase.LegPicker(
+                    phases = { legPhases },
+                    stationList = { legStationNames },
+                    pick = { legVm.select(it) },
+                    save = { p, createReverse -> legVm.save(p, createReverse) },
+                    addStationNames = { legVm.addStationNames(it) },
+                    pickerTitle = "Плечо на карте",
+                ),
+            ),
         )
     }
     var copyRouteId by remember { mutableStateOf<String?>(null) }

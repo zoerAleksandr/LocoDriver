@@ -1795,10 +1795,10 @@ private fun MeasureByMap(isMeasured: Boolean, measuring: Boolean, onMeasure: () 
 }
 
 /** Сколько станций просить у сервера при поиске по части названия («Построить другой маршрут»). */
-private const val STATION_SEARCH_LIMIT = 30
+internal const val STATION_SEARCH_LIMIT = 30
 
 /** Не больше [max] точек из [points], равномерно по порядку (первая и последняя входят). */
-private fun sampleVia(points: List<Pair<Double, Double>>, max: Int): List<Pair<Double, Double>> {
+internal fun sampleVia(points: List<Pair<Double, Double>>, max: Int): List<Pair<Double, Double>> {
     if (points.size <= max) return points
     return List(max) { i -> points[(i * (points.size - 1)) / (max - 1)] }
 }

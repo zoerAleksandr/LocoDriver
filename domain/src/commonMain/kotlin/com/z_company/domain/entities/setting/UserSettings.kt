@@ -123,6 +123,17 @@ data class ServicePhase(
             return signature.substring(0, i).toIntOrNull() == distance && signature.substring(i + 1) == coordinateSignature()
         }
 
+    /**
+     * Станции плеча определены на карте (условие для автоматического определения на карте поезда): есть координаты обеих
+     * крайних станций, у всех промежуточных станций есть координаты, и промежуточные станции найдены — либо плечо уже
+     * измерено по карте, тогда станции собраны, даже если между крайними их нет. Отличается от [isMapVerified] тем, что
+     * не требует совпадения расстояния с измеренным: расстояние, поправленное вручную, не повод определять плечо заново.
+     */
+    val isStationsDetermined: Boolean
+        get() = departurePoint != null && arrivalPoint != null &&
+            intermediateStations.all { it.hasCoordinates } &&
+            (intermediateStations.isNotEmpty() || measuredSignature != null)
+
     /** Строка `measuredSignature` для расстояния [km], измеренного по текущим координатам плеча. */
     fun measuredSignatureFor(km: Int): String = "$km|${coordinateSignature()}"
 

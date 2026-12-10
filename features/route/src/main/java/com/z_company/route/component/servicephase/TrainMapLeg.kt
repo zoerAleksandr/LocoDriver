@@ -1,0 +1,547 @@
+package com.z_company.route.component.servicephase
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import android.widget.Toast
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.z_company.core.ui.component.LoadingSphere
+import com.z_company.domain.entities.setting.ServicePhase
+import com.z_company.domain.track.OfflineLeg
+import com.z_company.domain.use_cases.StationDirectoryUseCase
+import com.z_company.repository.remote_rest.tracks.SectionProfileRepository
+import com.z_company.route.component.AppAlertDialog
+import com.z_company.route.component.ShoulderEditBottomSheet
+import com.z_company.route.component.STATION_SEARCH_LIMIT
+import com.z_company.route.component.sampleVia
+import com.z_company.route.viewmodel.AutoFillFailure
+import com.z_company.route.viewmodel.AutoFillState
+import com.z_company.route.viewmodel.ServicePhaseAutoFillViewModel
+import com.z_company.route.viewmodel.addableStations
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.koin.compose.koinInject
+
+/**
+ * Плечи для выбора прямо на карте поезда (блок «Выберите плечо», когда плечо не выбрано): список, выбор и редактор,
+ * который карта открывает поверх себя. Сохранение — дело экрана, с которого открыта карта.
+ */
+internal class LegPicker(
+    /** Доступные плечи (полные, с координатами из справочника), в порядке выбора. */
+    val phases: () -> List<ServicePhase>,
+    /** Подсказки станций для редактора плеча (названия из справочника станций). */
+    val stationList: () -> List<String>,
+    /** Выбрать плечо для этой карты (в «Поезде» и на карте поезда с Главного — плечо этого поезда). */
+    val pick: (ServicePhase) -> Unit,
+    /** Сохранить плечо из редактора: новое добавляется, существующее обновляется; [createReverse] — создать и обратное. */
+    val save: (phase: ServicePhase, createReverse: Boolean) -> Unit,
+    /** Новые названия станций (из определения плеча) — в справочник станций. */
+    val addStationNames: (List<String>) -> Unit,
+    /** Удалить плечо (кнопка в редакторе существующего плеча); null — удалять нельзя. */
+    val delete: ((ServicePhase) -> Unit)? = null,
+    val deleteStationName: (String) -> Unit = {},
+    /** Заголовок окна выбора («Плечо поезда» — когда плечо выбирается поезду, «Плечо на карте» — карте без поезда). */
+    val pickerTitle: String = "Плечо поезда",
+)
+
+/**
+ * Плечо для карты, где выбор плеча и редактор открывает сама карта ([picker]): сохранение определения и названия станций
+ * идут через [LegPicker]. Выбор поезда, которому принадлежит плечо, делает экран, открывший карту.
+ */
+internal fun mapLegContext(
+    title: String?,
+    phase: ServicePhase?,
+    country: String,
+    picker: LegPicker,
+    endNames: Pair<String, String>? = null,
+): LegContext = LegContext(
+    title = title,
+    phase = phase,
+    country = country,
+    endNames = endNames,
+    onSelect = {},
+    onUpdate = { picker.save(it, false) },
+    onAddNames = picker.addStationNames,
+    onOpenEditor = {},
+    picker = picker,
+)
+
+/** Блок плеча наверху карты — вместо блока станций. */
+internal sealed interface MapLegBlock {
+    /** Плечо не выбрано: предложить выбрать. */
+    data object Invite : MapLegBlock
+
+    /** Станции плеча определяются на карте. */
+    data object Loading : MapLegBlock
+
+    /**
+     * Плечо выбрано, но его станции на карте не определились; [message] — почему (null — попытки не было или её отменили).
+     * Дальше — повторить ([onRetry]) или открыть редактор плеча ([onEditor], когда станциями нужно заняться в нём);
+     * [onDismiss] — закрыть блок, чтобы наверху снова был блок станций.
+     */
+    class Unresolved(val message: String?, val onRetry: () -> Unit, val onEditor: (() -> Unit)?, val onDismiss: () -> Unit) : MapLegBlock
+}
+
+/** Плечо выбранной карты: блок наверху и действия с ним (см. [rememberMapLeg]). */
+internal class MapLeg internal constructor(
+    /** Плечо для экранов под картой: выбор и редактор открывает сама карта. */
+    val context: LegContext,
+    private val noLeg: Boolean,
+    private val unresolved: Boolean,
+    val running: Boolean,
+    /** Почему последняя попытка не получилась (null — попытку отменили или попытки не было). */
+    val failure: String?,
+    /** Начать (повторить) определение станций выбранного плеча. */
+    val start: () -> Unit,
+    /** Открыть редактор плеча, когда станциями нужно заняться в нём (последняя попытка на этом закончилась); null — не нужно. */
+    val openEditor: (() -> Unit)?,
+    val cancel: () -> Unit,
+    /** Закрыть блок с причиной: наверху снова блок станций, до новой попытки или выбора плеча. */
+    val dismiss: () -> Unit,
+) {
+    /** [covered] — причину уже объясняет нижняя панель «У плеча нет геоданных» (тогда наверху обычный блок). */
+    fun block(covered: Boolean): MapLegBlock? = when {
+        noLeg -> MapLegBlock.Invite
+        running -> MapLegBlock.Loading
+        unresolved && !covered -> MapLegBlock.Unresolved(failure, start, openEditor, dismiss)
+        else -> null
+    }
+}
+
+/**
+ * Память автоматического определения станций за запуск приложения: по плечу (id) — чем закончилась его последняя
+ * попытка, по состоянию плеча — что решение для него уже принималось. Явный выбор плеча стирает её — тогда
+ * определение начинается заново; правка плеча даёт новое состояние — оно проверяется само.
+ */
+internal object MapLegAutoAttempts {
+    /** Чем закончилась последняя попытка: [APPLIED] — результат записан в плечо; [NO_RESULT] — не вышло или отменили. */
+    enum class Outcome { APPLIED, NO_RESULT }
+
+    /** Решение карты по плечу, станции которого не определены, без действий пользователя. */
+    enum class Auto { START, WAIT }
+
+    private val decided = mutableSetOf<ServicePhase>()
+    private val outcomes = mutableMapOf<String, Outcome>()
+
+    /** Плечо, результат которого только что записан: его следующее состояние — сам этот результат, а не новая попытка. */
+    private var awaitingResult: String? = null
+
+    fun auto(phase: ServicePhase): Auto {
+        if (phase in decided) return Auto.WAIT
+        decided += phase
+        // Состояние плеча сразу после записанного результата — не новая попытка.
+        if (awaitingResult == phase.id) {
+            awaitingResult = null
+            return Auto.WAIT
+        }
+        return Auto.START
+    }
+
+    fun outcome(id: String): Outcome? = outcomes[id]
+
+    fun mark(id: String, outcome: Outcome) {
+        outcomes[id] = outcome
+        if (outcome == Outcome.APPLIED) awaitingResult = id
+        else if (awaitingResult == id) awaitingResult = null
+    }
+
+    /** Явный выбор плеча: прошлое решение и результат не учитываются — определение начинается заново. */
+    fun forget(id: String) {
+        decided.removeAll { it.id == id }
+        outcomes -= id
+        if (awaitingResult == id) awaitingResult = null
+    }
+}
+
+/** Редактор плеча, открытый поверх карты: [phase] null — новое плечо; [autoFill] — сразу продолжить автоподбор в нём. */
+internal data class MapLegEditor(val phase: ServicePhase?, val autoFill: Boolean)
+
+/**
+ * Плечо на карте поезда (SCREEN_SPECS §6.9, «Выбор плеча на карте»): когда плечо не выбрано — выбор прямо на карте
+ * (список плеч, новое плечо — редактором поверх карты); когда выбрано, а станций по маршруту нет — автоматическое
+ * определение (сфера-загрузка; варианты маршрута и неоднозначные станции — как в справочнике плеча, остальное —
+ * редактором поверх карты). null — плеча на карте нет (просмотр трека) или экрану не передан [LegPicker].
+ *
+ * [blocked] — поверх карты открыта экскурсия: определение ждёт её закрытия.
+ */
+@Composable
+internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean): MapLeg? {
+    val ctx = leg ?: return null
+    val picker = ctx.picker ?: return null
+    if (!enabled) return null
+    // Хост пересоздаёт LegContext при каждой recomposition: в колбэках и эффектах нужно последнее.
+    val latest by rememberUpdatedState(ctx)
+    val currentPicker by rememberUpdatedState(picker)
+    val vm: ServicePhaseAutoFillViewModel = viewModel(key = "map-leg-determine")
+    val repo: SectionProfileRepository = koinInject()
+    val directory: StationDirectoryUseCase = koinInject()
+    val appContext = LocalContext.current
+
+    var pickerOpen by remember { mutableStateOf(false) }
+    var editor by remember { mutableStateOf<MapLegEditor?>(null) }
+    // Сохранённое в редакторе новое плечо: выбирается для карты, когда редактор закрывается.
+    var created by remember { mutableStateOf<ServicePhase?>(null) }
+    var runId by remember { mutableIntStateOf(0) }
+    var runningPhase by remember { mutableStateOf<ServicePhase?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    /** Станциями нужно заняться в редакторе (пользователь отложил «В редактор»): кнопка блока ведёт туда. */
+    var pendingEditor by remember { mutableStateOf<MapLegEditor?>(null) }
+    /** Блок с причиной закрыли («Закрыть» в нём или в панели «У плеча нет геоданных»): наверху обычный блок станций. */
+    var dismissed by remember { mutableStateOf(false) }
+    val legId = ctx.phase?.id
+    // Последняя попытка для этого плеча осталась без результата (сбой, отмена; переживает закрытие карты) — блок с
+    // причиной. Успешно записанный результат блоком не считают, даже если какая-то станция так и не нашлась.
+    var noResult by remember(legId) {
+        mutableStateOf(legId != null && MapLegAutoAttempts.outcome(legId) == MapLegAutoAttempts.Outcome.NO_RESULT)
+    }
+    var chooseRoute by remember { mutableStateOf<AutoFillState.ChooseRoute?>(null) }
+    var clarify by remember { mutableStateOf<AutoFillState.Choose?>(null) }
+    /** «Плечо требует уточнений»: в редактор — только с согласия (как у кнопки «Определить» в блоке плеча). */
+    var refine by remember { mutableStateOf<LegDetermineAction.FixInEditor?>(null) }
+    var pickTick by remember { mutableIntStateOf(0) }
+
+    fun stop() {
+        vm.cancel()
+        runId = 0
+        chooseRoute = null
+        clarify = null
+    }
+
+    fun start(p: ServicePhase) {
+        failure = null
+        refine = null
+        pendingEditor = null
+        dismissed = false
+        noResult = false
+        runningPhase = p
+        runId++
+        LegDetermination.start(vm, p, latest?.country ?: "RU")
+    }
+
+    fun openEditor(e: MapLegEditor) {
+        created = null
+        stop()
+        refine = null
+        editor = e
+    }
+
+    /** Явный выбор плеча: определение начинается заново, даже если раньше оно не получилось. */
+    fun pick(p: ServicePhase) {
+        MapLegAutoAttempts.forget(p.id)
+        failure = null
+        pendingEditor = null
+        dismissed = false
+        noResult = false
+        pickTick++
+        currentPicker.pick(p)
+    }
+
+    val phase = ctx.phase
+    val needs = phase != null && !phase.isStationsDetermined
+
+    // Плечо выбрано (только что или ещё до открытия карты), а станций по маршруту нет — определяем сами, один раз
+    // на каждое состояние плеча. Открытый редактор ждём: в нём плечо правится, после закрытия всё пересчитается.
+    LaunchedEffect(phase, needs, blocked, editor, pickTick) {
+        val p = phase ?: return@LaunchedEffect
+        if (!needs || blocked || editor != null) return@LaunchedEffect
+        if (MapLegAutoAttempts.auto(p) == MapLegAutoAttempts.Auto.START) start(p)
+    }
+    LaunchedEffect(runId) {
+        if (runId == 0) return@LaunchedEffect
+        vm.state.collect { st ->
+            val p = runningPhase ?: return@collect
+            val fixable = st is AutoFillState.Failed &&
+                st.failure != AutoFillFailure.STATION_NOT_FOUND && st.failure != AutoFillFailure.NO_PATH
+            // Сеть, лимит, занятость сервера: плечо по скачанным участкам, как у кнопки «Определить» в блоке плеча.
+            val offline = if (fixable) {
+                try {
+                    withContext(Dispatchers.Default) { OfflineLeg.determine(repo.cachedSections(), p.departureStation, p.arrivalStation) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            } else null
+            val l = latest
+            // Определение начинается без действия пользователя: станции и координаты — с карты, а введённое вручную
+            // расстояние плеча остаётся (как у «Найти автоматически» в редакторе плеча).
+            when (val action = legDetermineAction(st, p, offline, keepDistance = true)) {
+                LegDetermineAction.Wait -> Unit
+                is LegDetermineAction.Apply -> {
+                    l?.onAddNames(action.stationNames)
+                    // Координаты станций — из справочника (единый источник): подпись «измерено по карте» считается
+                    // по плечу уже в таком виде, иначе при следующем показе она не совпадёт.
+                    val resolved = directory.resolve(action.phase)
+                    l?.onUpdate(if (action.measured) LegDetermination.withSignature(resolved) else resolved)
+                    // Плечо определилось без сети — говорим, по каким данным (как панель «нет геоданных» раньше).
+                    action.note?.let { Toast.makeText(appContext, it, Toast.LENGTH_LONG).show() }
+                    MapLegAutoAttempts.mark(p.id, MapLegAutoAttempts.Outcome.APPLIED)
+                    noResult = false
+                    stop()
+                }
+                is LegDetermineAction.ChooseRoute -> chooseRoute = st as? AutoFillState.ChooseRoute
+                is LegDetermineAction.ClarifyStation -> clarify = action.state
+                is LegDetermineAction.FixInEditor -> {
+                    failure = action.reason
+                    pendingEditor = MapLegEditor(p, action.autoFill)
+                    refine = action
+                    noResult = true
+                    MapLegAutoAttempts.mark(p.id, MapLegAutoAttempts.Outcome.NO_RESULT)
+                    stop()
+                }
+                is LegDetermineAction.Failed -> {
+                    failure = action.message
+                    noResult = true
+                    MapLegAutoAttempts.mark(p.id, MapLegAutoAttempts.Outcome.NO_RESULT)
+                    stop()
+                }
+            }
+        }
+    }
+
+    val context = remember(ctx) {
+        LegContext(
+            title = ctx.title,
+            phase = ctx.phase,
+            country = ctx.country,
+            endNames = ctx.endNames,
+            onSelect = { pickerOpen = true },
+            onUpdate = ctx.onUpdate,
+            onAddNames = ctx.onAddNames,
+            onOpenEditor = { openEditor(MapLegEditor(latest?.phase, autoFill = true)) },
+            editorAvailable = true,
+            onEditLeg = { openEditor(MapLegEditor(latest?.phase, autoFill = false)) },
+            editOverMap = true,
+            picker = ctx.picker,
+        )
+    }
+
+    if (pickerOpen) {
+        LegPickerDialog(
+            phases = picker.phases(),
+            selectedId = phase?.id,
+            onSelect = { pickerOpen = false; pick(it) },
+            onDismiss = { pickerOpen = false },
+            onCreate = { pickerOpen = false; openEditor(MapLegEditor(null, autoFill = false)) },
+            title = picker.pickerTitle,
+        )
+    }
+
+    // Несколько путей между крайними станциями — экран вариантов, тот же, что в справочнике плеча.
+    val choose = chooseRoute
+    val determining = runningPhase
+    if (choose != null && determining != null) {
+        val near = listOfNotNull(
+            determining.departurePoint?.let { it.latitude to it.longitude },
+            determining.arrivalPoint?.let { it.latitude to it.longitude },
+        )
+        val country = latest?.country ?: "RU"
+        PhaseRouteVariantsMap(
+            from = determining.departureStation,
+            to = determining.arrivalStation,
+            variants = choose.variants,
+            onSelect = { v ->
+                // Кратчайший вариант — без промежуточных точек; другой — его станции (не больше 12, равномерно).
+                val vias = if (v.id == choose.variants.first().id) emptyList()
+                else sampleVia(v.addableStations().map { it.latitude!! to it.longitude!! }, 12)
+                chooseRoute = null
+                vm.chooseRoute(vias)
+            },
+            onDismiss = { stop() },
+            findCustomRouteStations = { query -> vm.lookup(query, country, near, limit = STATION_SEARCH_LIMIT) },
+            onBuildCustomRoute = { chosen ->
+                chooseRoute = null
+                vm.chooseRoute(chosen.map { it.latitude to it.longitude })
+            },
+        )
+    }
+
+    // Название крайней станции подходит нескольким станциям — какая именно, как в автоподборе справочника.
+    clarify?.let { c ->
+        StationChoiceSheet(
+            query = c.query,
+            candidates = c.candidates,
+            current = null,
+            onChoose = {
+                clarify = null
+                vm.choose(c.end, it)
+            },
+            onDismiss = {
+                clarify = null
+                stop()
+            },
+        )
+    }
+    refine?.let { r ->
+        val e = pendingEditor
+        AppAlertDialog(
+            onDismissRequest = { refine = null },
+            title = "Плечо требует уточнений",
+            text = r.reason + "\n\nОткройте редактор плеча, чтобы уточнить.",
+            confirmText = "В редактор",
+            dismissText = "Не сейчас",
+            onConfirm = { refine = null; e?.let { openEditor(it) } },
+        )
+    }
+    editor?.let { e ->
+        ShoulderEditBottomSheet(
+            phase = e.phase,
+            stationList = picker.stationList(),
+            onSave = { p, reverse ->
+                picker.save(p, reverse)
+                if (e.phase == null) created = p
+            },
+            onDelete = e.phase?.let { ph -> picker.delete?.let { d -> { d(ph) } } },
+            onDeleteStationName = picker.deleteStationName,
+            onDismiss = {
+                editor = null
+                created?.let { pick(it) }
+                created = null
+            },
+            country = latest?.country ?: "RU",
+            onAddStationNames = picker.addStationNames,
+            autoStartAutoFill = e.autoFill,
+        )
+    }
+
+    val pending = pendingEditor
+    return MapLeg(
+        context = context,
+        noLeg = ctx.title == null,
+        unresolved = needs && noResult && !dismissed,
+        running = runId > 0,
+        failure = failure,
+        start = { phase?.let { start(it) } },
+        openEditor = pending?.let { e -> { openEditor(e) } },
+        cancel = {
+            val id = runningPhase?.id
+            stop()
+            failure = null
+            if (id != null) {
+                noResult = true
+                MapLegAutoAttempts.mark(id, MapLegAutoAttempts.Outcome.NO_RESULT)
+            }
+        },
+        dismiss = { dismissed = true },
+    )
+}
+
+/** Блок плеча наверху карты — на месте блока станций («Следующая / Конечная» и «Цель»). */
+@Composable
+internal fun MapLegBlockView(
+    block: MapLegBlock,
+    onPick: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    when (block) {
+        MapLegBlock.Invite -> Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .shadow(4.dp, RoundedCornerShape(16.dp))
+                .background(Pst.surface, RoundedCornerShape(16.dp))
+                .clickable(onClickLabel = "Выбрать плечо", onClick = onPick)
+                .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(Modifier.size(32.dp).background(Pst.accentSoft, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                PstIcon(PstIcons.Shoulder, 18.dp, Pst.accent)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("Плечо не выбрано", style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+                Text(
+                    "Выберите плечо — на карте появится маршрут и станции",
+                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            PstIcon(PstIcons.ChevronRight, 18.dp, Pst.textFaint)
+        }
+
+        MapLegBlock.Loading -> Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .shadow(4.dp, RoundedCornerShape(16.dp))
+                .background(Pst.surface, RoundedCornerShape(16.dp))
+                .padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Новый индикатор загрузки (сфера): карта остаётся видимой и рабочей, пока станции определяются.
+            LoadingSphere(diameter = 64.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("Определяем плечо", style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+                Text(
+                    "Ищем станции по маршруту на карте…",
+                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+                )
+            }
+            PstButton("Отмена", onCancel, kind = PstButtonKind.TEXT, height = 36.dp, fontSize = 13)
+        }
+
+        // Две строки: заголовок с «Закрыть» (как у панели «У плеча нет геоданных»), под ним — причина и действие.
+        is MapLegBlock.Unresolved -> Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .shadow(4.dp, RoundedCornerShape(16.dp))
+                .background(Pst.surface, RoundedCornerShape(16.dp))
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(32.dp).background(Pst.warning, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                    PstIcon(PstIcons.Warning, 18.dp, Pst.warningIcon)
+                }
+                Text(
+                    "Станции плеча не определены",
+                    style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                    color = Pst.text,
+                    modifier = Modifier.weight(1f).padding(start = 10.dp),
+                )
+                PstButton("Закрыть", onDismiss, kind = PstButtonKind.TEXT, height = 32.dp, fontSize = 13)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(start = 42.dp, end = 4.dp, top = 2.dp),
+            ) {
+                Text(
+                    block.message ?: "Нажмите «Повторить», чтобы найти их по карте.",
+                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+                    // Четыре строки: причина сбоя сети с подсказкой про скачанные участки не влезает в три.
+                    maxLines = 4, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                val openEditor = block.onEditor
+                if (openEditor != null) PstButton("В редактор", openEditor, kind = PstButtonKind.FILLED, height = 36.dp, fontSize = 13)
+                else PstButton("Повторить", block.onRetry, kind = PstButtonKind.FILLED, height = 36.dp, fontSize = 13)
+            }
+        }
+    }
+}

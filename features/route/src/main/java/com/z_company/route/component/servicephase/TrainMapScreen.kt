@@ -357,6 +357,19 @@ internal fun TrainMapScreen(
                 onboardingHints.markShown(com.z_company.domain.onboarding.HintId.MAP_FIRST_OPEN)
             }
         }
+        // Плечо на карте (§6.9, «Выбор плеча на карте»): выбор прямо на карте, редактор поверх карты и автоматическое
+        // определение станций. Пока идёт экскурсия по экрану, определение не начинаем. legCtx — то же плечо для экранов
+        // под картой: у него выбор плеча и редактор возвращают на эту карту.
+        val mapLeg = rememberMapLeg(leg, enabled = !viewOnly, blocked = mapHintsOpen)
+        val legCtx: LegContext? = mapLeg?.context ?: leg
+        // У плеча нет координат крайних станций (так у всех, кто обновился с версии без геоданных плеч): определяем плечо целиком.
+        val geoPhase = legCtx?.takeIf { it.title != null }?.phase?.takeIf { it.departurePoint == null || it.arrivalPoint == null }
+        // Экскурсия идёт первой: шторка «нет координат» появляется после неё. Пока плечо определяется само, шторки нет:
+        // ход работы показывает блок с сферой наверху карты.
+        val name = missing.takeUnless { missingDismissed || pickingStation || mapHintsOpen || mapLeg?.running == true }
+        // Причину «плечо не определено» объясняет нижняя панель, пока её не закрыли (экскурсия, ручной выбор точки и
+        // идущее определение только прячут её на время); иначе — блок плеча наверху (закрытый — тоже не мешает).
+        val geoPanelOwns = geoPhase != null && missing != null && !missingDismissed
         // «Зоны без GPS» (§6.9): личный переключатель, зоны считаются по локальным трекам.
         val trackRepo: com.z_company.domain.track.TrackRepository = org.koin.compose.koinInject()
         var gnssOn by remember { mutableStateOf(GnssDeadZonePrefs.enabled(context)) }
@@ -1884,8 +1897,18 @@ internal fun TrainMapScreen(
                     .padding(start = 12.dp, end = 12.dp, top = if (chipsShown) 64.dp + MapTrainChipsHeight else 64.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Ряд: блок «Следующая / Конечная» (только когда позиция на пути следования, не дальше 50 м от линии) и кнопка «Цель».
-                if ((progress != null && !offNow) || (!viewOnly && hasRoute)) {
+                // Блок плеча — на месте блока станций, когда плечо не выбрано, определяется или не определилось
+                // (§6.9, «Выбор плеча на карте»). Иначе — ряд: блок «Следующая / Конечная» (только когда позиция на пути
+                // следования, не дальше 50 м от линии) и кнопка «Цель».
+                val legBlock = mapLeg?.block(covered = geoPanelOwns)
+                if (legBlock != null) {
+                    MapLegBlockView(
+                        block = legBlock,
+                        onPick = { legCtx?.onSelect() },
+                        onCancel = { mapLeg?.cancel() },
+                        onDismiss = { mapLeg?.dismiss() },
+                    )
+                } else if ((progress != null && !offNow) || (!viewOnly && hasRoute)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
                         if (progress != null && !offNow) {
                             val nowEta = System.currentTimeMillis()
@@ -2244,7 +2267,7 @@ internal fun TrainMapScreen(
             }
             if (showVoiceSettings) VoiceAlertsScreen(onDismiss = { showVoiceSettings = false })
             if (showProfileFull) ProfileFullScreen(
-                profileModel, onDismiss = { showProfileFull = false }, leg = leg, gnss = gnssNow,
+                profileModel, onDismiss = { showProfileFull = false }, leg = legCtx, gnss = gnssNow,
                 speedKmh = if (!viewOnly && liveFreshTop) liveSpeed else null,
                 speedReady = profileSpeedReady,
             )
@@ -2408,7 +2431,7 @@ internal fun TrainMapScreen(
                         TrainMapPlanStore.save(context, planKey, np)
                         planOpen = np.showOnMap
                     },
-                    leg = leg,
+                    leg = legCtx,
                     onCancelTarget = {
                         plan = null
                         TrainMapPlanStore.clear(context, planKey)
@@ -2417,10 +2440,7 @@ internal fun TrainMapScreen(
                 )
             }
 
-            // Экскурсия идёт первой: шторка «нет координат» появляется после неё.
-            val name = missing.takeUnless { missingDismissed || pickingStation || mapHintsOpen }
-            // У плеча нет координат крайних станций (так у всех, кто обновился с версии без геоданных плеч): определяем плечо целиком.
-            val geoPhase = leg?.takeIf { it.title != null }?.phase?.takeIf { it.departurePoint == null || it.arrivalPoint == null }
+            // (Шторка «нет координат» и плечо без геоданных — geoPhase и name — объявлены наверху, у блока плеча.)
             val rail = railState
             if (hasRoute && !(planCardVisible || planChipVisible) && (rail !is ServicePhaseAutoFillViewModel.RailLineResult.Ok ||
                     (rail.fromCache && name == null && savedName == null))
@@ -2487,11 +2507,11 @@ internal fun TrainMapScreen(
                                 )
                             }
                             // Путь не найден: поправить плечо - сразу в редактор этого плеча (карта закрывается).
-                            val editLeg = leg?.takeIf { it.editorAvailable }?.onEditLeg
+                            val editLeg = legCtx?.takeIf { it.editorAvailable }?.onEditLeg
                             if (rail == ServicePhaseAutoFillViewModel.RailLineResult.NoPath && editLeg != null) {
                                 PstButton(
                                     text = "Уточнить",
-                                    onClick = { if (leg?.editOverMap != true) onDismiss(); editLeg() },
+                                    onClick = { if (legCtx?.editOverMap != true) onDismiss(); editLeg() },
                                     kind = PstButtonKind.TEXT,
                                     height = 36.dp,
                                     fontSize = 14,
@@ -2602,7 +2622,8 @@ internal fun TrainMapScreen(
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                             PstButton(
                                 text = "Закрыть",
-                                onClick = { missingDismissed = true; determineMessage = null; savedName = null },
+                                // Закрытая панель не возвращается на место блока станций: блок плеча наверху закрывается тоже.
+                                onClick = { missingDismissed = true; determineMessage = null; savedName = null; mapLeg?.dismiss() },
                                 kind = PstButtonKind.TEXT, height = 32.dp, fontSize = 13,
                             )
                         }
@@ -2630,15 +2651,29 @@ internal fun TrainMapScreen(
                                 )
                             }
                         }
-                        if (geoPhase != null && leg != null) {
-                            LegDetermineRow(leg, geoPhase, wideButtonText = "Найти автоматически")
-                            val editLeg = leg.takeIf { it.editorAvailable }?.onEditLeg
+                        if (geoPhase != null && legCtx != null) {
+                            val flow = mapLeg
+                            if (flow != null) {
+                                // Тот же автоподбор, что «Определить» в блоке плеча: пока идёт — сфера в блоке плеча наверху
+                                // и этой шторки нет; не получилось — причина под кнопкой. Станциями надо заняться в редакторе —
+                                // кнопка ведёт туда.
+                                val toEditor = flow.openEditor
+                                if (toEditor != null) {
+                                    PstButton("Уточнить в редакторе", toEditor, kind = PstButtonKind.FILLED, height = 48.dp, fontSize = 15, modifier = Modifier.fillMaxWidth())
+                                } else {
+                                    PstButton("Найти автоматически", flow.start, kind = PstButtonKind.FILLED, height = 48.dp, fontSize = 15, modifier = Modifier.fillMaxWidth())
+                                }
+                                flow.failure?.let { Text(it, style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.danger) }
+                            } else {
+                                LegDetermineRow(legCtx, geoPhase, wideButtonText = "Найти автоматически")
+                            }
+                            val editLeg = legCtx.takeIf { it.editorAvailable }?.onEditLeg
                             if (editLeg != null) {
                                 PstButton(
                                     text = "Открыть редактор плеча",
                                     kind = PstButtonKind.OUTLINED,
                                     modifier = Modifier.fillMaxWidth(),
-                                    onClick = { if (leg?.editOverMap != true) onDismiss(); editLeg() },
+                                    onClick = { if (legCtx?.editOverMap != true) onDismiss(); editLeg() },
                                 )
                             }
                         }

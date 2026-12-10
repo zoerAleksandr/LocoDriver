@@ -384,6 +384,20 @@ fun FormTrainScreen(
                     showEditPhaseSheet = true
                 }
             },
+            // Карта поезда: плечо выбирают прямо на карте, новое плечо и уточнение - редактором поверх карты, станции
+            // по маршруту определяются сами (TrainMapLeg.kt). Экраны ДУ-61 по-прежнему открывают окно «Плечи» и редактор формы.
+            picker = com.z_company.route.component.servicephase.LegPicker(
+                phases = { viewModel.sortedServicePhases(servicePhaseList) },
+                stationList = { menuList },
+                pick = { onSelectServicePhase(it) },
+                save = { phase, createReverse ->
+                    onUpdateServicePhase(phase)
+                    if (createReverse) onAddServicePhase(phase.reversed())
+                },
+                addStationNames = viewModel::addStationNames,
+                delete = { onDeleteServicePhase(it) },
+                deleteStationName = { viewModel.removeStationName(it) },
+            ),
         )
         if (showRestrictions && currentTrain != null) {
             val restrictionsZone by androidx.compose.runtime.produceState("GMT+3") { value = viewModel.trainMapZone() }
