@@ -232,6 +232,17 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
         clarify = null
     }
 
+    /** Пользователь остановил определение («Отмена», закрытая шторка уточнения станции или маршрута): попытка без результата. */
+    fun cancelRun() {
+        val id = runningPhase?.id
+        stop()
+        failure = null
+        if (id != null) {
+            noResult = true
+            MapLegAutoAttempts.mark(id, MapLegAutoAttempts.Outcome.NO_RESULT)
+        }
+    }
+
     fun start(p: ServicePhase) {
         failure = null
         refine = null
@@ -372,7 +383,7 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
                 chooseRoute = null
                 vm.chooseRoute(vias)
             },
-            onDismiss = { stop() },
+            onDismiss = { cancelRun() },
             findCustomRouteStations = { query -> vm.lookup(query, country, near, limit = STATION_SEARCH_LIMIT) },
             onBuildCustomRoute = { chosen ->
                 chooseRoute = null
@@ -393,7 +404,7 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
             },
             onDismiss = {
                 clarify = null
-                stop()
+                cancelRun()
             },
         )
     }
@@ -438,15 +449,7 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
         failure = failure,
         start = { phase?.let { start(it) } },
         openEditor = pending?.let { e -> { openEditor(e) } },
-        cancel = {
-            val id = runningPhase?.id
-            stop()
-            failure = null
-            if (id != null) {
-                noResult = true
-                MapLegAutoAttempts.mark(id, MapLegAutoAttempts.Outcome.NO_RESULT)
-            }
-        },
+        cancel = { cancelRun() },
         dismiss = { dismissed = true },
     )
 }

@@ -370,6 +370,9 @@ internal fun TrainMapScreen(
         // Причину «плечо не определено» объясняет нижняя панель, пока её не закрыли (экскурсия, ручной выбор точки и
         // идущее определение только прячут её на время); иначе — блок плеча наверху (закрытый — тоже не мешает).
         val geoPanelOwns = geoPhase != null && missing != null && !missingDismissed
+        // Пока наверху блок «Станции плеча не определены», панель внизу не повторяет ту же ошибку линии плеча
+        // («Путь по рельсам не построен…», «Не удалось проложить путь…»): «Повторить» и «В редактор» уже на месте.
+        val legCardShown = mapLeg?.block(covered = geoPanelOwns) is MapLegBlock.Unresolved
         // «Зоны без GPS» (§6.9): личный переключатель, зоны считаются по локальным трекам.
         val trackRepo: com.z_company.domain.track.TrackRepository = org.koin.compose.koinInject()
         var gnssOn by remember { mutableStateOf(GnssDeadZonePrefs.enabled(context)) }
@@ -2442,8 +2445,10 @@ internal fun TrainMapScreen(
 
             // (Шторка «нет координат» и плечо без геоданных — geoPhase и name — объявлены наверху, у блока плеча.)
             val rail = railState
-            if (hasRoute && !(planCardVisible || planChipVisible) && (rail !is ServicePhaseAutoFillViewModel.RailLineResult.Ok ||
-                    (rail.fromCache && name == null && savedName == null))
+            val railFailed = rail is ServicePhaseAutoFillViewModel.RailLineResult.NoPath ||
+                rail is ServicePhaseAutoFillViewModel.RailLineResult.Failed
+            if (hasRoute && !(planCardVisible || planChipVisible) && !(legCardShown && railFailed) &&
+                (rail !is ServicePhaseAutoFillViewModel.RailLineResult.Ok || (rail.fromCache && name == null && savedName == null))
             ) {
                 Row(
                     modifier = Modifier

@@ -71,8 +71,9 @@ class TrainMapLegViewModel : ViewModel(), KoinComponent {
         }
     }
 
-    fun select(phase: ServicePhase) {
-        selectedId.value = phase.id
+    /** Выбрать плечо для карты; null — снять выбор. */
+    fun select(phase: ServicePhase?) {
+        selectedId.value = phase?.id
     }
 
     /** Сохранить плечо из редактора: новое добавляется, существующее обновляется; [createReverse] — создать и обратное. */
