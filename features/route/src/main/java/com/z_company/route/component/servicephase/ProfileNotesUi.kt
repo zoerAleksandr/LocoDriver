@@ -66,9 +66,22 @@ import androidx.compose.ui.unit.sp
 import com.z_company.domain.track.KmMarks
 import com.z_company.domain.track.SectionProfile
 import com.z_company.domain.util.generateId
+import android.util.Base64
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.z_company.repository.SecureTokenStorage
+import com.z_company.repository.remote_rest.RemoteRestClient
+import java.util.UUID
+import org.json.JSONObject
 import com.z_company.route.component.AppAlertDialog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -79,6 +92,7 @@ internal data class ProfileNoteMarker(val axisKm: Double, val note: ProfileNote)
 internal class ProfileNotesState(
     private val store: ProfileNoteStore,
     private val accountId: String,
+    private val tokens: SecureTokenStorage,
     val section: SectionProfile,
     val segments: List<ProfileNoteSegment>,
 ) {
@@ -113,10 +127,48 @@ internal class ProfileNotesState(
         }
     }
 
+    private val changed = Channel<Unit>(Channel.CONFLATED)
+
+    suspend fun sync() {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val token = sessionToken() ?: return
+                val pending = store.pending(accountId, section.id)
+                val snapshot = RemoteRestClient.profileNoteSyncApi.exchange(section.id, token, pending)
+                if (sessionToken() == null) return
+                currentCoroutineContext().ensureActive()
+                store.merge(accountId, section, pending, snapshot)
+                if (pending.size == 8) {
+                    withTimeoutOrNull(1_000L) { changed.receive() }
+                    continue
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Retry in foreground; offline data and queued mutations remain on disk.
+            }
+            withTimeoutOrNull(30_000L) { changed.receive() }
+        }
+    }
+
+    private suspend fun sessionToken(): String? {
+        val token = tokens.getAuthBearerTokenFlow().first() ?: return null
+        if (token.length > 8192) return null
+        val owner = runCatching {
+            val payload = token.split('.').takeIf { it.size == 3 }?.get(1) ?: return null
+            val claims = JSONObject(String(Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP)))
+            UUID.fromString(claims.getString("sub"))
+        }.getOrNull()
+        return token.takeIf { owner != null && owner.toString().equals(accountId, true) }
+    }
+
     suspend fun save(draft: Draft, location: ProfileNoteLocation, segment: ProfileNoteSegment?, text: String): Boolean =
         store.add(accountId, section.id, ProfileNote(draft.id, section.axisHash, location, segment, text))
+            .also { if (it) changed.trySend(Unit) }
 
-    suspend fun delete(noteId: String): Boolean = store.delete(accountId, section.id, noteId)
+    suspend fun delete(noteId: String): Boolean =
+        store.delete(accountId, section.id, noteId).also { if (it) changed.trySend(Unit) }
 }
 
 @Composable
@@ -127,8 +179,10 @@ internal fun rememberProfileNotes(section: SectionProfile?): ProfileNotesState? 
     val account by remember(tokens) { tokens.getUserIdFlow() }.collectAsState(initial = null)
     val accountId = account?.takeIf { it.isNotBlank() } ?: return null
     val store = remember(context) { ProfileNoteStore(context) }
-    val state = remember(store, accountId, section) { ProfileNotesState(store, accountId, section, profileNoteSegments(section)) }
+    val state = remember(store, accountId, section) { ProfileNotesState(store, accountId, tokens, section, profileNoteSegments(section)) }
     LaunchedEffect(state) { state.observe() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(state, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { state.sync() } }
     return state
 }
 
@@ -302,6 +356,7 @@ private fun ProfileNoteEditor(state: ProfileNotesState, draft: ProfileNotesState
         if (state.busy) return
         val body = text.text.toString()
         if (body.isBlank()) { error = emptyTextError; return }
+        if (body.codePointCount(0, body.length) > 4000) { error = "Заметка может содержать до 4 000 символов."; return }
         val railKm = km.text.trim().toIntOrNull()
         val railPicket = picket.text.trim().toIntOrNull()
         val selected = segment
