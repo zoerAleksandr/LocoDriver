@@ -25,6 +25,8 @@ struct DSBottomSheet<Content: View>: View {
     let header: Header
     var showsGrabber: Bool = true
     var onClose: () -> Void
+    var scrollsContent = true
+    var footer: AnyView? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -36,18 +38,33 @@ struct DSBottomSheet<Content: View>: View {
                     .padding(.top, 10)
             }
             headerView
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    content()
+            if scrollsContent {
+                ScrollView {
+                    sheetContent
                 }
-                .padding(.horizontal, DSMetrics.screenPadX)
-                .padding(.top, contentTopInset)
-                .padding(.bottom, 28)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                sheetContent
+                Spacer(minLength: 0)
+            }
+            if let footer {
+                footer
+                    .padding(.horizontal, DSMetrics.screenPadX)
+                    .padding(.top, DSSpacing.sm)
+                    .padding(.bottom, DSSpacing.lg)
             }
         }
         .background(DSColor.bg.ignoresSafeArea())
         .dsSheetCornerRadius(DSRadius.sheet)
+    }
+
+    private var sheetContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+        }
+        .padding(.horizontal, DSMetrics.screenPadX)
+        .padding(.top, contentTopInset)
+        .padding(.bottom, footer == nil ? 28 : DSSpacing.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var headerTopInset: CGFloat {
@@ -120,11 +137,12 @@ extension View {
     func dsSheet<Item: Identifiable, SheetContent: View>(
         item: Binding<Item?>,
         detents: Set<PresentationDetent> = [.medium, .large],
+        detentsForItem: ((Item) -> Set<PresentationDetent>)? = nil,
         @ViewBuilder content: @escaping (Item) -> SheetContent
     ) -> some View {
         sheet(item: item) { value in
             content(value)
-                .presentationDetents(detents)
+                .presentationDetents(detentsForItem?(value) ?? detents)
                 .presentationDragIndicator(.hidden)
         }
     }

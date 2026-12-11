@@ -109,6 +109,8 @@ final class AppRouter: ObservableObject {
     }
 
     func showLocoForm(basicId: String, locoId: String? = nil) { show(.locoForm(basicId: basicId, locoId: locoId)) }
+    func showTrainMap(trainId: String? = nil) { show(.trainMap(trainId: trainId)) }
+
     func showTrainForm(basicId: String, trainId: String? = nil) { show(.trainForm(basicId: basicId, trainId: trainId)) }
     func showPassengerForm(basicId: String, passengerId: String? = nil) {
         show(.passengerForm(basicId: basicId, passengerId: passengerId))

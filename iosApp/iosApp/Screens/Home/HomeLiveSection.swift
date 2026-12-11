@@ -10,6 +10,7 @@ struct HomeLiveSection: View {
     @Binding var isReorderMode: Bool
     let onOpenRoute: (String) -> Void
     let onTile: (HomeIosUnitTile) -> Void
+    let onShowUnits: (HomeIosUnitTile) -> Void
     let onAddUnit: (String) -> Void
 
     var body: some View {
@@ -22,6 +23,7 @@ struct HomeLiveSection: View {
                     isReorderMode: $isReorderMode,
                     onOpenRoute: { onOpenRoute(live.basicId) },
                     onTile: onTile,
+                    onShowUnits: onShowUnits,
                     onAddUnit: onAddUnit
                 )
             }
@@ -74,6 +76,7 @@ struct HomeCurrentTiles: View {
     @Binding var isReorderMode: Bool
     let onOpenRoute: () -> Void
     let onTile: (HomeIosUnitTile) -> Void
+    let onShowUnits: (HomeIosUnitTile) -> Void
     let onAddUnit: (String) -> Void
 
     /// Порядок хранится локально (не синхронизируется), восстанавливается после перезапуска.
@@ -101,7 +104,20 @@ struct HomeCurrentTiles: View {
                         .scaleEffect(dragged == key ? 1.04 : 1)
                         .offset(x: dragged == key ? dragOffset - dragShift : 0)
                         .zIndex(dragged == key ? 1 : 0)
-                        .gesture(reorderGesture(for: key))
+                        // A quick swipe must reach the native scroll view, including over a tile.
+                        .simultaneousGesture(
+                            LongPressGesture(minimumDuration: 0.45, maximumDistance: 10)
+                                .onEnded { _ in
+                                    guard !isReorderMode else { return }
+                                    isReorderMode = true
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                },
+                            including: isReorderMode ? .subviews : .all
+                        )
+                        .highPriorityGesture(
+                            reorderDrag(for: key),
+                            including: isReorderMode ? .all : .subviews
+                        )
                 }
             }
             .padding(.horizontal, DSMetrics.screenPadX)
@@ -141,6 +157,7 @@ struct HomeCurrentTiles: View {
                 tile: tile,
                 isEnabled: !isReorderMode,
                 onTap: { onTile(tile) },
+                onShowUnits: { onShowUnits(tile) },
                 onAdd: { onAddUnit(type) }
             )
         }
@@ -148,31 +165,13 @@ struct HomeCurrentTiles: View {
 
     // MARK: Перестановка
 
-    private func reorderGesture(for key: String) -> AnyGesture<Void> {
-        if isReorderMode {
-            // Режим уже включён: плитки можно брать сразу, без долгого нажатия.
-            return AnyGesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in updateDrag(key, value.translation.width) }
-                    .onEnded { _ in endDrag() }
-                    .map { _ in () }
-            )
-        }
-        return AnyGesture(
-            LongPressGesture(minimumDuration: 0.45)
-                .sequenced(before: DragGesture(minimumDistance: 0))
-                .onChanged { value in
-                    switch value {
-                    case .second(true, let drag):
-                        if !isReorderMode { isReorderMode = true }
-                        updateDrag(key, drag?.translation.width ?? 0)
-                    default:
-                        break
-                    }
-                }
-                .onEnded { _ in endDrag() }
-                .map { _ in () }
-        )
+    private func reorderDrag(for key: String) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .onChanged { value in
+                guard isReorderMode else { return }
+                updateDrag(key, value.translation.width)
+            }
+            .onEnded { _ in endDrag() }
     }
 
     private func updateDrag(_ key: String, _ translation: CGFloat) {
@@ -244,24 +243,40 @@ struct HomeWorkTile: View {
     }
 }
 
+/// Векторные значки плиток перенесены из Android; оттенок задаёт iOS-тема.
+enum HomeRouteIcon: String {
+    case loco, train, passenger
+
+    init(unit: String) { self = Self(rawValue: unit) ?? .passenger }
+
+    var image: Image {
+        switch self {
+        case .loco: return Image("HomeRouteLocomotive")
+        case .train: return Image("HomeRouteTrain")
+        case .passenger: return Image("HomeRoutePassenger")
+        }
+    }
+
+    func glyph(size: CGFloat) -> some View {
+        image.renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
 /// Плитка единицы (макет `FilledTile` / `AddTile`): иконка, подпись, имя, станции,
 /// бейдж-счётчик и «стопка» при нескольких единицах, круглая «+».
 struct HomeUnitTileView: View {
     let tile: HomeIosUnitTile
     let isEnabled: Bool
     let onTap: () -> Void
+    let onShowUnits: () -> Void
     let onAdd: () -> Void
 
     private var count: Int { Int(tile.count) }
     private var isEmpty: Bool { count == 0 }
-
-    private var icon: DSIcon {
-        switch tile.type {
-        case "loco": return .locomotive
-        case "train": return .train
-        default: return .passenger
-        }
-    }
 
     private var label: String {
         switch tile.type {
@@ -281,6 +296,31 @@ struct HomeUnitTileView: View {
                     .offset(x: 7, y: -7)
             }
             card
+            if count > 1 {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button(action: onShowUnits) {
+                            Text("\(count)")
+                                .font(DSFont.mono(11, .bold))
+                                .foregroundColor(DSColor.accentInk)
+                                .padding(.horizontal, 6)
+                                .frame(minWidth: 22, minHeight: 22)
+                                .background(DSColor.accent)
+                                .clipShape(Capsule())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(DSPressableStyle())
+                        .disabled(!isEnabled)
+                        .accessibilityLabel("Показать список: \(label), \(count)")
+                        .accessibilityIdentifier("home.units.list.\(tile.type)")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.trailing, DSSpacing.sm)
+                .padding(.top, DSSpacing.sm)
+            }
             Button(action: { if isEnabled { onAdd() } }) {
                 DSIcon.plus.image
                     .font(.system(size: 16, weight: .semibold))
@@ -299,20 +339,10 @@ struct HomeUnitTileView: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
-                icon.image
-                    .font(.system(size: 26, weight: .regular))
+                HomeRouteIcon(unit: tile.type).glyph(size: 30)
                     .foregroundColor(isEmpty ? DSColor.textFaint : DSColor.accent)
                     .frame(height: 30)
                 Spacer(minLength: 0)
-                if count > 1 {
-                    Text("\(count)")
-                        .font(DSFont.mono(11, .bold))
-                        .foregroundColor(DSColor.accentInk)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 19, minHeight: 19)
-                        .background(DSColor.accent)
-                        .clipShape(Capsule())
-                }
             }
             .padding(.bottom, 6)
             Text(label).dsTextStyle(.group).padding(.bottom, 3)
@@ -349,6 +379,7 @@ struct HomeUnitTileView: View {
         .onTapGesture { if isEnabled { onTap() } }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("home.units.tile.\(tile.type)")
     }
 }
 

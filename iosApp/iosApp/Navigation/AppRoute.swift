@@ -134,6 +134,7 @@ enum AppRoute: Hashable {
     // §17.7 Данные и конфиденциальность, §17.8 Мои треки (открываются из Профиля, §18.1)
     case dataPrivacy
     case trackHistory
+    case trainMap(trainId: String?)
     // §19 Покупки (только через гейт — AppRouter.showPurchases)
     case purchases
 
@@ -162,6 +163,7 @@ enum AppRoute: Hashable {
         case .referral: return "Пригласить друга"
         case .dataPrivacy: return "Данные и конфиденциальность"
         case .trackHistory: return "Мои треки"
+        case .trainMap: return "Карта"
         case .purchases: return "Машинист Pro"
         }
     }
@@ -190,6 +192,7 @@ enum AppRoute: Hashable {
         case .referral: return "§18.R"
         case .dataPrivacy: return "§17.7"
         case .trackHistory: return "§17.8"
+        case .trainMap: return "§6.9"
         case .purchases: return "§19"
         }
     }

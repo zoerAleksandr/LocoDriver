@@ -383,8 +383,7 @@ struct AllRoutesView: View {
         switch s {
         case .month:
             HomeMonthSheet(
-                months: vm.months,
-                years: vm.years,
+                options: vm.monthOptions,
                 selectedMonth: vm.selectedMonth,
                 selectedYear: vm.selectedYear,
                 onApply: { year, month in

@@ -108,8 +108,7 @@ data class AllRoutesUi(
     val yearTitle: String = "",
     val hasPrevMonth: Boolean = false,
     val hasNextMonth: Boolean = false,
-    val monthOptions: List<Int> = emptyList(),
-    val yearOptions: List<Int> = emptyList(),
+    val monthOptions: List<HomeIosMonthOption> = emptyList(),
     /** Число маршрутов месяца (без фильтра). */
     val routesCount: Int = 0,
     /** «Отработано за месяц» HH:MM или десятичный; пусто — пилюля скрыта. */

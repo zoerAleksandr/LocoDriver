@@ -1,0 +1,2038 @@
+import Charts
+import ComposeApp
+import SwiftUI
+import UIKit
+
+private enum ProfileChrome {
+    static let height: CGFloat = 44
+    static let spacing: CGFloat = 6
+    static let radius: CGFloat = 12
+    static let sideInset: CGFloat = 4
+    static let topInset: CGFloat = 14
+    static let bottomInset: CGFloat = 8
+}
+
+// The landscape safe area can be symmetric even though the camera is only on one side.
+private enum ProfileCameraEdge: Equatable {
+    case left, right, unknown
+}
+
+private struct ProfileCameraEdgeReader: UIViewControllerRepresentable {
+    let report: (ProfileCameraEdge) -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.report = report
+        controller.publish()
+    }
+
+    final class Controller: UIViewController {
+        var report: ((ProfileCameraEdge) -> Void)?
+        private var last: ProfileCameraEdge?
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            publish()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            publish()
+        }
+
+        override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+            super.viewWillTransition(to: size, with: coordinator)
+            coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.publish() }
+        }
+
+        func publish() {
+            guard let window = viewIfLoaded?.window, let scene = window.windowScene else { return }
+            // Convert the physical portrait top into the scene instead of depending on
+            // the opposite conventions of device and interface orientation enums.
+            let fixedSpace = scene.screen.fixedCoordinateSpace
+            let portraitTop = CGPoint(x: fixedSpace.bounds.midX, y: fixedSpace.bounds.minY)
+            let x = window.convert(portraitTop, from: fixedSpace).x
+            let edge: ProfileCameraEdge
+            if window.bounds.width > window.bounds.height && x < window.bounds.width / 4 {
+                edge = .left
+            } else if window.bounds.width > window.bounds.height && x > window.bounds.width * 3 / 4 {
+                edge = .right
+            } else {
+                edge = .unknown
+            }
+            guard last != edge else { return }
+            last = edge
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.last == edge else { return }
+                self.report?(edge)
+            }
+        }
+    }
+}
+
+/// Keeps the recognizers alive as the chart recomputes its visible data.
+private struct ProfilePlotTouchView: UIViewRepresentable {
+    let tap: (Double) -> Void
+    let hold: (Double) -> Void
+    let pan: (Double) -> Void
+    let endPan: () -> Void
+    let pinch: (Double, Double) -> Void
+    let endPinch: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let coordinator = context.coordinator
+        let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = coordinator
+        let pinch = UIPinchGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePinch(_:)))
+        let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:)))
+        let hold = UILongPressGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleHold(_:)))
+        hold.minimumPressDuration = 0.5
+        hold.allowableMovement = 8
+        tap.require(toFail: pan)
+        tap.require(toFail: pinch)
+        tap.require(toFail: hold)
+        [pan, pinch, hold, tap].forEach(view.addGestureRecognizer)
+        view.isAccessibilityElement = false
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) { context.coordinator.callbacks = self }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var callbacks: ProfilePlotTouchView
+        private var panWidth: CGFloat = 0
+        private var pinchAnchor = 0.5
+
+        init(_ callbacks: ProfilePlotTouchView) { self.callbacks = callbacks }
+
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended, let view = gesture.view, view.bounds.width > 0 else { return }
+            callbacks.tap(Double(gesture.location(in: view).x / view.bounds.width))
+        }
+
+        @objc func handleHold(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began, let view = gesture.view, view.bounds.width > 0 else { return }
+            callbacks.hold(Double(gesture.location(in: view).x / view.bounds.width))
+        }
+
+        @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            switch gesture.state {
+            case .began:
+                panWidth = view.bounds.width
+                fallthrough
+            case .changed, .ended:
+                if panWidth > 0 {
+                    callbacks.pan(Double(gesture.translation(in: view).x / panWidth))
+                }
+                if gesture.state == .ended { finishPan() }
+            case .cancelled, .failed:
+                finishPan()
+            default: break
+            }
+        }
+
+        private func finishPan() {
+            panWidth = 0
+            callbacks.endPan()
+        }
+
+        @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+            guard let view = gesture.view, view.bounds.width > 0 else { return }
+            switch gesture.state {
+            case .began:
+                pinchAnchor = Double(gesture.location(in: view).x / view.bounds.width)
+                fallthrough
+            case .changed, .ended:
+                callbacks.pinch(Double(gesture.scale), pinchAnchor)
+                if gesture.state == .ended { callbacks.endPinch() }
+            case .cancelled, .failed:
+                callbacks.endPinch()
+            default: break
+            }
+        }
+    }
+}
+
+private extension View {
+    func profileTile(width: CGFloat? = nil, active: Bool = false) -> some View {
+        self.frame(width: width, height: ProfileChrome.height)
+            .background(active ? DSColor.accent : DSColor.surface,
+                        in: RoundedRectangle(cornerRadius: ProfileChrome.radius))
+            .contentShape(RoundedRectangle(cornerRadius: ProfileChrome.radius))
+    }
+}
+
+private struct ProfileIconButton: View {
+    @Environment(\.isEnabled) private var isEnabled
+    let title: String
+    let icon: String
+    let id: String
+    var active = false
+    var running = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(active ? Color.white : DSColor.accent.opacity(isEnabled ? 1 : 0.35))
+                .profileTile(width: ProfileChrome.height, active: active)
+                .overlay(alignment: .topTrailing) {
+                    if running {
+                        Circle().fill(DSColor.warning).frame(width: 7, height: 7).padding(4)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier(id)
+    }
+}
+
+private func profileBackButton(_ action: @escaping () -> Void) -> some View {
+    ProfileIconButton(title: "Назад", icon: "chevron.backward", id: "profile.back", action: action)
+}
+
+struct ProfileCatalogItem: Identifiable {
+    let id: String
+    let name: String
+    let fromStation: String
+    let toStation: String
+    let lengthKm: Double
+    var version: Int = 0
+}
+
+enum ServerProfileHint: Error {
+    case hardware, signIn, refresh, later
+
+    var text: String {
+        switch self {
+        case .hardware: return "Для загрузки с сервера нужна iOS 17 или новее."
+        case .signIn: return "Войдите в аккаунт и попробуйте снова."
+        case .refresh: return "Версия участка изменилась. Обновите список и выберите участок снова."
+        case .later: return "Достигнут лимит запросов. Попробуйте позже."
+        }
+    }
+}
+
+enum ProfileCatalogState {
+    case loading, loginRequired, unavailable
+    case ready([ProfileCatalogItem])
+}
+
+struct TrackProfileView: View {
+    let profiles: [TrainTrackProfile]
+    let loadCatalog: (() async throws -> ProfileCatalogState)?
+    var loadServer: ((ProfileCatalogItem) async throws -> TrainTrackProfile)? = nil
+    let trainID: String?
+    let trainName: String?
+    var routeID: String? = nil
+    var initialSpeedCategory: TrainTrackProfile.PermanentSpeedCategory = .freight
+    @ObservedObject var instruments: ProfileInstruments
+    var trainNumber: String? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var showEmptyLength = false
+    @State private var selectedID: String?
+    @State private var showSections = false
+    @State private var serverProfile: LoadedProfile?
+    @Environment(\.scenePhase) private var scenePhase
+
+    @ObservedObject private var auth = AuthSession.shared
+    @State private var verifiedSession: ProfileSectionSession?
+    @State private var catalog = ProfileCatalogState.loading
+    @State private var catalogRevision = 0
+    @State private var completedCatalog: CatalogRequest?
+    @State private var completedRestore: RestoreRequest?
+    @State private var restoring: RestoreRequest?
+
+    private struct LoadedProfile {
+        let profile: TrainTrackProfile
+        let session: ProfileSectionSession
+    }
+
+    private struct CatalogRequest: Equatable {
+        let revision: Int
+        let isAuthorized: Bool
+        let session: ProfileSectionSession?
+    }
+
+    private struct RestoreRequest: Equatable {
+        let catalog: CatalogRequest
+        let sectionID: UUID
+    }
+
+    private var profile: TrainTrackProfile? {
+        serverProfile?.profile ?? profiles.first { $0.id == selectedID } ?? profiles.first
+    }
+
+    /// Keep a profile already opened in this view in RAM across backgrounding,
+    /// but hide it until the foreground session is checked. Never cache its data.
+    private var hidesProtectedProfile: Bool {
+        guard let serverProfile else { return false }
+        return scenePhase != .active || !auth.isAuthorized || serverProfile.session != verifiedSession
+    }
+
+    private var catalogRequest: CatalogRequest {
+        .init(revision: catalogRevision, isAuthorized: auth.isAuthorized, session: verifiedSession)
+    }
+
+    private var displayedCatalog: ProfileCatalogState? {
+        guard loadCatalog != nil else { return nil }
+        guard loadServer != nil else { return catalog }
+        guard auth.isAuthorized else { return .loginRequired }
+        return verifiedSession != nil && completedCatalog == catalogRequest ? catalog : .loading
+    }
+
+    private var restoreRequest: RestoreRequest? {
+        guard scenePhase == .active, !showSections, serverProfile == nil, selectedID == nil,
+              let verifiedSession, completedCatalog == catalogRequest,
+              case let .ready(items) = catalog,
+              let sectionID = ProfileSectionPreference.lastSection(for: verifiedSession.account),
+              items.contains(where: { UUID(uuidString: $0.id) == sectionID }) else { return nil }
+        return .init(catalog: catalogRequest, sectionID: sectionID)
+    }
+
+    @MainActor private func currentSession() async -> ProfileSectionSession? {
+        guard #available(iOS 17.0, *), auth.isAuthorized,
+              let token = try? await IosViewModelHelper.shared.getAuthSessionHolder().currentToken(),
+              let identity = IOSProtectedProfileClient.Identity(accessToken: token),
+              let account = UUID(uuidString: identity.userID) else { return nil }
+        return .init(account: account, accessToken: token)
+    }
+
+    @MainActor private func verifySessions() async {
+        guard loadServer != nil, auth.isAuthorized, scenePhase == .active else { return }
+        // AuthSession exposes only a boolean; a direct account switch can stay
+        // true. This checks local session state, with no network or disk writes.
+        while !Task.isCancelled {
+            let session = await currentSession()
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            if verifiedSession != session { verifiedSession = session }
+            if let serverProfile, serverProfile.session != session {
+                self.serverProfile = nil
+            }
+            do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+        }
+    }
+
+    @MainActor private func refreshCatalog(_ request: CatalogRequest) async {
+        guard let loadCatalog else { return }
+        if loadServer != nil {
+            if !request.isAuthorized {
+                catalog = .loginRequired
+                completedCatalog = request
+                return
+            }
+            guard request.session != nil else { return }
+        }
+        guard completedCatalog != request else { return }
+        catalog = .loading
+        do {
+            let result = try await loadCatalog()
+            if loadServer != nil {
+                let latest = await currentSession()
+                guard latest == request.session else { return }
+            }
+            guard !Task.isCancelled, catalogRequest == request, scenePhase == .active else { return }
+            if case .loginRequired = result { serverProfile = nil }
+            catalog = result
+            completedCatalog = request
+        } catch {
+            guard !Task.isCancelled, catalogRequest == request, scenePhase == .active else { return }
+            catalog = .unavailable
+            completedCatalog = request
+        }
+    }
+
+    @MainActor private func openServerSection(_ item: ProfileCatalogItem) async throws -> TrainTrackProfile {
+        guard let loadServer, let session = verifiedSession,
+              scenePhase == .active, completedCatalog == catalogRequest,
+              let sectionID = UUID(uuidString: item.id) else { throw ServerProfileHint.signIn }
+        guard await currentSession() == session else { throw ServerProfileHint.signIn }
+        let profile = try await loadServer(item)
+        guard !Task.isCancelled, scenePhase == .active, verifiedSession == session,
+              await currentSession() == session, !Task.isCancelled,
+              scenePhase == .active, UUID(uuidString: profile.id) == sectionID,
+              profile.server?.version == item.version else { throw ServerProfileHint.refresh }
+        serverProfile = .init(profile: profile, session: session)
+        selectedID = nil
+        ProfileSectionPreference.remember(sectionID, for: session.account)
+        return profile
+    }
+
+    @MainActor private func restoreSection(_ request: RestoreRequest?) async {
+        guard let request, completedRestore != request,
+              case let .ready(items) = catalog,
+              let item = items.first(where: { UUID(uuidString: $0.id) == request.sectionID }) else { return }
+        restoring = request
+        defer { if restoring == request { restoring = nil } }
+        do {
+            _ = try await openServerSection(item)
+            completedRestore = request
+        } catch {
+            if !Task.isCancelled { completedRestore = request }
+        }
+    }
+
+    private var authorizedNoteScope: ProfileNoteStore.Scope? {
+        guard !hidesProtectedProfile, let serverProfile,
+              let sectionID = UUID(uuidString: serverProfile.profile.id) else { return nil }
+        return .init(account: serverProfile.session.account, section: sectionID)
+    }
+
+    private var profileContent: some View {
+        Group {
+            if let profile {
+                ProfileExplorer(profile: profile, trainID: trainID, trainName: trainName,
+                                routeID: routeID, initialSpeedCategory: initialSpeedCategory,
+                                instruments: instruments, trainNumber: trainNumber, noteScope: authorizedNoteScope, goBack: { dismiss() }) { showSections = true }
+                    .id(profile.id + (serverProfile?.session.account.uuidString ?? ""))
+            } else {
+                VStack(spacing: 8) {
+                    HStack { profileBackButton { dismiss() }; Spacer() }
+                    VStack(spacing: 10) {
+                        Image(systemName: "chart.xyaxis.line")
+                            .font(.title2)
+                            .foregroundStyle(DSColor.accent)
+                            .accessibilityHidden(true)
+                        Text("Профиль пути").font(.headline)
+                            .accessibilityIdentifier("profile.empty")
+                        if restoring != nil {
+                            ProgressView("Открываем последний участок…")
+                        } else {
+                            Text("Выберите участок из каталога.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        Button { showSections = true } label: { Label("Выбрать участок", systemImage: "list.bullet") }
+                            .buttonStyle(.borderedProminent).tint(DSColor.accent)
+                            .accessibilityIdentifier("profile.openCatalog")
+                    }
+                    .frame(maxWidth: 480)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if trainID != nil {
+                        ProfileIconButton(title: "Длина поезда", icon: "tram", id: "profile.length") {
+                            showEmptyLength = true
+                        }
+                    }
+                }
+                .padding(.horizontal, ProfileChrome.sideInset)
+            }
+        }
+    }
+
+    private var sectionLoader: ((ProfileCatalogItem) async throws -> TrainTrackProfile)? {
+        guard loadServer != nil else { return nil }
+        return { item in try await openServerSection(item) }
+    }
+
+    private var sectionPicker: some View {
+        ProfileSectionPicker(profiles: profiles, selectedID: hidesProtectedProfile ? nil : profile?.id,
+                             catalog: displayedCatalog,
+                             retry: { catalogRevision += 1 },
+                             loadServer: sectionLoader,
+                             onServer: { _ in showSections = false }) { id in
+            serverProfile = nil
+            selectedID = id
+            showSections = false
+        }
+    }
+
+    private var activeCatalogRequest: CatalogRequest? {
+        scenePhase == .active ? catalogRequest : nil
+    }
+
+    var body: some View {
+        profileContent
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, ProfileChrome.topInset)
+        .padding(.bottom, ProfileChrome.bottomInset)
+        // A dismissed search/edit sheet must not leave the profile sized to the keyboard.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .background(DSColor.bg.ignoresSafeArea())
+        .overlay {
+            if hidesProtectedProfile { DSColor.bg.ignoresSafeArea() }
+        }
+        .accessibilityHidden(hidesProtectedProfile)
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showEmptyLength) {
+            if let trainID {
+                ProfileLengthEditor(length: instruments.lengthOverrides[trainID]) { instruments.lengthOverrides[trainID] = $0 }
+            }
+        }
+        .task(id: scenePhase == .active && auth.isAuthorized) {
+            await verifySessions()
+        }
+        .task(id: activeCatalogRequest) {
+            if let activeCatalogRequest { await refreshCatalog(activeCatalogRequest) }
+        }
+        .task(id: restoreRequest) { await restoreSection(restoreRequest) }
+        .sheet(isPresented: $showSections) { sectionPicker }
+        .onReceive(AuthSession.shared.$isAuthorized) { authorized in
+            if !authorized {
+                verifiedSession = nil
+                serverProfile = nil
+                completedCatalog = nil
+                completedRestore = nil
+                catalog = .loginRequired
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { verifiedSession = nil }
+        }
+    }
+}
+
+private struct ProfileSectionPicker: View {
+    let profiles: [TrainTrackProfile]
+    let selectedID: String?
+    let catalog: ProfileCatalogState?
+    let retry: () -> Void
+    let loadServer: ((ProfileCatalogItem) async throws -> TrainTrackProfile)?
+    let onServer: (TrainTrackProfile) -> Void
+    let onSelect: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @ObservedObject private var auth = AuthSession.shared
+    @State private var showSignIn = false
+    @State private var needsSignIn = false
+    @State private var serverRequest: ProfileCatalogItem?
+    @State private var serverMessage: String?
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var filtered: [TrainTrackProfile] {
+        term.isEmpty ? profiles : profiles.filter {
+            $0.section.localizedCaseInsensitiveContains(term) ||
+            $0.stations.contains { $0.name.localizedCaseInsensitiveContains(term) }
+        }
+    }
+
+    private func displayName(_ name: String, length: Double) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(name).font(.body.weight(.medium)).foregroundStyle(DSColor.text)
+            if length > 0 {
+                Text("\(distance(length)) км").font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var signInButton: some View {
+        Button { showSignIn = true } label: {
+            Label("Войти", systemImage: "person.crop.circle")
+        }
+        .accessibilityIdentifier("profile.signIn")
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !filtered.isEmpty {
+                    Section("Участки") {
+                        ForEach(filtered) { item in
+                            Button { onSelect(item.id) } label: {
+                                HStack(spacing: 12) {
+                                    displayName(item.section, length: item.lengthKm)
+                                    Spacer()
+                                    if item.id == selectedID { Image(systemName: "checkmark").foregroundStyle(DSColor.accent) }
+                                }
+                                .contentShape(Rectangle())
+                                .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(item.id == selectedID ? .isSelected : [])
+                            .accessibilityIdentifier("profile.section.\(item.id)")
+                        }
+                    }
+                }
+                if let catalog {
+                    Section("Каталог сервера") {
+                        switch catalog {
+                        case .loading: ProgressView("Загрузка списка участков")
+                        case .loginRequired:
+                            Text("Войдите в аккаунт, чтобы увидеть список участков.").foregroundStyle(.secondary)
+                            signInButton
+                        case .unavailable:
+                            Text("Не удалось загрузить список участков.").foregroundStyle(.secondary)
+                            Button("Повторить", action: retry)
+                        case let .ready(items):
+                            let matches = term.isEmpty ? items : items.filter {
+                                [$0.name, $0.fromStation, $0.toStation].contains { $0.localizedCaseInsensitiveContains(term) }
+                            }
+                            if matches.isEmpty { Text("Участки не найдены").foregroundStyle(.secondary) }
+                            if let serverMessage {
+                                Text(serverMessage).font(.subheadline).foregroundStyle(.secondary)
+                                if needsSignIn {
+                                    signInButton
+                                } else {
+                                    Button("Обновить список", action: retry)
+                                }
+                            }
+                            ForEach(matches) { item in
+                                Button {
+                                    serverMessage = nil
+                                    needsSignIn = false
+                                    if loadServer == nil {
+                                        serverMessage = "Загрузка с сервера недоступна."
+                                    } else {
+                                        serverRequest = item
+                                    }
+                                } label: {
+                                    HStack {
+                                        displayName(item.name, length: item.lengthKm)
+                                        Spacer()
+                                        if serverRequest?.id == item.id {
+                                            ProgressView().accessibilityLabel("Загрузка профиля")
+                                        } else {
+                                            Image(systemName: item.id == selectedID ? "checkmark" : "chevron.right")
+                                                .foregroundStyle(.secondary).accessibilityHidden(true)
+                                        }
+                                    }.contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(serverRequest != nil)
+                            }
+                        }
+                    }
+                } else if filtered.isEmpty {
+                    Text("Участки не найдены").foregroundStyle(.secondary)
+                }
+            }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Участок или станция")
+            .navigationTitle("Участок профиля")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
+            .sheet(isPresented: $showSignIn) {
+                NavigationStack {
+                    ProfileView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Закрыть") { showSignIn = false }
+                            }
+                        }
+                }
+            }
+            .onChange(of: auth.isAuthorized) { authorized in
+                guard authorized else { return }
+                serverMessage = nil
+                needsSignIn = false
+                showSignIn = false
+            }
+            .task(id: serverRequest?.id) {
+                guard let item = serverRequest, let loadServer else { return }
+                do {
+                    let result = try await loadServer(item)
+                    guard !Task.isCancelled, serverRequest?.id == item.id else { return }
+                    serverRequest = nil
+                    onServer(result)
+                } catch {
+                    guard !Task.isCancelled, serverRequest?.id == item.id else { return }
+                    serverRequest = nil
+                    let hint = error as? ServerProfileHint
+                    if case .signIn? = hint { needsSignIn = true }
+                    serverMessage = hint?.text ?? "Профиль не загрузился. Попробуйте ещё раз."
+                }
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .background { serverRequest = nil }
+            }
+        }
+    }
+}
+
+private struct ProfileExplorer: View {
+    let sourceProfile: TrainTrackProfile
+    let previewTrain: ProfileTrainFootprint?
+    let trainID: String?
+    let trainName: String?
+    let routeID: String?
+    let initialSpeedCategory: TrainTrackProfile.PermanentSpeedCategory
+    let trainNumber: String?
+    let noteScope: ProfileNoteStore.Scope?
+    private let noteStore = ProfileNoteStore()
+    private let routingSignals: [IosProfileRoutingSignal]
+    private let routingDirections: [IosProfileRoutingDirection]
+    @ObservedObject var instruments: ProfileInstruments
+    let goBack: () -> Void
+    let chooseSection: () -> Void
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var auth = AuthSession.shared
+    @State private var warningSnapshot: WarningSnapshot?
+    @State private var viewport: ProfileViewport
+    @State private var pinchBase: ProfileViewport?
+    @State private var panBase: ProfileViewport?
+    @State private var followsTrain = true
+    @State private var plottedGPSPosition: Double?
+    @State private var gpsMotion: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var cameraEdge: ProfileCameraEdge = .unknown
+    @State private var cursorKm: Double?
+    @StateObject private var gps = ProfileGPSMonitor()
+    @State private var didCenterGPS = false
+    @State private var showNextObject = false
+    @State private var speedTrack: String?
+    @State private var speedCategory: TrainTrackProfile.PermanentSpeedCategory?
+
+    // No saved train/account is inferred when opening a profile from Home.
+    @State private var manualLengthWithoutTrain: Int?
+    @State private var notesForOpenSection: [ProfileInstruments.Note] = []
+    @State private var storedNotes: [ProfileNoteStore.Entry] = []
+    @State private var noteReadError = false
+    @State private var syncNoteRevision = 0
+    @State private var noteDeleteError = false
+    @State private var measuring = false
+    @State private var measurement = ProfileMeasurement()
+    @State private var showDistance = false
+    @State private var showClock = false
+    @State private var pathNumber = 1
+    @State private var toolSheet: ProfileToolSheet?
+    @State private var pointEditorStartKm: Double?
+    @State private var focusedNote: ProfileInstruments.Note?
+    @State private var confirmRemoveNote = false
+
+    init(profile: TrainTrackProfile, trainID: String?, trainName: String?,
+         routeID: String?, initialSpeedCategory: TrainTrackProfile.PermanentSpeedCategory,
+         instruments: ProfileInstruments, trainNumber: String? = nil, noteScope: ProfileNoteStore.Scope? = nil, goBack: @escaping () -> Void,
+         chooseSection: @escaping () -> Void) {
+        sourceProfile = profile
+        self.trainID = trainID
+        self.trainName = trainName
+        self.routeID = routeID
+        self.initialSpeedCategory = initialSpeedCategory
+        self.instruments = instruments
+        self.trainNumber = trainNumber
+        self.noteScope = noteScope
+        self.routingSignals = profile.objects.compactMap { object in
+            guard object.kind == .signal, let track = object.track, let facing = object.direction, (-1...1).contains(facing) else { return nil }
+            return IosProfileRoutingSignal(km: object.km, track: track, facing: Int32(facing))
+        }
+        self.routingDirections = (profile.server?.trackDirectionRules ?? []).map {
+            IosProfileRoutingDirection(fromKm: $0.fromKm, toKm: $0.toKm, evenAxisDir: Int32($0.evenAxisDir))
+        }
+        self.goBack = goBack
+        self.chooseSection = chooseSection
+        var initialViewport = ProfileViewport(length: profile.lengthKm)
+        #if DEBUG && targetEnvironment(simulator)
+        let args = ProcessInfo.processInfo.arguments
+        if let index = args.firstIndex(of: "-qaProfileTrain"),
+           args.count - index >= 4, profile.id == args[index + 1],
+           let km = Double(args[index + 2]), km.isFinite, (0...profile.lengthKm).contains(km),
+           let length = Int(args[index + 3]), (1...5000).contains(length),
+           profile.reading(at: km, reversed: false) != nil {
+            previewTrain = .init(headKm: km, lengthM: length)
+            initialViewport.zoom(by: profile.lengthKm / 6)
+            initialViewport.pan(to: km - 2)
+        } else {
+            previewTrain = nil
+        }
+        #else
+        previewTrain = nil
+        #endif
+        _viewport = State(initialValue: initialViewport)
+    }
+
+    private var profile: TrainTrackProfile {
+        // Alternative rail data below is synthetic and exists only in the demo.
+        #if DEBUG
+        if sourceProfile.isPreview && pathNumber == 2 {
+            return .init(id: sourceProfile.id, section: sourceProfile.section, lengthKm: sourceProfile.lengthKm,
+                         runs: sourceProfile.runs.map { run in
+                .init(id: run.id, points: run.points.map { p in
+                    .init(km: p.km, relativeHeightM: p.relativeHeightM + 1.8 * sin(p.km / 2))
+                })
+            }, gaps: sourceProfile.gaps, stations: sourceProfile.stations, isPreview: true)
+        }
+        #endif
+        return sourceProfile
+    }
+
+    private var railScope: ProfileInstruments.RailScope {
+        .init(sectionID: sourceProfile.id, trackNumber: pathNumber, trainID: trainID)
+    }
+
+    private var usesRailMileage: Bool { profile.server?.mileage.first?.axisKm == 0 }
+
+    private func mileageDescription(at axisKm: Double) -> String {
+        if usesRailMileage {
+            return profile.absoluteMileage(at: axisKm).map { "\(distance($0)) км" } ?? "Километраж не указан"
+        }
+        return "\(distance(axisKm)) км от начала"
+    }
+
+    private var knownLength: Int? {
+        if let trainID { return instruments.lengthOverrides[trainID] }
+        return manualLengthWithoutTrain
+    }
+    private var sectionNotes: [ProfileInstruments.Note] {
+        if profile.isPreview { return notesForOpenSection }
+        guard noteScope != nil else { return [] }
+        return storedNotes.compactMap { entry in
+            entry.axisKm(on: profile).map {
+                .init(id: entry.id, km: $0, text: entry.text, segment: entry.segmentName)
+            }
+        }
+    }
+
+    private struct NoteSyncRequest: Equatable {
+        let scope: ProfileNoteStore.Scope
+        let localRevision: Int
+    }
+
+    private var noteSyncRequest: NoteSyncRequest? {
+        noteScope.map { .init(scope: $0, localRevision: syncNoteRevision) }
+    }
+
+    @MainActor private func syncNotes(_ request: NoteSyncRequest?) async {
+        guard #available(iOS 17.0, *), let request else { return }
+        let scope = request.scope
+        let holder = IosViewModelHelper.shared.getAuthSessionHolder()
+        while !Task.isCancelled {
+            do {
+                guard let token = try await holder.currentToken(),
+                      let identity = IOSProtectedProfileClient.Identity(accessToken: token),
+                      UUID(uuidString: identity.userID) == scope.account, !Task.isCancelled else { return }
+                let pending = try noteStore.pending(scope)
+                let snapshot = try await ProfileNoteSync.send(pending, section: scope.section, token: token)
+                guard !Task.isCancelled, let current = try await holder.currentToken(),
+                      let identity = IOSProtectedProfileClient.Identity(accessToken: current),
+                      UUID(uuidString: identity.userID) == scope.account, !Task.isCancelled else { return }
+                storedNotes = try noteStore.merge(snapshot, sent: pending, in: scope)
+                noteReadError = false
+                if pending.count == 8 {
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
+            } catch {
+                if Task.isCancelled { return }
+                // Failed requests leave the local data and outbox unchanged.
+            }
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+        }
+    }
+
+    private var canUseNotes: Bool { profile.isPreview || noteScope != nil }
+
+    private func reloadNotes() {
+        storedNotes = []
+        noteReadError = false
+        guard let noteScope else { return }
+        do { storedNotes = try noteStore.read(noteScope) }
+        catch { noteReadError = true }
+    }
+
+    private func saveNote(km: Double, text: String, segment: String?) -> Bool {
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if profile.isPreview {
+            notesForOpenSection.append(.init(km: km, text: body, segment: segment))
+            return true
+        }
+        guard let noteScope, auth.isAuthorized, scenePhase == .active else { return false }
+        do {
+            storedNotes = try noteStore.add(.init(text: body, axisKm: km, segmentName: segment, profile: profile), to: noteScope)
+            noteReadError = false
+            syncNoteRevision += 1
+            return true
+        } catch { return false }
+    }
+
+    private func removeNote(_ note: ProfileInstruments.Note) {
+        if profile.isPreview {
+            notesForOpenSection.removeAll { $0.id == note.id }
+        } else {
+            guard let noteScope, auth.isAuthorized, scenePhase == .active else { return }
+            do {
+                storedNotes = try noteStore.remove(note.id, from: noteScope)
+                syncNoteRevision += 1
+            }
+            catch { noteDeleteError = true; return }
+        }
+        toolSheet = nil
+    }
+
+    private var displayedTrain: ProfileTrainFootprint? {
+        if let previewTrain { return previewTrain }
+        guard let knownLength, (1...5000).contains(knownLength),
+              let head = livePlotPosition ?? cursorKm,
+              profile.reading(at: head, reversed: viewport.reversed) != nil else { return nil }
+        return .init(headKm: head, lengthM: knownLength)
+    }
+
+    private var livePlotPosition: Double? {
+        gps.state.position.map { plottedGPSPosition ?? $0 }
+    }
+
+    private var pointEditorReferenceKm: Double? {
+        gps.state.position ?? cursorKm ?? previewTrain?.headKm
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let safe = geometry.safeAreaInsets
+            let fullWidth = geometry.size.width + safe.leading + safe.trailing
+            // Extend only single-row toolbars, well above and below the sensor housing.
+            // Keep the middle inside the camera-side inset, but use the opposite side.
+            if verticalSize == .compact && geometry.size.height >= 352 && fullWidth >= 640 &&
+                max(safe.leading, safe.trailing) > 24 {
+                landscapeLayout(middleInsets: landscapeMiddleInsets(safe),
+                                toolbarInset: 12, clearsScreenCorners: true)
+                    .ignoresSafeArea(.container, edges: .horizontal)
+            } else if verticalSize == .compact {
+                landscapeLayout(middleInsets: EdgeInsets(top: 0, leading: ProfileChrome.sideInset,
+                                                          bottom: 0, trailing: ProfileChrome.sideInset),
+                                toolbarInset: ProfileChrome.sideInset)
+            } else {
+                portraitLayout.padding(.horizontal, ProfileChrome.sideInset)
+            }
+        }
+        .background {
+            ProfileCameraEdgeReader { cameraEdge = $0 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .onAppear { instruments.selectRailScope(railScope, isPreview: sourceProfile.isPreview) }
+        .onChange(of: railScope) { scope in instruments.selectRailScope(scope, isPreview: sourceProfile.isPreview) }
+        .onChange(of: trainID) { _ in speedCategory = nil }
+        .onAppear { updateGPS(scenePhase) }
+        .onChange(of: scenePhase) { updateGPS($0) }
+        .onDisappear {
+            gpsMotion?.cancel()
+            gps.stop(clearPosition: true)
+        }
+        .onChange(of: gps.state.position) { position in
+            guard let position else {
+                gpsMotion?.cancel()
+                plottedGPSPosition = nil
+                return
+            }
+            if !didCenterGPS && followsTrain {
+                didCenterGPS = true
+                viewport.zoom(by: profile.lengthKm / 6)
+                viewport.follow(headKm: position, trainLengthMeters: knownLength)
+            }
+            moveToGPS(position)
+        }
+        .onChange(of: knownLength) { _ in
+            if followsTrain, let position = gps.state.position { moveToGPS(position) }
+        }
+        .task(id: noteSyncRequest) { await syncNotes(noteSyncRequest) }
+        .task(id: warningContext) { await refreshWarnings(warningContext) }
+        .onAppear { reloadNotes() }
+        .onChange(of: noteScope) { scope in
+            reloadNotes()
+            if scope == nil, !profile.isPreview {
+                if toolSheet == .note || toolSheet == .savedNote { toolSheet = nil }
+                focusedNote = nil
+            }
+        }
+        .sheet(item: $toolSheet) { item in toolContent(item) }
+    }
+
+    private func updateGPS(_ phase: ScenePhase) {
+        // Only while the profile is open and foreground; no upload, no background GPS.
+        if phase == .active && !sourceProfile.isPreview && previewTrain == nil {
+            gps.start(axis: sourceProfile.server?.gpsAxis)
+        } else {
+            gps.stop()
+        }
+    }
+
+    private func moveToGPS(_ newPosition: Double) {
+        gpsMotion?.cancel()
+        let start = plottedGPSPosition ?? newPosition
+        let startFrom = viewport.from
+        var destination = viewport
+        if followsTrain { destination.follow(headKm: newPosition, trainLengthMeters: knownLength) }
+        let destinationFrom = destination.from
+        let span = viewport.span
+        if reduceMotion || (abs(start - newPosition) < 0.001 && abs(startFrom - destinationFrom) < 0.001) {
+            plottedGPSPosition = newPosition
+            if followsTrain { viewport.pan(to: destinationFrom) }
+            return
+        }
+        gpsMotion = Task { @MainActor in
+            let time = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                let fraction = min(1, (ProcessInfo.processInfo.systemUptime - time) / 0.42)
+                let progress = fraction * fraction * (3 - 2 * fraction)
+                plottedGPSPosition = start + (newPosition - start) * progress
+                if followsTrain, viewport.span == span {
+                    viewport.pan(to: startFrom + (destinationFrom - startFrom) * progress)
+                }
+                if fraction == 1 { return }
+                try? await Task.sleep(nanoseconds: 33_000_000)
+            }
+        }
+    }
+
+    private func stopFollowingTrain() {
+        followsTrain = false
+    }
+
+    private func resumeFollowingTrain() {
+        guard let position = gps.state.position else { return }
+        followsTrain = true
+        cursorKm = nil
+        if !didCenterGPS {
+            didCenterGPS = true
+            viewport.zoom(by: profile.lengthKm / 6)
+        }
+        moveToGPS(position)
+    }
+
+    private func landscapeMiddleInsets(_ safe: EdgeInsets) -> EdgeInsets {
+        let cameraInset = max(safe.leading, safe.trailing) + ProfileChrome.sideInset
+        guard cameraEdge != .unknown else {
+            return EdgeInsets(top: 0, leading: cameraInset, bottom: 0, trailing: cameraInset)
+        }
+        let cameraOnLeading = (cameraEdge == .left) == (layoutDirection == .leftToRight)
+        return EdgeInsets(top: 0, leading: cameraOnLeading ? cameraInset : 12,
+                          bottom: 0, trailing: cameraOnLeading ? 12 : cameraInset)
+    }
+
+    private func landscapeLayout(middleInsets: EdgeInsets, toolbarInset: CGFloat,
+                                 clearsScreenCorners: Bool = false) -> some View {
+        VStack(spacing: 5) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: ProfileChrome.spacing) {
+                    sectionHeader.frame(minWidth: 164)
+                    zoomTools
+                    upperTools.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(spacing: 4) {
+                    sectionHeader
+                    controlRow
+                }
+            }
+            .padding(.horizontal, clearsScreenCorners ? 26 : toolbarInset)
+            .padding(.top, clearsScreenCorners ? 4 : 0)
+            HStack(alignment: .top, spacing: 8) {
+                chartCard
+                speedCard.frame(width: 127)
+            }
+            .padding(middleInsets)
+            HStack(spacing: ProfileChrome.spacing) {
+                distanceToggle
+                clockToggle
+                detail
+                trainTools.fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, toolbarInset)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var portraitLayout: some View {
+        VStack(spacing: 8) {
+            sectionHeader
+            controlRow
+            chartCard.frame(maxHeight: .infinity)
+            HStack(alignment: .center, spacing: ProfileChrome.spacing) {
+                speedField("Фактическая")
+                Divider().frame(height: 58)
+                profileSpeedSigns
+            }
+            .padding(6)
+            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 12))
+            detail
+            HStack(spacing: ProfileChrome.spacing) {
+                distanceToggle
+                clockToggle
+                trainTools
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var sectionHeader: some View {
+        HStack(spacing: ProfileChrome.spacing) {
+            profileBackButton(goBack)
+            sectionButton
+            directionButton
+        }
+    }
+
+    private var controlRow: some View {
+        HStack(spacing: ProfileChrome.spacing) {
+            zoomTools
+            upperTools
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    @ViewBuilder private var detail: some View {
+        if measuring { measurementCard }
+        else { readingCard }
+    }
+
+    private var sectionButton: some View {
+        Button(action: chooseSection) {
+            HStack(spacing: ProfileChrome.spacing) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(profile.sectionTitle(reversed: viewport.reversed))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    if profile.isPreview {
+                        Text("Тестовые данные")
+                            .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(DSColor.text)
+            .padding(.horizontal, 8)
+            .profileTile()
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("profile.chooseSection")
+    }
+
+    private var zoomTools: some View {
+        HStack(spacing: ProfileChrome.spacing) {
+            zoomButton("Уменьшить масштаб", icon: "minus", id: "profile.zoom.out",
+                       factor: 1 / 1.5, enabled: viewport.canZoomOut)
+            zoomButton("Увеличить масштаб", icon: "plus", id: "profile.zoom.in",
+                       factor: 1.5, enabled: viewport.canZoomIn)
+        }
+    }
+
+    private func zoomButton(_ title: String, icon: String, id: String,
+                            factor: Double, enabled: Bool) -> some View {
+        toolButton(title, icon: icon, id: id) {
+            viewport.zoom(by: factor)
+            if followsTrain, let position = gps.state.position { moveToGPS(position) }
+        }
+            .disabled(!enabled)
+            .accessibilityValue("\(distance(viewport.span)) км")
+    }
+
+    private var speedCard: some View {
+        VStack(spacing: 6) {
+            speedField("Фактическая")
+            Divider()
+            profileSpeedSigns
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private struct WarningContext: Equatable {
+        let routeID: String
+        let trainID: String
+        let sectionID: String
+        let revision: Int
+    }
+
+    private struct WarningSnapshot {
+        let context: WarningContext
+        let limits: [TrainTrackProfile.TemporarySpeedLimit]
+    }
+
+    private var warningContext: WarningContext? {
+        guard scenePhase == .active, auth.isAuthorized,
+              let routeID, let trainID, let version = profile.server?.version else { return nil }
+        return .init(routeID: routeID, trainID: trainID, sectionID: profile.id, revision: version)
+    }
+
+    private var confirmedWarnings: [TrainTrackProfile.TemporarySpeedLimit]? {
+        guard let warningSnapshot, warningSnapshot.context == warningContext else { return nil }
+        return warningSnapshot.limits
+    }
+
+    @MainActor private func refreshWarnings(_ context: WarningContext?) async {
+        warningSnapshot = nil
+        guard #available(iOS 17.0, *), let context else { return }
+        while !Task.isCancelled {
+            do {
+                let found = try await ProfileDU61Journal.shared.load(routeID: context.routeID, trainID: context.trainID,
+                                                                    profile: profile) {
+                    try await IosViewModelHelper.shared.getAuthSessionHolder().currentToken()
+                }
+                guard !Task.isCancelled, warningContext == context else { return }
+                warningSnapshot = .init(context: context, limits: found)
+            } catch {
+                guard !Task.isCancelled, warningContext == context else { return }
+                warningSnapshot = nil
+            }
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+        }
+    }
+
+    private var availableSpeedTracks: [String] {
+        let labels = profile.server?.permanentSpeedTrackRanges.flatMap(\.labels) ?? []
+        return Set(labels).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private var activeSpeedCategory: TrainTrackProfile.PermanentSpeedCategory {
+        speedCategory ?? initialSpeedCategory
+    }
+
+    private var chosenSpeedTrack: String? {
+        // At a boundary, use the span entered in the selected direction.
+        let reference = viewport.reversed && speedReferenceKm > 0 ? speedReferenceKm.nextDown : speedReferenceKm
+        let availableHere = profile.manualSpeedTracks(at: reference)
+        guard !availableHere.isEmpty,
+              let server = profile.server,
+              let range = server.permanentSpeedTrackRanges.first(where: { $0.fromKm <= reference && reference < $0.toKm })
+        else { return nil }
+        if let speedTrack, availableHere.contains(speedTrack) { return speedTrack }
+        let rules = server.trackSelectionRanges.first {
+            $0.fromKm <= reference && reference < $0.toKm && Set($0.labels) == Set(availableHere)
+        }
+        return IosProfileTrackResolver.shared.select(
+            axisKm: reference, fromKm: range.fromKm, toKm: range.toKm, labels: availableHere,
+            baseTrack: rules?.baseTrack, forwardDefaults: rules?.forwardDefaults ?? [:],
+            reverseDefaults: rules?.reverseDefaults ?? [:], signals: routingSignals,
+            directions: routingDirections, trainNumber: trainNumber, reversed: viewport.reversed, manual: nil
+        )
+    }
+
+    private var visiblePhysicalRange: ClosedRange<Double> {
+        let a = viewport.km(at: viewport.axisRange.lowerBound)
+        let b = viewport.km(at: viewport.axisRange.upperBound)
+        return min(a, b)...max(a, b)
+    }
+
+    private var speedReferenceKm: Double {
+        cursorKm ?? gps.state.position ?? viewport.km(at: (viewport.axisRange.lowerBound + viewport.axisRange.upperBound) / 2)
+    }
+
+    private func speedPreview(category: TrainTrackProfile.PermanentSpeedCategory) -> TrainTrackProfile.SpeedPreview? {
+        guard let chosenSpeedTrack else { return nil }
+        return profile.manualSpeedPreview(at: speedReferenceKm, track: chosenSpeedTrack, category: category,
+                                          reversed: viewport.reversed, visibleAxisRange: visiblePhysicalRange,
+                                          temporaryLimits: confirmedWarnings ?? [], trainLengthMeters: knownLength)
+    }
+
+    private var profileSpeedSigns: some View {
+        let preview = speedPreview(category: activeSpeedCategory)
+        let upcoming = preview?.upcoming
+        let ringSize: CGFloat = upcoming == nil ? 46 : 36
+        return VStack(spacing: 4) {
+            HStack(spacing: 5) {
+                Menu {
+                    ForEach(TrainTrackProfile.PermanentSpeedCategory.allCases) { category in
+                        let speed = speedPreview(category: category)?.currentKmh
+                        let title = category.title + (speed.map { " · \($0) км/ч" } ?? "")
+                        Button { speedCategory = category } label: {
+                            if activeSpeedCategory == category { Label(title, systemImage: "checkmark") }
+                            else { Text(title) }
+                        }
+                    }
+                } label: {
+                    speedSign(preview?.currentKmh, size: ringSize, isTemporary: false)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Справочная скорость. Выбрать тип поезда")
+                .accessibilityValue(activeSpeedCategory.title + (preview?.currentKmh.map { ", \($0) км/ч" } ?? ", нет данных"))
+                .accessibilityIdentifier("profile.speed.category")
+
+                if let upcoming {
+                    Image(systemName: "arrow.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    speedSign(upcoming.speedKmh, size: 44, isTemporary: upcoming.isTemporary)
+                        .accessibilityIdentifier("profile.speed.upcoming")
+                }
+            }
+            .animation(.easeInOut(duration: 0.18), value: upcoming != nil)
+            Text(activeSpeedCategory.title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if cursorKm != nil || gps.state.position != nil {
+                if let remaining = preview?.nextPermanentChange {
+                    Text("Ещё " + remaining.remainingDistanceLabel)
+                        .font(.caption.weight(.semibold)).monospacedDigit()
+                        .multilineTextAlignment(.center)
+                        .accessibilityLabel("Постоянная скорость действует ещё \(remaining.remainingDistanceLabel)")
+                        .accessibilityIdentifier("profile.speed.remaining")
+                }
+                if let upcoming, upcoming.isTemporary {
+                    Text("ДУ‑61 через " + upcoming.remainingDistanceLabel)
+                        .font(.caption2.weight(.semibold)).monospacedDigit()
+                        .multilineTextAlignment(.center)
+                        .accessibilityLabel("До временного ограничения ДУ‑61: \(upcoming.remainingDistanceLabel)")
+                        .accessibilityIdentifier("profile.speed.distance")
+                }
+            }
+            if preview?.currentKmh == nil {
+                Text(chosenSpeedTrack == nil && !availableSpeedTracks.isEmpty ? "Выберите путь сверху" : "Нет данных")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func speedSign(_ kmh: Int?, size: CGFloat, isTemporary: Bool) -> some View {
+        let signRed = Color(red: 0.84, green: 0.16, blue: 0.16)
+        let signYellow = Color(red: 1, green: 0.82, blue: 0.34)
+        return Text(kmh.map { String($0) } ?? "—")
+            .font(.system(size: size * 0.36, weight: .bold, design: .monospaced))
+            .foregroundStyle(kmh == nil ? Color.gray : .black)
+            .frame(width: size, height: size)
+            .background(isTemporary ? signYellow : .white, in: Circle())
+            .overlay(Circle().strokeBorder(kmh == nil ? Color.gray.opacity(0.7) : signRed, lineWidth: 2.5))
+            .accessibilityLabel((isTemporary ? "ДУ‑61, " : "") + (kmh.map { "\($0) км/ч" } ?? "Нет данных"))
+    }
+
+    private func speedField(_ title: String) -> some View {
+        VStack(spacing: 6) {
+            Text(title).font(.subheadline.weight(.semibold))
+            if let speed = gps.state.speedKmh {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(speed.formatted()).font(.title2.monospacedDigit().weight(.bold))
+                    Text("км/ч").font(.caption2.weight(.semibold))
+                }
+                .accessibilityLabel("Фактическая скорость по GPS: \(speed) километров в час")
+                .accessibilityIdentifier("profile.speed.actual")
+            } else {
+                Text("Нет данных").font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("profile.speed.actual")
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var chartCard: some View {
+        VStack(alignment: .leading, spacing: verticalSize == .compact ? 5 : 10) {
+            chart
+            if viewport.maxFrom > 0 {
+                Slider(value: Binding(get: { viewport.from }, set: {
+                    guard abs(viewport.from - $0) > 0.000001 else { return }
+                    stopFollowingTrain()
+                    viewport.pan(to: $0)
+                }),
+                       in: 0...viewport.maxFrom) { Text("Положение окна профиля") }
+                    .tint(DSColor.accent)
+                    .accessibilityIdentifier("profile.pan")
+            }
+        }
+        .padding(verticalSize == .compact ? 6 : 8)
+        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            if showDistance || showClock {
+                ProfileInstrumentOverlay(instruments: instruments, trainLength: knownLength,
+                                         showDistance: showDistance, showClock: showClock)
+                    .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            VStack(alignment: .trailing, spacing: 4) {
+                if !followsTrain, !profile.isPreview {
+                    Button(action: resumeFollowingTrain) {
+                        Label("К поезду", systemImage: "location.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 12).frame(minHeight: 44)
+                            .foregroundStyle(DSColor.accent)
+                            .background(DSColor.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DSColor.accent.opacity(0.22)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(gps.state.position == nil)
+                    .opacity(gps.state.position == nil ? 0.55 : 1)
+                    .accessibilityIdentifier("profile.follow")
+                }
+                if let warning = gps.state.status.warning {
+                Label(warning, systemImage: gps.state.status == .weak ? "antenna.radiowaves.left.and.right"
+                                                                      : "location.slash")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(DSColor.text)
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(DSColor.warning.opacity(0.22), in: Capsule())
+                    .background(DSColor.surface, in: Capsule())
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("profile.gps.status")
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    private func profilePlotInteraction(frame: CGRect) -> some View {
+        ProfilePlotTouchView(
+            tap: { fraction in
+                select(viewport.km(at: viewport.from + min(1, max(0, fraction)) * viewport.span))
+            },
+            hold: { fraction in
+                openNote(at: viewport.km(at: viewport.from + min(1, max(0, fraction)) * viewport.span))
+            },
+            pan: { fraction in
+                guard viewport.maxFrom > 0, pinchBase == nil else { return }
+                if panBase == nil {
+                    stopFollowingTrain()
+                    panBase = viewport
+                }
+                if let panBase { viewport = panBase.dragged(by: fraction, plotWidth: 1) }
+            },
+            endPan: { panBase = nil },
+            pinch: { factor, anchor in
+                stopFollowingTrain()
+                let base = pinchBase ?? viewport
+                pinchBase = base
+                viewport = base.zoomed(by: factor, anchor: anchor)
+            },
+            endPinch: { pinchBase = nil }
+        )
+        .frame(width: frame.width, height: frame.height + 12)
+        .position(x: frame.midX, y: frame.midY)
+    }
+
+    private let gradeStripHeight: CGFloat = 38
+
+    private var chart: some View {
+        let range = viewport.axisRange
+        let visibleRuns = profile.runs.map { (id: $0.id, points: viewport.visibleRun($0)) }
+        let heights = visibleRuns.flatMap(\.points).map(\.relativeHeightM)
+        let floor = min(0, heights.min() ?? 0)
+        let peak = max(floor, heights.max() ?? 0)
+        let verticalDomain = ProfileKilometerGrid.slopeDomain(floor: floor, peak: peak)
+        let ticks = ProfileKilometerGrid.ticks(profile: profile, viewport: viewport, usesRailMileage: usesRailMileage)
+        let labels = Dictionary(ticks.map { ($0.axis, $0.kilometer) }, uniquingKeysWith: { first, _ in first })
+        return Chart {
+            ForEach(profile.gaps, id: \.lowerBound) { gap in
+                let screen = viewport.axis(for: gap)
+                let lo = max(range.lowerBound, screen.lowerBound)
+                let hi = min(range.upperBound, screen.upperBound)
+                if lo < hi {
+                    RectangleMark(xStart: .value("Начало", lo), xEnd: .value("Конец", hi))
+                        .foregroundStyle(.gray.opacity(0.16)).accessibilityHidden(true)
+                }
+            }
+            ForEach(visibleRuns, id: \.id) { run in
+                ForEach(run.points) { point in
+                    AreaMark(x: .value("Расстояние", point.km),
+                             yStart: .value("Основание", floor),
+                             yEnd: .value("Высота", point.relativeHeightM),
+                             series: .value("Непрерывный участок", run.id))
+                        .foregroundStyle(DSColor.accent.opacity(0.17))
+                        .accessibilityHidden(true)
+                    LineMark(x: .value("Расстояние", point.km), y: .value("Высота", point.relativeHeightM),
+                             series: .value("Непрерывный участок", run.id))
+                        .foregroundStyle(DSColor.text)
+                        .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                }
+            }
+            ForEach(markedAxes, id: \.self) { x in
+                if range.contains(x) {
+                    RuleMark(x: .value("Метка", x))
+                        .foregroundStyle(measuring ? DSColor.warning : DSColor.accent)
+                        .lineStyle(StrokeStyle(lineWidth: 1.5))
+                }
+            }
+        }
+        .chartXScale(domain: range)
+        .chartYScale(domain: verticalDomain, range: .plotDimension(startPadding: gradeStripHeight,
+                                            endPadding: profile.objects.isEmpty && sectionNotes.isEmpty ? 0 : 42))
+        .chartXAxis {
+            AxisMarks(values: ticks.map(\.axis)) { value in
+                AxisGridLine()
+                AxisTick()
+                if let x = value.as(Double.self), let kilometer = labels[x] {
+                    AxisValueLabel { Text(kilometer.formatted(.number.grouping(.never))) }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                AxisGridLine()
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                let frame = plotFrame(proxy, in: geo)
+                ZStack(alignment: .topLeading) {
+                    if frame.width > 0, frame.height >= gradeStripHeight {
+                        gradeStrip(proxy: proxy, plot: frame)
+                            .position(x: frame.midX, y: frame.maxY - gradeStripHeight / 2)
+                    }
+                    railwayObjectLayer(proxy: proxy, plot: frame, range: range)
+                    noteMarkerLayer(proxy: proxy, plot: frame, range: range)
+                    if let km = livePlotPosition ?? gps.state.lastKnownPosition, range.contains(viewport.axis(at: km)),
+                       let reading = profile.reading(at: km, reversed: viewport.reversed),
+                       let x = proxy.position(forX: viewport.axis(at: km)),
+                       let y = proxy.position(forY: reading.heightM) {
+                        let head = CGPoint(x: frame.minX + x, y: frame.minY + y)
+                        let isOld = gps.state.position == nil
+                        let markerColor: Color = isOld ? .secondary : DSColor.accent
+                        Path { path in
+                            path.move(to: head)
+                            path.addLine(to: CGPoint(x: head.x, y: frame.maxY - gradeStripHeight))
+                        }.stroke(markerColor, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                        if displayedTrain == nil || isOld {
+                            Circle().fill(isOld ? DSColor.surface : markerColor)
+                                .overlay(Circle().strokeBorder(isOld ? markerColor : DSColor.surface, lineWidth: 2))
+                                .frame(width: 14, height: 14).position(head)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    if let displayedTrain {
+                        trainFootprintLayer(displayedTrain, proxy: proxy, plot: frame, range: range)
+                    }
+                    if frame.width > 0, frame.height > 0 {
+                        profilePlotInteraction(frame: frame)
+                    }
+                }
+            }
+        }
+        .frame(minHeight: 50, maxHeight: .infinity)
+        .layoutPriority(-1)
+        .accessibilityLabel("График профиля, расстояние в километрах, относительная высота в метрах")
+        .accessibilityHint(profile.gaps.contains { viewport.axis(for: $0).overlaps(range) }
+                           ? "Серые зоны обозначают отсутствие замеров." : "")
+        .accessibilityIdentifier("profile.chart")
+        .accessibilityAction(named: Text("Новая заметка")) {
+            openNote(at: cursorKm ?? viewport.km(at: viewport.from + viewport.span / 2))
+        }
+        .accessibilityAdjustableAction { direction in
+            let current = cursorKm.map { viewport.axis(at: $0) } ?? viewport.from
+            let step = max(0.1, viewport.span / 10)
+            switch direction {
+            case .increment: select(viewport.km(at: min(range.upperBound, current + step)))
+            case .decrement: select(viewport.km(at: max(range.lowerBound, current - step)))
+            @unknown default: break
+            }
+        }
+    }
+
+    private func trainFootprintLayer(_ train: ProfileTrainFootprint, proxy: ChartProxy,
+                                     plot: CGRect, range: ClosedRange<Double>) -> some View {
+        let span = train.displayRange(in: viewport)
+        let runs = train.visibleRuns(profile: profile, viewport: viewport)
+        return Canvas { context, _ in
+            var body = Path()
+            func point(_ axis: Double, _ height: Double) -> CGPoint? {
+                guard let x = proxy.position(forX: axis), let y = proxy.position(forY: height) else { return nil }
+                return CGPoint(x: plot.minX + x, y: plot.minY + y)
+            }
+            for run in runs {
+                let points = run.compactMap { point($0.km, $0.relativeHeightM) }
+                guard let first = points.first, points.count > 1 else { continue }
+                body.move(to: first)
+                for next in points.dropFirst() { body.addLine(to: next) }
+            }
+            context.clip(to: Path(plot))
+            context.stroke(body, with: .color(DSColor.accent),
+                           style: .init(lineWidth: 6, lineCap: .round, lineJoin: .round))
+            for axis in [span.lowerBound, span.upperBound] where range.contains(axis) {
+                guard let reading = profile.reading(at: viewport.km(at: axis), reversed: viewport.reversed),
+                      let position = point(axis, reading.heightM) else { continue }
+                var tick = Path()
+                tick.move(to: position)
+                tick.addLine(to: CGPoint(x: position.x, y: plot.maxY))
+                context.stroke(tick, with: .color(DSColor.accent), lineWidth: 1.5)
+            }
+            let head = span.upperBound
+            if range.contains(head), let reading = profile.reading(at: train.headKm, reversed: viewport.reversed),
+               let p = point(head, reading.heightM) {
+                context.fill(Path(ellipseIn: CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)),
+                             with: .color(DSColor.accent))
+                if gps.state.position == nil {
+                    var arrow = Path()
+                    arrow.move(to: CGPoint(x: p.x + 8, y: p.y - 4.5))
+                    arrow.addLine(to: CGPoint(x: p.x + 15, y: p.y))
+                    arrow.addLine(to: CGPoint(x: p.x + 8, y: p.y + 4.5))
+                    arrow.closeSubpath()
+                    context.fill(arrow, with: .color(DSColor.accent))
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func gradeStrip(proxy: ChartProxy, plot: CGRect) -> some View {
+        let cells = ProfileGradeCell.visibleCells(profile: profile, viewport: viewport)
+        let gaps = profile.gaps.map { viewport.axis(for: $0) }
+        let range = viewport.axisRange
+        let cursor = cursorKm.map { viewport.axis(at: $0) }
+        return Canvas { context, size in
+            let ink = DSColor.text.opacity(0.56)
+            let divider = DSColor.text.opacity(0.13)
+            var separators = Path()
+            var slopes = Path()
+            let top: CGFloat = 14
+            let bottom = size.height - 14
+            func x(_ axis: Double) -> CGFloat {
+                proxy.position(forX: axis) ?? CGFloat((axis - range.lowerBound) / viewport.span) * size.width
+            }
+            func label(_ value: String, x: CGFloat, y: CGFloat, width: CGFloat, color: Color) {
+                guard width >= 16 else { return }
+                let text = context.resolve(Text(value)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundColor(color))
+                if text.measure(in: size).width + 4 <= width {
+                    context.draw(text, at: CGPoint(x: x, y: y))
+                }
+            }
+            for gap in gaps where gap.overlaps(range) {
+                let left = x(max(gap.lowerBound, range.lowerBound))
+                let right = x(min(gap.upperBound, range.upperBound))
+                context.fill(Path(CGRect(x: left, y: 0, width: max(0, right - left), height: size.height)),
+                             with: .color(.gray.opacity(0.16)))
+            }
+            var previous: ProfileGradeCell?
+            for cell in cells {
+                let left = x(cell.visible.lowerBound), right = x(cell.visible.upperBound)
+                let width = right - left
+                guard width >= 1 else { continue }
+                if let cursor, cell.full.lowerBound <= cursor, cursor < cell.full.upperBound {
+                    context.fill(Path(CGRect(x: left, y: 0, width: width, height: size.height)),
+                                 with: .color(DSColor.accent.opacity(0.12)))
+                }
+                let startY = top + CGFloat(cell.level(at: cell.visible.lowerBound)) * (bottom - top)
+                let endY = top + CGFloat(cell.level(at: cell.visible.upperBound)) * (bottom - top)
+                if let previous, abs(previous.full.upperBound - cell.full.lowerBound) < 1e-8 {
+                    let previousY = top + CGFloat(previous.level(at: previous.full.upperBound)) * (bottom - top)
+                    slopes.move(to: CGPoint(x: left, y: previousY))
+                    slopes.addLine(to: CGPoint(x: left, y: startY))
+                }
+                slopes.move(to: CGPoint(x: left, y: startY))
+                slopes.addLine(to: CGPoint(x: right, y: endY))
+                separators.move(to: CGPoint(x: left, y: 0))
+                separators.addLine(to: CGPoint(x: left, y: size.height))
+                label(cell.gradeLabel, x: (left + right) / 2, y: 7, width: width, color: DSColor.text)
+                label(String(cell.lengthM), x: (left + right) / 2,
+                      y: size.height - 7, width: width, color: DSColor.text.opacity(0.64))
+                previous = cell
+            }
+            for y in [CGFloat(0.5), size.height - 0.5] {
+                separators.move(to: CGPoint(x: 0, y: y))
+                separators.addLine(to: CGPoint(x: size.width, y: y))
+            }
+            context.stroke(separators, with: .color(divider), lineWidth: 1)
+            context.stroke(slopes, with: .color(ink), lineWidth: 1)
+        }
+        .frame(width: plot.width, height: gradeStripHeight)
+        .background(DSColor.surface)
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityLabel("Уклоны в промилле, длины отрезков в метрах")
+        .accessibilityIdentifier("profile.grades")
+    }
+
+    private let markerStemLength: CGFloat = 6
+
+    private struct ObjectPlacement: Identifiable {
+        let object: TrainTrackProfile.TrackObject
+        let box: CGRect
+        let lineY: CGFloat
+        var id: Int { object.id }
+    }
+
+    private func placeRailwayObjects(proxy: ChartProxy, plot: CGRect,
+                                     range: ClosedRange<Double>) -> [ObjectPlacement] {
+        let visible = profile.objects.compactMap { object -> ObjectPlacement? in
+            let axis = viewport.axis(at: object.km)
+            guard object.isVisible(reversed: viewport.reversed), range.contains(axis),
+                  let x = proxy.position(forX: axis), let reading = profile.reading(at: object.km, reversed: viewport.reversed),
+                  let y = proxy.position(forY: reading.heightM) else { return nil }
+            let size = ProfileObjectSymbol(object: object, reversed: viewport.reversed).markerSize
+            let lineX = plot.minX + x
+            let lineY = plot.minY + y
+            let box = CGRect(x: lineX - size.width / 2, y: lineY - markerStemLength - size.height,
+                             width: size.width, height: size.height)
+            // Do not move clipped markers sideways; their stems must stay on the true x coordinate.
+            guard plot.insetBy(dx: 1, dy: 1).contains(box) else { return nil }
+            return ObjectPlacement(object: object, box: box, lineY: lineY)
+        }.sorted { a, b in
+            let aIsSignal = a.object.kind == .signal
+            let bIsSignal = b.object.kind == .signal
+            if aIsSignal != bIsSignal { return !aIsSignal }
+            if a.box.midX != b.box.midX { return a.box.midX < b.box.midX }
+            return a.object.id < b.object.id
+        }
+
+        // At wide zoom, keep important signs readable without lengthening stems or stacking rows.
+        var placements: [ObjectPlacement] = []
+        for mark in visible where !placements.contains(where: {
+            $0.box.insetBy(dx: -2, dy: -2).intersects(mark.box)
+        }) {
+            placements.append(mark)
+        }
+        return placements
+    }
+
+    private func railwayObjectLayer(proxy: ChartProxy, plot: CGRect,
+                                     range: ClosedRange<Double>) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(placeRailwayObjects(proxy: proxy, plot: plot, range: range)) { placement in
+                let symbol = ProfileObjectSymbol(object: placement.object, reversed: viewport.reversed)
+                Path { path in
+                    path.move(to: CGPoint(x: placement.box.midX, y: placement.box.maxY))
+                    path.addLine(to: CGPoint(x: placement.box.midX, y: placement.lineY))
+                }
+                .stroke(symbol.stemInk, lineWidth: 0.8)
+                .accessibilityHidden(true)
+                symbol
+                    .position(x: placement.box.midX, y: placement.box.midY)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(placement.object.name.isEmpty || placement.object.name == placement.object.kind.title
+                                        ? placement.object.kind.title : "\(placement.object.kind.title), \(placement.object.name)")
+                    .accessibilityValue(mileageDescription(at: placement.object.km))
+                    .accessibilityIdentifier("profile.marker.\(placement.object.kind.rawValue).\(placement.object.id)")
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func noteMarkerLayer(proxy: ChartProxy, plot: CGRect, range: ClosedRange<Double>) -> some View {
+        let side = ProfileObjectSymbol.labeledSignalHeight
+        return ZStack(alignment: .topLeading) {
+            ForEach(sectionNotes) { note in
+                let axis = viewport.axis(at: note.km)
+                if range.contains(axis), let x = proxy.position(forX: axis),
+                   let reading = profile.reading(at: note.km, reversed: viewport.reversed),
+                   let y = proxy.position(forY: reading.heightM) {
+                    let head = CGPoint(x: plot.minX + x, y: plot.minY + y)
+                    let badge = CGRect(x: head.x - side / 2, y: head.y - markerStemLength - side,
+                                       width: side, height: side)
+                    if plot.insetBy(dx: 1, dy: 1).contains(badge) {
+                        Path { path in
+                            path.move(to: CGPoint(x: head.x, y: badge.maxY))
+                            path.addLine(to: head)
+                        }
+                        .stroke(DSColor.accent, lineWidth: 0.8)
+                        .accessibilityHidden(true)
+                        Text("i")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(DSColor.accent)
+                            .frame(width: side, height: side)
+                            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DSColor.accent))
+                            .position(x: badge.midX, y: badge.midY)
+                            .accessibilityLabel("Заметка")
+                            .accessibilityValue(mileageDescription(at: note.km))
+                            .accessibilityIdentifier("profile.marker.note.\(note.id)")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { openSavedNote(note) }
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var markedAxes: [Double] {
+        if measuring { return Array(Set([measurement.start, measurement.end].compactMap { $0 })).map { viewport.axis(at: $0) } }
+        return cursorKm.map { [viewport.axis(at: $0)] } ?? []
+    }
+
+    private func plotFrame(_ proxy: ChartProxy, in geometry: GeometryProxy) -> CGRect {
+        if #available(iOS 17.0, *), let anchor = proxy.plotFrame { return geometry[anchor] }
+        return geometry[proxy.plotAreaFrame]
+    }
+
+    private var distanceToggle: some View {
+        toolButton("Расстояние", icon: "ruler", id: "profile.distance.toggle", active: showDistance,
+                   running: instruments.distancePhase == .running) {
+            withAnimation(.easeInOut(duration: 0.16)) { showDistance.toggle() }
+        }
+    }
+
+    private var clockToggle: some View {
+        toolButton("Секундомер", icon: "clock", id: "profile.clock.toggle", active: showClock,
+                   running: instruments.stopwatch == .running) {
+            withAnimation(.easeInOut(duration: 0.16)) { showClock.toggle() }
+        }
+    }
+
+    private var upperTools: some View {
+        HStack(spacing: ProfileChrome.spacing) {
+            if !availableSpeedTracks.isEmpty {
+                Menu {
+                    if speedTrack != nil {
+                        Button { speedTrack = nil } label: { Label("Автоматически", systemImage: "arrow.trianglehead.clockwise") }
+                    }
+                    ForEach(availableSpeedTracks, id: \.self) { track in
+                        Button {
+                            speedTrack = track
+                            if let number = Int(track), number > 0 { pathNumber = number }
+                        } label: {
+                            if chosenSpeedTrack == track { Label("Путь \(track)", systemImage: "checkmark") }
+                            else { Text("Путь \(track)") }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(chosenSpeedTrack.map { "\($0) путь" } ?? "Путь").lineLimit(1)
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DSColor.accent)
+                    .padding(.horizontal, 8)
+                    .profileTile()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(chosenSpeedTrack.map { "Путь \($0)" } ?? "Выбрать путь")
+                .accessibilityIdentifier("profile.path")
+            } else if profile.isPreview {
+                Menu {
+                    Picker("Путь", selection: $pathNumber) {
+                        Text("1 путь").tag(1)
+                        Text("2 путь").tag(2)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("\(pathNumber)")
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DSColor.accent)
+                    .profileTile(width: ProfileChrome.height)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(pathNumber) путь")
+                .accessibilityIdentifier("profile.path")
+            }
+            Button { toolSheet = .warnings } label: {
+                Text("ДУ‑61")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DSColor.accent)
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 8)
+                    .profileTile()
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("profile.warnings")
+            toolButton("Голос", icon: "speaker.wave.2", id: "profile.voice") { toolSheet = .voice }
+        }
+    }
+
+    private var trainTools: some View {
+        HStack(spacing: ProfileChrome.spacing) {
+            if verticalSize != .compact {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(trainName ?? "Поезд").font(.caption.weight(.semibold)).lineLimit(1)
+                    Text(knownLength.map { "\($0) м" } ?? "Без длины")
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        .accessibilityIdentifier("profile.trainLength")
+                }
+                .foregroundStyle(DSColor.text)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .profileTile()
+            } else if let knownLength {
+                Text("\(knownLength) м").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .profileTile()
+                    .accessibilityIdentifier("profile.trainLength")
+            }
+            toolButton("Длина поезда", icon: "tram", id: "profile.length") { toolSheet = .length }
+            toolButton("Уточнить километр", icon: "location", id: "profile.position") {
+                pointEditorStartKm = pointEditorReferenceKm
+                toolSheet = .position
+            }
+            toolButton("Новая заметка", icon: "note.text", id: "profile.note") {
+                openNote(at: pointEditorReferenceKm)
+            }
+            .disabled(!canUseNotes)
+            measureButton
+        }
+    }
+
+    private func toolButton(_ title: String, icon: String, id: String, active: Bool = false,
+                            running: Bool = false, action: @escaping () -> Void) -> some View {
+        ProfileIconButton(title: title, icon: icon, id: id, active: active, running: running, action: action)
+    }
+
+    private func openSavedNote(_ note: ProfileInstruments.Note) {
+        guard canUseNotes else { return }
+        noteDeleteError = false
+        focusedNote = note
+        toolSheet = .savedNote
+    }
+
+    private func openNote(at axisKm: Double?) {
+        guard toolSheet == nil, canUseNotes else { return }
+        pointEditorStartKm = axisKm
+        toolSheet = .note
+    }
+
+    @ViewBuilder private func toolContent(_ item: ProfileToolSheet) -> some View {
+        switch item {
+        case .length:
+            ProfileLengthEditor(length: knownLength, forOpenSectionOnly: trainID == nil) { value in
+                if let trainID { instruments.lengthOverrides[trainID] = value }
+                else { manualLengthWithoutTrain = value }
+            }
+        case .position, .note:
+            if item == .position || canUseNotes {
+                ProfilePointEditor(profile: profile, isNote: item == .note, initialKm: pointEditorStartKm,
+                                   noteReadError: noteReadError) { axis, text, segment in
+                    if item == .note, !saveNote(km: axis, text: text, segment: segment) { return false }
+                    cursorKm = axis
+                    stopFollowingTrain()
+                    viewport.center(on: viewport.axis(at: axis))
+                    return true
+                }
+                .presentationDetents(item == .note ? [.medium, .large] : [.height(340), .large])
+            }
+        case .warnings:
+            NavigationStack {
+                List {
+                    Section {
+                        if let confirmedWarnings, !confirmedWarnings.isEmpty {
+                            ForEach(Array(confirmedWarnings.enumerated()), id: \.offset) { _, warning in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Label("\(warning.speedKmh) км/ч", systemImage: "exclamationmark.triangle")
+                                        .foregroundStyle(DSColor.warning)
+                                    Text("Путь \(warning.track) · \(mileageDescription(at: warning.fromKm)) – \(mileageDescription(at: warning.toKm))")
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        } else {
+                            Label(confirmedWarnings == nil ? "Журнал недоступен" : "Нет подтверждённых записей для участка",
+                                  systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.secondary)
+                        }
+                    } footer: {
+                        Text("Здесь видны только подтверждённые записи выбранного поезда с привязкой к участку и пути. Это не заменяет ДУ‑61.")
+                    }
+                }
+                .navigationTitle("Предупреждения ДУ‑61")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Закрыть") { toolSheet = nil } } }
+            }
+        case .voice:
+            ProfileVoicePanel()
+        case .savedNote:
+            if canUseNotes, let note = focusedNote {
+                NavigationStack {
+                    Form {
+                        Text(note.text)
+                        if let segment = note.segment { Text(segment).foregroundStyle(.secondary) }
+                        Button("Удалить", role: .destructive) { confirmRemoveNote = true }
+                        if noteDeleteError {
+                            Text("Не удалось удалить заметку. Попробуйте ещё раз.").foregroundStyle(DSColor.warning)
+                        }
+                    }
+                    .navigationTitle("Заметка")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Закрыть") { toolSheet = nil } } }
+                    .confirmationDialog("Удалить заметку?", isPresented: $confirmRemoveNote, titleVisibility: .visible) {
+                        Button("Удалить", role: .destructive) {
+                            removeNote(note)
+                        }
+                        Button("Отмена", role: .cancel) {}
+                    }
+                }
+            }
+        }
+    }
+
+    private var directionButton: some View {
+        toolButton("Сменить направление", icon: "arrow.left.arrow.right", id: "profile.direction",
+                   active: viewport.reversed) {
+            speedTrack = nil
+            viewport.reverse()
+            if followsTrain, let position = gps.state.position { moveToGPS(position) }
+        }
+            .accessibilityValue(viewport.reversed ? "Обратное" : "Прямое")
+    }
+
+    private var measureButton: some View {
+        toolButton("Замер на графике", icon: "point.topleft.down.to.point.bottomright.curvepath",
+                   id: "profile.measure", active: measuring) {
+            measuring.toggle()
+            measurement = ProfileMeasurement()
+        }
+    }
+
+    private var readingCard: some View {
+        let km = cursorKm ?? gps.state.position ?? previewTrain?.headKm
+        let reversed = viewport.reversed
+        let station = km.flatMap { profile.nextStation(from: $0, reversed: reversed) }
+        let object = showNextObject ? km.flatMap {
+            profile.nextObject(from: $0, reversed: reversed, track: chosenSpeedTrack)
+        } : nil
+        let title: String = {
+            if showNextObject {
+                guard let object else { return "Нет данных об объекте впереди" }
+                return object.object.kind.title
+            }
+            return station.map { "До ст. \($0.station.name)" } ?? "Нет данных о станции впереди"
+        }()
+        let distanceKm = showNextObject ? object?.distanceKm : station?.distanceKm
+
+        return Button {
+            showNextObject.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let distanceKm {
+                    Text(distanceKm < 1 ? "\(Int((distanceKm * 1000).rounded())) м" : "\(distance(distanceKm)) км")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .lineLimit(1).fixedSize()
+                }
+            }
+            .foregroundStyle(DSColor.text)
+            .padding(.horizontal, 8)
+            .profileTile()
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(showNextObject ? "Показать следующую станцию" : "Показать ближайший объект впереди")
+        .accessibilityIdentifier("profile.reading")
+    }
+
+    private var measurementCard: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Расстояние по оси участка").font(.caption.weight(.semibold)).lineLimit(1)
+            if let length = measurement.length {
+                Text(length < 1 ? "\(Int((length * 1000).rounded())) м" : "\(distance(length)) км")
+                    .font(.subheadline.monospacedDigit().weight(.semibold)).lineLimit(1)
+                    .accessibilityIdentifier("profile.measuredDistance")
+            } else {
+                Text(measurement.start == nil ? "Укажите первую точку на графике." : "Теперь укажите вторую точку.")
+                    .font(.caption).lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .profileTile()
+    }
+
+    private func select(_ km: Double) {
+        let value = min(max(km, 0), profile.lengthKm)
+        if measuring {
+            measurement.add(value)
+        } else {
+            cursorKm = value
+            if let note = sectionNotes.min(by: { abs($0.km - value) < abs($1.km - value) }),
+               abs(note.km - value) < max(0.04, viewport.span * 0.013) {
+                openSavedNote(note)
+            }
+        }
+    }
+
+
+}
+
+private func distance(_ value: Double) -> String {
+    value.formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier: "ru_RU")))
+}

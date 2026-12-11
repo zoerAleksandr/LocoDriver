@@ -28,6 +28,7 @@ import com.z_company.iosapp.viewmodel.PassengerFormIosViewModel
 import com.z_company.iosapp.viewmodel.TrainFormIosViewModel
 import com.z_company.iosapp.viewmodel.TrainScreenIosViewModel
 import com.z_company.iosapp.viewmodel.TrackHistoryIosViewModel
+import com.z_company.iosapp.viewmodel.IosTrainMapSource
 import com.z_company.iosapp.viewmodel.WhatsNewIosViewModel
 import com.z_company.iosapp.viewmodel.SeriesEditorIosViewModel
 import com.z_company.iosapp.viewmodel.SeriesListIosViewModel
@@ -144,6 +145,12 @@ object IosViewModelHelper : KoinComponent {
 
     /** «Мои треки» §17.8: новый экземпляр на экран; Swift вызывает `dispose()`. */
     fun createTrackHistoryViewModel(): TrackHistoryIosViewModel = get()
+
+    /** Карта §6.9: выбор поезда и локальные координаты без запуска записи. */
+    fun getTrainMapSource(): IosTrainMapSource = get()
+
+    /** Опубликованные участки: только метаданные каталога для текущей сессии. */
+    fun getAdvisorCatalogSource(): com.z_company.iosapp.viewmodel.IosAdvisorCatalogSource = get()
 
     /** Поиск §10: новый экземпляр на экран. */
     fun createSearchViewModel(): SearchIosViewModel = get()

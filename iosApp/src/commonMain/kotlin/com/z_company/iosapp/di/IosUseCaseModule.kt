@@ -1,6 +1,9 @@
 package com.z_company.iosapp.di
 
 import com.z_company.data_local.DatabaseDriverFactory
+import com.z_company.data_local.brake.SqlDelightBrakeCertificateRepository
+import com.z_company.data_local.brake.db.BrakeCertificateDatabase
+import com.z_company.domain.brake.storage.BrakeCertificateRepository
 import com.z_company.data_local.calendar.CalendarStorageLocalImpl
 import com.z_company.data_local.calendar.SqlDelightCalendarRepository
 import com.z_company.data_local.calendar.SqlDelightProductionCalendarRepository
@@ -118,6 +121,8 @@ val iosUseCaseModule = module {
     single { SalarySettingDatabase(get<DatabaseDriverFactory>().createSalarySettingDriver()) }
     // Треки (§6.9, §17.7/§17.8): Track.db зарегистрирован и на iOS.
     single { TrackDatabase(get<DatabaseDriverFactory>().createTrackDriver()) }
+    single { BrakeCertificateDatabase(get<DatabaseDriverFactory>().createBrakeCertificateDriver()) }
+    single<BrakeCertificateRepository> { SqlDelightBrakeCertificateRepository(get()) }
 
     // ── Репозитории ───────────────────────────────────────────────────────
     single<RouteRepository> { SqlDelightRouteRepository() }
@@ -146,6 +151,9 @@ val iosUseCaseModule = module {
 
     // ── UseCases ──────────────────────────────────────────────────────────
     single { RouteUseCase(get()) }
+    single { com.z_company.iosapp.viewmodel.IosTrainMapSource(
+        get(), get(), get(), get(), certificates = { get<BrakeCertificateRepository>() },
+    ) }
     single { LocomotiveUseCase(get()) }
     single { SettingsUseCase(get()) }
     single { com.z_company.domain.use_cases.StationDirectoryUseCase(get()) }
@@ -165,6 +173,7 @@ val iosUseCaseModule = module {
 
     // ── Авторизация (IOS_PLAN С4): единый источник истины «авторизован/нет» ─
     single { com.z_company.iosapp.session.AuthSessionHolder(get(), get()) }
+    single { com.z_company.iosapp.viewmodel.IosAdvisorCatalogSource(get()) }
     single { AnnouncementUseCase(repository = get(), sharedPreferences = get(), diagnostics = get()) }
 
     // ── Remote managers (SyncManager нужны все UseCases + remote managers) ─

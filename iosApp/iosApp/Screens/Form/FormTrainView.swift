@@ -430,6 +430,12 @@ struct FormTrainView: View {
                 sheet = .inspector
             }
             barButton(system: "slider.horizontal.3", label: "Параметры поезда", dot: s.assistHasData) { sheet = .assists }
+            if let trainId {
+                barButton(system: "map", label: "Карта поезда", dot: false) {
+                    vm.flush()
+                    AppRouter.shared.showTrainMap(trainId: trainId)
+                }
+            }
             Button { sheet = .station(index: -1, newId: vm.makeStationId()) } label: {
                 DSIcon.plus.image.font(.system(size: 24, weight: .semibold)).foregroundColor(DSColor.accentInk)
                     .frame(width: 56, height: 56).background(DSColor.accent).clipShape(Circle())

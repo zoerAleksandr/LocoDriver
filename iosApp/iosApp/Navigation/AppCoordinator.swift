@@ -135,6 +135,9 @@ struct AppCoordinator: View {
                     )
                     .padding(.bottom, 4)
                 }
+                // Root tabs have no inline keyboard. Sheet and pushed forms manage their own.
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
                 .navigationDestination(for: AppRoute.self) { route in
                     AppDestinationView(route: route)
                 }

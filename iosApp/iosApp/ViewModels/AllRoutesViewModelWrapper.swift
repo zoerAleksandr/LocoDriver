@@ -36,8 +36,7 @@ final class AllRoutesViewModelWrapper: ObservableObject {
     deinit { viewModel.dispose() }
 
     // ── Удобные проекции состояния ─────────────────────────────────────────
-    var months: [Int] { (ui?.monthOptions ?? []).map { Int($0.int32Value) } }
-    var years: [Int] { (ui?.yearOptions ?? []).map { Int($0.int32Value) } }
+    var monthOptions: [HomeIosMonthOption] { ui?.monthOptions ?? [] }
     /// Имя текущей сортировки (`SortOption.name`, напр. «DATE_DESC») — для чипа и шторки.
     var sortName: String { ui?.sortOption.name ?? "DATE_DESC" }
 

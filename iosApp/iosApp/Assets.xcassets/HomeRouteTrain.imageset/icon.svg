@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- Imported from Android ic_card_train_ref.xml; render as a tintable template. -->
+  <path d="M0.6,5.36 H10.2 V14.96 H0.6 M23.4,5.36 H13.8 V14.96 H23.4 M2.88,8.84 H7.2 M16.8,8.84 H21.12 M10.2,11.36 H13.8" fill="none" stroke="#0A0E14" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M1.32,17.6 a1.44,1.44 0 1,0 2.88,0 a1.44,1.44 0 1,0 -2.88,0 M6.12,17.6 a1.44,1.44 0 1,0 2.88,0 a1.44,1.44 0 1,0 -2.88,0 M15.0,17.6 a1.44,1.44 0 1,0 2.88,0 a1.44,1.44 0 1,0 -2.88,0 M19.8,17.6 a1.44,1.44 0 1,0 2.88,0 a1.44,1.44 0 1,0 -2.88,0" fill="none" stroke="#0A0E14" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

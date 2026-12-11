@@ -87,8 +87,6 @@ class AllRoutesScreenIosViewModel(
     private var userSettings: UserSettings? = null
     private var salarySetting: SalarySetting? = null
     private var monthYearList: List<Pair<Int, Int>> = emptyList()
-    private var monthList: List<Int> = emptyList()
-    private var yearList: List<Int> = emptyList()
     private val latestRawRoutes = MutableStateFlow<List<ItemFlags>>(emptyList())
     /** Тик для пересчёта оплаты при изменении настроек. */
     private val settingsTick = MutableStateFlow(0L)
@@ -130,8 +128,6 @@ class AllRoutesScreenIosViewModel(
     private fun observeMonthList() {
         viewModelScope.launch {
             calendarUseCase.loadFlowMonthOfYearListState().collect { list ->
-                monthList = list.map { it.month }.distinct().sorted()
-                yearList = list.map { it.year }.distinct().sorted()
                 monthYearList = list
                     .map { it.year to it.month }
                     .distinct()
@@ -324,8 +320,7 @@ class AllRoutesScreenIosViewModel(
             yearTitle = month.year.toString(),
             hasPrevMonth = index > 0,
             hasNextMonth = index in 0 until monthYearList.lastIndex,
-            monthOptions = monthList,
-            yearOptions = yearList,
+            monthOptions = monthYearList.map { (year, month) -> HomeIosMonthOption(year, month) },
         )
     }
 

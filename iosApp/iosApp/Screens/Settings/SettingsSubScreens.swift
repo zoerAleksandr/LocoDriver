@@ -34,6 +34,7 @@ struct SettingsSectionDestination: View {
 private struct SettingsGeneralView: View {
     @StateObject private var vm = SettingsScreenViewModelWrapper()
     @State private var showWorkTime = false
+    private var unitPreferences = HomeRouteOpeningPreferences()
 
     var body: some View {
         SettingsScaffold(title: "Основные", onDisappear: { vm.flush() }) {
@@ -42,6 +43,17 @@ private struct SettingsGeneralView: View {
                     ForEach([("MODE_SYSTEM", "Как в системе"), ("MODE_LIGHT", "Светлая"), ("MODE_DARK", "Тёмная")], id: \.0) { item in
                         SettingsRadioRow(title: item.1, isSelected: st.themeMode == item.0,
                                          showsDivider: item.0 != "MODE_DARK") { vm.setThemeMode(item.0) }
+                    }
+                }
+                DSList(header: "ГЛАВНЫЙ ЭКРАН") {
+                    ForEach(HomeRouteUnitKind.allCases) { kind in
+                        let preference = unitPreferences.binding(for: kind)
+                        SettingsToggleRow(
+                            title: kind.name,
+                            subtitle: "Всегда открывать последний",
+                            isOn: preference.wrappedValue,
+                            showsDivider: kind != .passenger
+                        ) { preference.wrappedValue = $0 }
                     }
                 }
                 DSList(header: "ВИД ТЯГИ") {

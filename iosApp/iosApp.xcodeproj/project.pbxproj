@@ -10,11 +10,12 @@
 		AA5QL1TE10000001 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = AA5QL1TE00000001 /* libsqlite3.tbd */; };
 		C11C11C101000001 /* Sentry in Frameworks */ = {isa = PBXBuildFile; productRef = C11C11C001000002 /* Sentry */; };
 		C11C11C101000002 /* VKID in Frameworks */ = {isa = PBXBuildFile; productRef = C11C11C001000004 /* VKID */; };
+		C11C11C101000003 /* MapLibre in Frameworks */ = {isa = PBXBuildFile; productRef = C11C11C001000006 /* MapLibre */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		AA5QL1TE00000001 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 		A11A11A001000010 /* LocoDriver iOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "LocoDriver iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA5QL1TE00000001 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -46,6 +47,7 @@
 				AA5QL1TE10000001 /* libsqlite3.tbd in Frameworks */,
 				C11C11C101000001 /* Sentry in Frameworks */,
 				C11C11C101000002 /* VKID in Frameworks */,
+				C11C11C101000003 /* MapLibre in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -60,21 +62,21 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
-		AA5QL1TE00000002 /* Frameworks */ = {
-			isa = PBXGroup;
-			children = (
-				AA5QL1TE00000001 /* libsqlite3.tbd */,
-			);
-			name = Frameworks;
-			sourceTree = "<group>";
-		};
-		A11A11A001000032 /* MainGroup */ = {
+		A11A11A001000032 = {
 			isa = PBXGroup;
 			children = (
 				A11A11A001000031 /* iosApp */,
 				A11A11A001000030 /* Products */,
 				AA5QL1TE00000002 /* Frameworks */,
 			);
+			sourceTree = "<group>";
+		};
+		AA5QL1TE00000002 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				AA5QL1TE00000001 /* libsqlite3.tbd */,
+			);
+			name = Frameworks;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -84,11 +86,11 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = A11A11A001000051 /* Build configuration list for PBXNativeTarget "LocoDriver iOS" */;
 			buildPhases = (
-				A11A11A001000060 /* ShellScript (Compile Kotlin Multiplatform) */,
+				A11A11A001000060 /* Compile Kotlin Multiplatform */,
 				A11A11A001000061 /* Sources */,
 				A11A11A001000020 /* Frameworks */,
 				A11A11A001000062 /* Resources */,
-				A11A11A001000063 /* ShellScript (Embed KMP Framework) */,
+				A11A11A001000063 /* Embed KMP Framework */,
 			);
 			buildRules = (
 			);
@@ -101,6 +103,7 @@
 			packageProductDependencies = (
 				C11C11C001000002 /* Sentry */,
 				C11C11C001000004 /* VKID */,
+				C11C11C001000006 /* MapLibre */,
 			);
 			productName = "LocoDriver iOS";
 			productReference = A11A11A001000010 /* LocoDriver iOS.app */;
@@ -128,13 +131,14 @@
 				en,
 				Base,
 			);
-			mainGroup = A11A11A001000032 /* MainGroup */;
-			preferredProjectObjectVersion = 77;
-			productRefGroup = A11A11A001000030 /* Products */;
+			mainGroup = A11A11A001000032;
 			packageReferences = (
 				C11C11C001000001 /* XCRemoteSwiftPackageReference "sentry-cocoa" */,
 				C11C11C001000003 /* XCRemoteSwiftPackageReference "vkid-ios-sdk" */,
+				C11C11C001000005 /* XCRemoteSwiftPackageReference "maplibre-gl-native-distribution" */,
 			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A11A11A001000030 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -154,7 +158,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		A11A11A001000060 /* ShellScript (Compile Kotlin Multiplatform) */ = {
+		A11A11A001000060 /* Compile Kotlin Multiplatform */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -172,7 +176,7 @@
 			shellPath = /bin/sh;
 			shellScript = "cd \"$SRCROOT/..\"\n./gradlew :iosApp:embedAndSignAppleFrameworkForXcode\n";
 		};
-		A11A11A001000063 /* ShellScript (Embed KMP Framework) */ = {
+		A11A11A001000063 /* Embed KMP Framework */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -322,14 +326,14 @@
 			};
 			name = Release;
 		};
-		A11A11A001000072 /* Debug - Target */ = {
+		A11A11A001000072 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "";
 				CODE_SIGN_STYLE = Automatic;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				CURRENT_PROJECT_VERSION = 64;
 				DEVELOPMENT_TEAM = "";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iosApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -347,14 +351,14 @@
 			};
 			name = Debug;
 		};
-		A11A11A001000073 /* Release - Target */ = {
+		A11A11A001000073 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "";
 				CODE_SIGN_STYLE = Automatic;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				CURRENT_PROJECT_VERSION = 64;
 				DEVELOPMENT_TEAM = "";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iosApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -412,6 +416,14 @@
 				minimumVersion = 3.0.0;
 			};
 		};
+		C11C11C001000005 /* XCRemoteSwiftPackageReference "maplibre-gl-native-distribution" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/maplibre/maplibre-gl-native-distribution";
+			requirement = {
+				kind = exactVersion;
+				version = 7.0.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -425,8 +437,12 @@
 			package = C11C11C001000003 /* XCRemoteSwiftPackageReference "vkid-ios-sdk" */;
 			productName = VKID;
 		};
+		C11C11C001000006 /* MapLibre */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = C11C11C001000005 /* XCRemoteSwiftPackageReference "maplibre-gl-native-distribution" */;
+			productName = MapLibre;
+		};
 /* End XCSwiftPackageProductDependency section */
-
 	};
 	rootObject = A11A11A001000050 /* Project object */;
 }

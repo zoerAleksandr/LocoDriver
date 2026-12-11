@@ -66,6 +66,8 @@ struct AppDestinationView: View {
             DataPrivacyView()
         case .trackHistory:
             TrackHistoryView()
+        case let .trainMap(trainId):
+            TrainMapView(trainId: trainId)
         }
     }
 }

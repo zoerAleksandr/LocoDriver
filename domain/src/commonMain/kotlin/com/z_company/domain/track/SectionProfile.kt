@@ -29,6 +29,13 @@ data class KmMark(val km: Double, val kmAbs: Double, val dir: Int = 1, val note:
 /** Станция на оси участка. */
 data class SectionStation(val km: Double, val name: String, val lat: Double? = null, val lon: Double? = null)
 
+/** Physical track inventory on the base axis; labels do not imply known geometry or profiles. */
+data class SectionTrackInventoryRange(
+    val fromKm: Double, val toKm: Double, val labels: List<String>, val baseTrack: String?,
+    val forwardDefaults: Map<String, String> = emptyMap(), val reverseDefaults: Map<String, String> = emptyMap(),
+    val sharedProfile: Boolean = true,
+)
+
 /** Участок с осью, профилем, километражем и станциями. */
 data class SectionProfile(
     val id: String,
