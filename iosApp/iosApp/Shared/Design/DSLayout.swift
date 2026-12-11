@@ -37,6 +37,9 @@ enum DSSpacing {
 
 /// Семантические «строительные» размеры — `M.semantic`.
 enum DSMetrics {
+    // Расстояние от верхнего края шторки до её заголовка без ручки.
+    static let sheetHeaderTopInset: CGFloat = 20
+
     // Строки в карточках
     static let rowPadX: CGFloat = 20
     static let rowPadY: CGFloat = 14

@@ -66,7 +66,7 @@ struct LocoCoeffSheet: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.top, 20)
+        .padding(.top, DSMetrics.sheetHeaderTopInset)
         .padding(.bottom, 20)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(DSColor.bg.ignoresSafeArea())

@@ -16,11 +16,15 @@ struct SettingsSectionDestination: View {
         case .train: SettingsTrainView()
         case .rest: SettingsRestView()
         case .norma: SettingsNormaView()
+        case .normaMonth: NormMonthView()
         case .accounting: SettingsAccountingView()
         case .shoulders: SettingsShouldersView()
-        // Справочники серий/станций — отдельная задача (§17.4, сессия «стандартные редакторы»).
-        case .seriesList, .seriesEditor, .seriesNew, .stationList, .stationEditor:
-            StubView(title: section.title, specSection: section.specSection)
+        // Справочники серий/станций (§17.4): списки и редакторы.
+        case .seriesList: SeriesListView()
+        case .stationList: StationListView()
+        case .seriesNew(let name): SeriesEditorScreen(id: nil, name: name)
+        case .seriesEditor(let id): SeriesEditorScreen(id: id, name: nil)
+        case .stationEditor(let id): StationEditorScreen(id: id)
         }
     }
 }
@@ -30,6 +34,7 @@ struct SettingsSectionDestination: View {
 private struct SettingsGeneralView: View {
     @StateObject private var vm = SettingsScreenViewModelWrapper()
     @State private var showWorkTime = false
+    private var unitPreferences = HomeRouteOpeningPreferences()
 
     var body: some View {
         SettingsScaffold(title: "Основные", onDisappear: { vm.flush() }) {
@@ -38,6 +43,17 @@ private struct SettingsGeneralView: View {
                     ForEach([("MODE_SYSTEM", "Как в системе"), ("MODE_LIGHT", "Светлая"), ("MODE_DARK", "Тёмная")], id: \.0) { item in
                         SettingsRadioRow(title: item.1, isSelected: st.themeMode == item.0,
                                          showsDivider: item.0 != "MODE_DARK") { vm.setThemeMode(item.0) }
+                    }
+                }
+                DSList(header: "ГЛАВНЫЙ ЭКРАН") {
+                    ForEach(HomeRouteUnitKind.allCases) { kind in
+                        let preference = unitPreferences.binding(for: kind)
+                        SettingsToggleRow(
+                            title: kind.name,
+                            subtitle: "Всегда открывать последний",
+                            isOn: preference.wrappedValue,
+                            showsDivider: kind != .passenger
+                        ) { preference.wrappedValue = $0 }
                     }
                 }
                 DSList(header: "ВИД ТЯГИ") {
@@ -436,10 +452,10 @@ private struct SettingsNormaView: View {
                     SettingsValueRow(title: month,
                                      value: st.normaMinutes.map { SettingsFormat.hhmm(Int64($0.intValue) * 60_000) } ?? "—",
                                      mono: true, showsChevron: false)
-                    // «Норма по месяцам» (§16.3.1) — волна «Календарь»; пока открываем Календарь.
+                    // «Норма по месяцам» (§16.3.1).
                     DSListRow(title: "Изменить норму", showsChevron: false,
                               showsDivider: false, titleColor: DSColor.accent) {
-                        router.show(.calendar)
+                        router.show(.settingsSection(.normaMonth))
                     }
                 }
                 SettingsHint("Месячная норма рабочего времени. По ней считается переработка и недоработка.")

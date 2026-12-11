@@ -141,7 +141,7 @@ struct LocoTimeSheetView: View {
             .padding(8)
         }
         .padding(.horizontal, 24)
-        .padding(.top, 20)
+        .padding(.top, DSMetrics.sheetHeaderTopInset)
         .padding(.bottom, 8)
     }
 
