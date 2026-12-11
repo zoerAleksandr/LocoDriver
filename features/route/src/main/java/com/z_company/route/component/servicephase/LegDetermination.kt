@@ -87,6 +87,14 @@ internal object LegDetermination {
         pickRoute = phase.intermediateStations.none { it.hasCoordinates },
     )
 
+    /**
+     * Плечо начинается без координат крайней станции и без станций с координатами: сервер найдёт крайние сам и вернёт
+     * кратчайший путь. Другие маршруты между найденными станциями стоит предложить пользователю — до того, как результат
+     * запишется в плечо. (У плеча с координатами варианты запрашивает сам автоподбор, ещё до поиска станций.)
+     */
+    fun needsRouteChoice(phase: ServicePhase): Boolean =
+        (phase.departurePoint == null || phase.arrivalPoint == null) && phase.intermediateStations.none { it.hasCoordinates }
+
     private fun OfflineLegStation.toPhaseStation() = ServicePhaseStation(
         name = name, latitude = lat, longitude = lon, kmFromStart = kmFromStart,
         kind = ServicePhaseStationKind.STATION, source = ServicePhaseStationSource.MAP,
@@ -120,6 +128,27 @@ internal sealed interface LegDetermineAction {
 
     /** Не получилось (сеть, лимит, занятость сервера) — показать [message] и дать повторить. */
     data class Failed(val message: String) : LegDetermineAction
+}
+
+/** Другие маршруты между крайними станциями, найденными сервером для плеча без координат (см. [LegDetermination.needsRouteChoice]). */
+internal sealed interface RouteVariants {
+    /** Путь один (или проверить не по чему) — путь сервера и есть маршрут плеча. */
+    data object Single : RouteVariants
+
+    /** Несколько путей — выбрать маршрут (экран вариантов, как в справочнике плеча). */
+    data class Several(val list: List<RouteVariant>) : RouteVariants
+
+    /** Проверить не удалось: путь сервера молча не применяем — это сбой определения ([AutoFillFailure]). */
+    data class Failed(val failure: AutoFillFailure) : RouteVariants
+}
+
+/** Решение по ответу на запрос вариантов маршрута между найденными сервером станциями (чистая логика, без UI). */
+internal fun routeVariantsDecision(result: ServicePhaseAutoFillViewModel.MeasureResult): RouteVariants = when (result) {
+    is ServicePhaseAutoFillViewModel.MeasureResult.Ok ->
+        if (result.variants.size > 1) RouteVariants.Several(result.variants) else RouteVariants.Single
+    // Путь между станциями есть (сервер только что нашёл его), просто измерить его иначе не вышло.
+    ServicePhaseAutoFillViewModel.MeasureResult.NoPath -> RouteVariants.Single
+    is ServicePhaseAutoFillViewModel.MeasureResult.Failed -> RouteVariants.Failed(result.failure)
 }
 
 /**

@@ -13,6 +13,7 @@ import com.z_company.route.viewmodel.AutoFillFailure
 import com.z_company.route.viewmodel.AutoFillState
 import com.z_company.route.viewmodel.PhaseEnd
 import com.z_company.route.viewmodel.RouteVariant
+import com.z_company.route.viewmodel.ServicePhaseAutoFillViewModel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -155,5 +156,33 @@ class LegDeterminationTest {
     @Test fun signatureMarksTheLegAsMeasured() {
         val measured = LegDetermination.withSignature(leg.copy(distance = 120))
         assertEquals("120|" + measured.coordinateSignature(), measured.measuredSignature)
+    }
+
+    @Test fun legWithoutEndCoordinatesChecksOtherRoutesAfterTheServerFindsTheStations() {
+        // Координаты крайних есть: варианты маршрута спрашивает сам автоподбор, ещё до поиска станций.
+        assertFalse(LegDetermination.needsRouteChoice(leg))
+        // Крайней станции нет координат: сервер найдёт её сам и вернёт кратчайший путь — другие маршруты проверяем по ответу.
+        assertTrue(LegDetermination.needsRouteChoice(leg.copy(departurePoint = null)))
+        assertTrue(LegDetermination.needsRouteChoice(leg.copy(arrivalPoint = null)))
+        // Станция с координатами держит маршрут: проверять нечего.
+        val pinned = ServicePhaseStation(name = "Толмачёво", latitude = 59.6, longitude = 29.55)
+        assertFalse(LegDetermination.needsRouteChoice(leg.copy(departurePoint = null, intermediateStations = listOf(pinned))))
+    }
+
+    @Test fun severalRoutesAreOfferedInsteadOfTheShortestOne() {
+        val a = RouteVariant("a", 140.8, emptyList(), emptyList())
+        val b = RouteVariant("b", 165.0, emptyList(), emptyList())
+        val two = assertIs<RouteVariants.Several>(routeVariantsDecision(ServicePhaseAutoFillViewModel.MeasureResult.Ok(140.8, emptyList(), listOf(a, b))))
+        assertEquals(listOf(a, b), two.list)
+        // Путь один — путь сервера и есть маршрут плеча.
+        assertEquals(RouteVariants.Single, routeVariantsDecision(ServicePhaseAutoFillViewModel.MeasureResult.Ok(140.8, emptyList(), listOf(a))))
+        assertEquals(RouteVariants.Single, routeVariantsDecision(ServicePhaseAutoFillViewModel.MeasureResult.Ok(140.8, emptyList())))
+        assertEquals(RouteVariants.Single, routeVariantsDecision(ServicePhaseAutoFillViewModel.MeasureResult.NoPath))
+    }
+
+    @Test fun uncheckedRouteIsNotAppliedSilently() {
+        // Проверить маршруты не вышло (сеть, лимит): кратчайший путь молча не записываем — это сбой определения.
+        val failed = assertIs<RouteVariants.Failed>(routeVariantsDecision(ServicePhaseAutoFillViewModel.MeasureResult.Failed(AutoFillFailure.RATE_LIMITED)))
+        assertEquals(AutoFillFailure.RATE_LIMITED, failed.failure)
     }
 }

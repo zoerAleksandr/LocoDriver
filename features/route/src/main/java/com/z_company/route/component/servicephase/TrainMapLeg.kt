@@ -228,6 +228,8 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
     /** «Плечо требует уточнений»: в редактор — только с согласия (как у кнопки «Определить» в блоке плеча). */
     var refine by remember { mutableStateOf<LegDetermineAction.FixInEditor?>(null) }
     var pickTick by remember { mutableIntStateOf(0) }
+    /** Попытка началась без координат крайних станций: сервер найдёт их сам и вернёт кратчайший путь — другие маршруты проверяем по его ответу. */
+    var routeUnchecked by remember { mutableStateOf(false) }
 
     fun stop() {
         vm.cancel()
@@ -255,6 +257,7 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
         noResult = false
         runningPhase = p
         runId++
+        routeUnchecked = LegDetermination.needsRouteChoice(p)
         LegDetermination.start(vm, p, latest?.country ?: "RU")
     }
 
@@ -288,8 +291,33 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
     }
     LaunchedEffect(runId) {
         if (runId == 0) return@LaunchedEffect
-        vm.state.collect { st ->
+        vm.state.collect { raw ->
             val p = runningPhase ?: return@collect
+            var st = raw
+            // Плечо начиналось без координат: сервер сам нашёл крайние станции и ведёт кратчайшим путём. Маршрутов может
+            // быть несколько (Лужская — СПбСМ: берегом или через Гатчину) — предложить выбор, прежде чем записывать
+            // результат; у плеча с координатами варианты спрашивает сам автоподбор, ещё до поиска станций.
+            if (st is AutoFillState.Ready && routeUnchecked) {
+                routeUnchecked = false
+                val res = try {
+                    vm.measure(
+                        listOf(st.departure.let { it.latitude to it.longitude }, st.arrival.let { it.latitude to it.longitude }),
+                        withVariants = true,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    ServicePhaseAutoFillViewModel.MeasureResult.Failed(AutoFillFailure.SERVICE)
+                }
+                when (val variants = routeVariantsDecision(res)) {
+                    is RouteVariants.Several -> {
+                        chooseRoute = AutoFillState.ChooseRoute(variants.list)
+                        return@collect
+                    }
+                    is RouteVariants.Failed -> st = AutoFillState.Failed(variants.failure)
+                    RouteVariants.Single -> Unit
+                }
+            }
             val fixable = st is AutoFillState.Failed &&
                 st.failure != AutoFillFailure.STATION_NOT_FOUND && st.failure != AutoFillFailure.NO_PATH
             // Сеть, лимит, занятость сервера: плечо по скачанным участкам, как у кнопки «Определить» в блоке плеча.
