@@ -40,11 +40,10 @@ import com.z_company.repository.remote_rest.tracks.SectionProfileRepository
 import com.z_company.route.component.AppAlertDialog
 import com.z_company.route.component.ShoulderEditBottomSheet
 import com.z_company.route.component.STATION_SEARCH_LIMIT
-import com.z_company.route.component.sampleVia
 import com.z_company.route.viewmodel.AutoFillFailure
 import com.z_company.route.viewmodel.AutoFillState
 import com.z_company.route.viewmodel.ServicePhaseAutoFillViewModel
-import com.z_company.route.viewmodel.addableStations
+import com.z_company.route.viewmodel.message
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -184,11 +183,15 @@ internal object MapLegAutoAttempts {
 /** Редактор плеча, открытый поверх карты: [phase] null — новое плечо; [autoFill] — сразу продолжить автоподбор в нём. */
 internal data class MapLegEditor(val phase: ServicePhase?, val autoFill: Boolean)
 
+/** Этап смены маршрута определённого плеча на карте: маршруты между крайними станциями (экран выбора) → станции вдоль выбранного. */
+private enum class RouteChange { Variants, Along }
+
 /**
  * Плечо на карте поезда (SCREEN_SPECS §6.9, «Выбор плеча на карте»): когда плечо не выбрано — выбор прямо на карте
  * (список плеч, новое плечо — редактором поверх карты); когда выбрано, а станций по маршруту нет — автоматическое
  * определение (сфера-загрузка; варианты маршрута и неоднозначные станции — как в справочнике плеча, остальное —
- * редактором поверх карты). null — плеча на карте нет (просмотр трека) или экрану не передан [LegPicker].
+ * редактором поверх карты); определённому плечу — смена маршрута («Сменить маршрут» в окне выбора: экран вариантов,
+ * затем станции нового пути). null — плеча на карте нет (просмотр трека) или экрану не передан [LegPicker].
  *
  * [blocked] — поверх карты открыта экскурсия: определение ждёт её закрытия. [ready] — плечи ещё загружаются (карта без
  * поезда): неизвестно, выбрано ли запомненное плечо, поэтому блок «Плечо не выбрано» не показывается.
@@ -228,37 +231,64 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
     /** «Плечо требует уточнений»: в редактор — только с согласия (как у кнопки «Определить» в блоке плеча). */
     var refine by remember { mutableStateOf<LegDetermineAction.FixInEditor?>(null) }
     var pickTick by remember { mutableIntStateOf(0) }
-    /** Попытка началась без координат крайних станций: сервер найдёт их сам и вернёт кратчайший путь — другие маршруты проверяем по его ответу. */
-    var routeUnchecked by remember { mutableStateOf(false) }
+    /**
+     * Идёт смена маршрута определённого плеча («Сменить маршрут» в окне выбора): [RouteChange.Variants] — ищутся маршруты
+     * между крайними станциями и открывается экран выбора, [RouteChange.Along] — станции собираются вдоль выбранного.
+     * Прежний маршрут остаётся в плече, пока новый не готов; запас по скачанному участку и карточка «не определены» здесь не нужны.
+     */
+    var change by remember { mutableStateOf<RouteChange?>(null) }
 
     fun stop() {
         vm.cancel()
         runId = 0
         chooseRoute = null
         clarify = null
+        change = null
     }
 
     /** Пользователь остановил определение («Отмена», закрытая шторка уточнения станции или маршрута): попытка без результата. */
     fun cancelRun() {
         val id = runningPhase?.id
+        // Отменённая смена маршрута — не «плечо не определено»: прежний маршрут на месте.
+        val routeChange = change != null
         stop()
         failure = null
-        if (id != null) {
+        if (id != null && !routeChange) {
             noResult = true
             MapLegAutoAttempts.mark(id, MapLegAutoAttempts.Outcome.NO_RESULT)
         }
     }
 
-    fun start(p: ServicePhase) {
+    fun start(p: ServicePhase, route: List<Pair<Double, Double>>? = null) {
         failure = null
         refine = null
         pendingEditor = null
         dismissed = false
         noResult = false
+        // Выбран вариант (или построен свой маршрут) — станции собираются вдоль него.
+        if (change != null) change = RouteChange.Along
         runningPhase = p
         runId++
-        routeUnchecked = LegDetermination.needsRouteChoice(p)
-        LegDetermination.start(vm, p, latest?.country ?: "RU")
+        LegDetermination.start(vm, p, latest?.country ?: "RU", route)
+    }
+
+    /** «Сменить маршрут» определённого плеча: сначала варианты между крайними станциями — экран выбора, затем [start] по выбранному. */
+    fun startChange(p: ServicePhase) {
+        vm.cancel()
+        failure = null
+        refine = null
+        pendingEditor = null
+        dismissed = false
+        noResult = false
+        change = RouteChange.Variants
+        runningPhase = p
+        runId++
+    }
+
+    /** Смена маршрута не удалась (или своего пути на карте нет): прежний маршрут остаётся, причина — сообщением. */
+    fun changeFailed(reason: String) {
+        Toast.makeText(appContext, "Не удалось сменить маршрут. $reason", Toast.LENGTH_LONG).show()
+        stop()
     }
 
     fun openEditor(e: MapLegEditor) {
@@ -291,37 +321,44 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
     }
     LaunchedEffect(runId) {
         if (runId == 0) return@LaunchedEffect
+        if (change == RouteChange.Variants) {
+            // Маршруты между крайними станциями определённого плеча — как «Измерить по карте» в справочнике: открывается
+            // экран выбора. Молча кратчайший не берётся: путь меняет только выбор пользователя.
+            val changing = runningPhase ?: return@LaunchedEffect
+            val dep = changing.departurePoint
+            val arr = changing.arrivalPoint
+            val variants = try {
+                when (val res = if (dep == null || arr == null) ServicePhaseAutoFillViewModel.MeasureResult.NoPath else vm.measure(
+                    listOf(dep.latitude to dep.longitude, arr.latitude to arr.longitude), withVariants = true,
+                )) {
+                    is ServicePhaseAutoFillViewModel.MeasureResult.Ok -> res.variants
+                    ServicePhaseAutoFillViewModel.MeasureResult.NoPath -> emptyList()
+                    is ServicePhaseAutoFillViewModel.MeasureResult.Failed -> {
+                        changeFailed(res.failure.message())
+                        return@LaunchedEffect
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                changeFailed(AutoFillFailure.SERVICE.message())
+                return@LaunchedEffect
+            }
+            if (variants.isEmpty()) {
+                changeFailed("На карте не нашлось маршрутов между станциями плеча.")
+                return@LaunchedEffect
+            }
+            chooseRoute = AutoFillState.ChooseRoute(variants)
+        }
         vm.state.collect { raw ->
             val p = runningPhase ?: return@collect
-            var st = raw
-            // Плечо начиналось без координат: сервер сам нашёл крайние станции и ведёт кратчайшим путём. Маршрутов может
-            // быть несколько (Лужская — СПбСМ: берегом или через Гатчину) — предложить выбор, прежде чем записывать
-            // результат; у плеча с координатами варианты спрашивает сам автоподбор, ещё до поиска станций.
-            if (st is AutoFillState.Ready && routeUnchecked) {
-                routeUnchecked = false
-                val res = try {
-                    vm.measure(
-                        listOf(st.departure.let { it.latitude to it.longitude }, st.arrival.let { it.latitude to it.longitude }),
-                        withVariants = true,
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    ServicePhaseAutoFillViewModel.MeasureResult.Failed(AutoFillFailure.SERVICE)
-                }
-                when (val variants = routeVariantsDecision(res)) {
-                    is RouteVariants.Several -> {
-                        chooseRoute = AutoFillState.ChooseRoute(variants.list)
-                        return@collect
-                    }
-                    is RouteVariants.Failed -> st = AutoFillState.Failed(variants.failure)
-                    RouteVariants.Single -> Unit
-                }
-            }
+            val st = raw
+            val routeChange = change
             val fixable = st is AutoFillState.Failed &&
                 st.failure != AutoFillFailure.STATION_NOT_FOUND && st.failure != AutoFillFailure.NO_PATH
             // Сеть, лимит, занятость сервера: плечо по скачанным участкам, как у кнопки «Определить» в блоке плеча.
-            val offline = if (fixable) {
+            // При смене маршрута — нет: выбранный путь участком не подменяется.
+            val offline = if (fixable && routeChange == null) {
                 try {
                     withContext(Dispatchers.Default) { OfflineLeg.determine(repo.cachedSections(), p.departureStation, p.arrivalStation) }
                 } catch (e: CancellationException) {
@@ -333,7 +370,7 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
             val l = latest
             // Определение начинается без действия пользователя: станции и координаты — с карты, а введённое вручную
             // расстояние плеча остаётся (как у «Найти автоматически» в редакторе плеча).
-            when (val action = legDetermineAction(st, p, offline, keepDistance = true)) {
+            when (val action = legDetermineAction(st, p, offline, keepDistance = true, changeRoute = routeChange != null)) {
                 LegDetermineAction.Wait -> Unit
                 is LegDetermineAction.Apply -> {
                     l?.onAddNames(action.stationNames)
@@ -341,27 +378,39 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
                     // по плечу уже в таком виде, иначе при следующем показе она не совпадёт.
                     val resolved = directory.resolve(action.phase)
                     l?.onUpdate(if (action.measured) LegDetermination.withSignature(resolved) else resolved)
-                    // Плечо определилось без сети — говорим, по каким данным (как панель «нет геоданных» раньше).
-                    action.note?.let { Toast.makeText(appContext, it, Toast.LENGTH_LONG).show() }
+                    // Без сети говорим, по каким данным определилось; сменился маршрут — подтверждаем: лента станций наверху уже другая.
+                    if (routeChange != null) {
+                        Toast.makeText(appContext, "Маршрут плеча изменён.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        action.note?.let { Toast.makeText(appContext, it, Toast.LENGTH_LONG).show() }
+                    }
                     MapLegAutoAttempts.mark(p.id, MapLegAutoAttempts.Outcome.APPLIED)
                     noResult = false
                     stop()
                 }
                 is LegDetermineAction.ChooseRoute -> chooseRoute = st as? AutoFillState.ChooseRoute
                 is LegDetermineAction.ClarifyStation -> clarify = action.state
-                is LegDetermineAction.FixInEditor -> {
-                    failure = action.reason
-                    pendingEditor = MapLegEditor(p, action.autoFill)
-                    refine = action
-                    noResult = true
-                    MapLegAutoAttempts.mark(p.id, MapLegAutoAttempts.Outcome.NO_RESULT)
-                    stop()
-                }
-                is LegDetermineAction.Failed -> {
-                    failure = action.message
-                    noResult = true
-                    MapLegAutoAttempts.mark(p.id, MapLegAutoAttempts.Outcome.NO_RESULT)
-                    stop()
+                is LegDetermineAction.FixInEditor, is LegDetermineAction.Failed -> if (routeChange != null) {
+                    // Сменить маршрут не вышло — плечо остаётся с прежним, редактор для этого не нужен.
+                    changeFailed(
+                        if (action is LegDetermineAction.FixInEditor) action.reason else (action as LegDetermineAction.Failed).message,
+                    )
+                } else when (action) {
+                    is LegDetermineAction.FixInEditor -> {
+                        failure = action.reason
+                        pendingEditor = MapLegEditor(p, action.autoFill)
+                        refine = action
+                        noResult = true
+                        MapLegAutoAttempts.mark(p.id, MapLegAutoAttempts.Outcome.NO_RESULT)
+                        stop()
+                    }
+                    is LegDetermineAction.Failed -> {
+                        failure = action.message
+                        noResult = true
+                        MapLegAutoAttempts.mark(p.id, MapLegAutoAttempts.Outcome.NO_RESULT)
+                        stop()
+                    }
+                    else -> Unit
                 }
             }
         }
@@ -391,6 +440,8 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
             onSelect = { pickerOpen = false; pick(it) },
             onDismiss = { pickerOpen = false },
             onCreate = { pickerOpen = false; openEditor(MapLegEditor(null, autoFill = false)) },
+            // «Сменить маршрут» — определённому плечу: обе крайние станции на карте известны, между ними ищутся другие пути.
+            onChangeRoute = phase?.takeIf(LegDetermination::canChangeRoute)?.let { p -> { pickerOpen = false; startChange(p) } },
             title = picker.pickerTitle,
         )
     }
@@ -404,22 +455,32 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
             determining.arrivalPoint?.let { it.latitude to it.longitude },
         )
         val country = latest?.country ?: "RU"
+        // «Сменить маршрут»: вариант, по которому плечо идёт сейчас, отмечен и выбран по умолчанию.
+        val current = if (change != null) LegDetermination.currentRoute(choose.variants, determining) else null
         PhaseRouteVariantsMap(
             from = determining.departureStation,
             to = determining.arrivalStation,
             variants = choose.variants,
             onSelect = { v ->
-                // Кратчайший вариант — без промежуточных точек; другой — его станции (не больше 12, равномерно).
-                val vias = if (v.id == choose.variants.first().id) emptyList()
-                else sampleVia(v.addableStations().map { it.latitude!! to it.longitude!! }, 12)
                 chooseRoute = null
-                vm.chooseRoute(vias)
+                val points = LegDetermination.routePoints(v, choose.variants)
+                when {
+                    // Снова выбран текущий маршрут — плечо остаётся как есть.
+                    current != null && choose.variants.indexOf(v) == current -> {
+                        Toast.makeText(appContext, "Это текущий маршрут — плечо не менялось.", Toast.LENGTH_SHORT).show()
+                        stop()
+                    }
+                    change != null -> start(determining, points)
+                    else -> vm.chooseRoute(points)
+                }
             },
             onDismiss = { cancelRun() },
+            currentRoute = current,
             findCustomRouteStations = { query -> vm.lookup(query, country, near, limit = STATION_SEARCH_LIMIT) },
             onBuildCustomRoute = { chosen ->
                 chooseRoute = null
-                vm.chooseRoute(chosen.map { it.latitude to it.longitude })
+                val points = chosen.map { it.latitude to it.longitude }
+                if (change != null) start(determining, points) else vm.chooseRoute(points)
             },
         )
     }

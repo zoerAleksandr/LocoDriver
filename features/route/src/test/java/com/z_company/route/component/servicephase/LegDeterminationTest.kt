@@ -13,7 +13,9 @@ import com.z_company.route.viewmodel.AutoFillFailure
 import com.z_company.route.viewmodel.AutoFillState
 import com.z_company.route.viewmodel.PhaseEnd
 import com.z_company.route.viewmodel.RouteVariant
-import com.z_company.route.viewmodel.ServicePhaseAutoFillViewModel
+import com.z_company.route.viewmodel.RouteVia
+import com.z_company.route.viewmodel.addableStations
+import com.z_company.route.viewmodel.message
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -158,31 +160,88 @@ class LegDeterminationTest {
         assertEquals("120|" + measured.coordinateSignature(), measured.measuredSignature)
     }
 
-    @Test fun legWithoutEndCoordinatesChecksOtherRoutesAfterTheServerFindsTheStations() {
-        // Координаты крайних есть: варианты маршрута спрашивает сам автоподбор, ещё до поиска станций.
-        assertFalse(LegDetermination.needsRouteChoice(leg))
-        // Крайней станции нет координат: сервер найдёт её сам и вернёт кратчайший путь — другие маршруты проверяем по ответу.
-        assertTrue(LegDetermination.needsRouteChoice(leg.copy(departurePoint = null)))
-        assertTrue(LegDetermination.needsRouteChoice(leg.copy(arrivalPoint = null)))
-        // Станция с координатами держит маршрут: проверять нечего.
-        val pinned = ServicePhaseStation(name = "Толмачёво", latitude = 59.6, longitude = 29.55)
-        assertFalse(LegDetermination.needsRouteChoice(leg.copy(departurePoint = null, intermediateStations = listOf(pinned))))
+    /** Плечо с прежним маршрутом: найденные станции берегом и свои (внесённые вручную) — на карте и вне её. */
+    private fun alongCoast(id: String, name: String, km: Double, source: ServicePhaseStationSource = ServicePhaseStationSource.OSM, kind: ServicePhaseStationKind = ServicePhaseStationKind.STATION) =
+        ServicePhaseStation(id = id, name = name, latitude = 59.0 + km / 100, longitude = 29.5, kmFromStart = km, kind = kind, source = source)
+
+    /** Ответ сервера для пути через Гатчину: станция, остановочный пункт, ещё станция. */
+    private val alongGatchina = ready.copy(
+        stations = listOf(pathStation("Старая Русса", 20.0), pathStation("47 км", 40.0, kind = "halt"), pathStation("Мшинская", 54.0)),
+    )
+
+    @Test fun routeChangeReplacesTheStationsOfTheOldRoute() {
+        val before = leg.copy(
+            intermediateStations = listOf(
+                alongCoast("osm1", "Толмачёво", 80.0),
+                // Свои станции: Мшинская и о.п. 47 км есть на новом пути, Сиверская — нет.
+                alongCoast("own1", "мшинская", 90.0, ServicePhaseStationSource.MANUAL),
+                alongCoast("own2", "47 км", 33.0, ServicePhaseStationSource.MANUAL, ServicePhaseStationKind.HALT),
+                alongCoast("own3", "Сиверская", 70.0, ServicePhaseStationSource.MANUAL),
+            ),
+        )
+        val after = LegDetermination.fromRouteChange(before, alongGatchina)
+        // По километражу нового пути; станции прежнего маршрута и свои, мимо которых новый путь не идёт, не остаются.
+        assertEquals(listOf("Старая Русса", "47 км", "мшинская"), after.intermediateStations.map { it.name })
+        assertEquals(listOf(20.0, 40.0, 54.0), after.intermediateStations.map { it.kmFromStart })
+        assertEquals(ServicePhaseStationSource.OSM, after.intermediateStations.first().source)
+        // Свои станции остаются своими: тип и координаты — как ввёл пользователь.
+        assertEquals(listOf("own2", "own1"), after.intermediateStations.mapNotNull { it.id.takeIf { id -> id.startsWith("own") } })
+        val kept = after.intermediateStations.last()
+        assertEquals(ServicePhaseStationSource.MANUAL, kept.source)
+        assertEquals(59.9, kept.latitude)
+        assertEquals(ServicePhaseStationKind.HALT, after.intermediateStations[1].kind)
+        // Расстояние — по новому пути (как у «Определить»), координаты крайних — прежние.
+        assertEquals(121, after.distance)
+        assertEquals(leg.departurePoint, after.departurePoint)
+        // Обычное определение, в отличие от смены маршрута, станции плеча не убирает.
+        val redone = LegDetermination.fromAutoFill(before, alongGatchina)
+        assertTrue(redone.intermediateStations.any { it.name == "Сиверская" })
     }
 
-    @Test fun severalRoutesAreOfferedInsteadOfTheShortestOne() {
-        val a = RouteVariant("a", 140.8, emptyList(), emptyList())
-        val b = RouteVariant("b", 165.0, emptyList(), emptyList())
-        val two = assertIs<RouteVariants.Several>(routeVariantsDecision(ServicePhaseAutoFillViewModel.MeasureResult.Ok(140.8, emptyList(), listOf(a, b))))
-        assertEquals(listOf(a, b), two.list)
-        // Путь один — путь сервера и есть маршрут плеча.
-        assertEquals(RouteVariants.Single, routeVariantsDecision(ServicePhaseAutoFillViewModel.MeasureResult.Ok(140.8, emptyList(), listOf(a))))
-        assertEquals(RouteVariants.Single, routeVariantsDecision(ServicePhaseAutoFillViewModel.MeasureResult.Ok(140.8, emptyList())))
-        assertEquals(RouteVariants.Single, routeVariantsDecision(ServicePhaseAutoFillViewModel.MeasureResult.NoPath))
+    @Test fun routeChangeOnTheMapKeepsTheDistanceEnteredByHand() {
+        val action = assertIs<LegDetermineAction.Apply>(
+            legDetermineAction(alongGatchina, leg.copy(distance = 118), null, keepDistance = true, changeRoute = true),
+        )
+        assertEquals(118, action.phase.distance)
+        assertEquals(listOf("Старая Русса", "Мшинская"), action.stationNames)
+        // Сбой сети при смене маршрута: подсказка про скачанные участки не в помощь — выбранный путь участком не подменяется.
+        val failed = assertIs<LegDetermineAction.Failed>(
+            legDetermineAction(AutoFillState.Failed(AutoFillFailure.NO_INTERNET), leg, null, changeRoute = true),
+        )
+        assertEquals(AutoFillFailure.NO_INTERNET.message(), failed.message)
     }
 
-    @Test fun uncheckedRouteIsNotAppliedSilently() {
-        // Проверить маршруты не вышло (сеть, лимит): кратчайший путь молча не записываем — это сбой определения.
-        val failed = assertIs<RouteVariants.Failed>(routeVariantsDecision(ServicePhaseAutoFillViewModel.MeasureResult.Failed(AutoFillFailure.RATE_LIMITED)))
-        assertEquals(AutoFillFailure.RATE_LIMITED, failed.failure)
+    @Test fun routeCanBeChangedOnlyForADeterminedLeg() {
+        assertFalse(LegDetermination.canChangeRoute(leg))
+        assertTrue(LegDetermination.canChangeRoute(LegDetermination.fromAutoFill(leg, ready)))
+        // Крайние станции на карте известны, а промежуточных между ними нет — маршрут всё равно можно сменить.
+        assertTrue(LegDetermination.canChangeRoute(leg.copy(measuredSignature = leg.measuredSignatureFor(0))))
+        assertFalse(LegDetermination.canChangeRoute(leg.copy(departurePoint = null)))
+    }
+
+    private fun via(name: String, km: Double) = RouteVia(name, km, null, null, 59.0 + km / 100, 29.5)
+
+    private val gatchina = RouteVariant("g", 165.0, emptyList(), listOf(via("Купчинская", 10.0), via("Верево", 90.0), via("Шоссейная", 150.0)))
+    private val coast = RouteVariant("c", 141.0, emptyList(), listOf(via("Стрельна", 10.0), via("Калище", 110.0)))
+    private val gorelovo = RouteVariant("h", 167.0, emptyList(), listOf(via("Горелово", 10.0)))
+
+    @Test fun currentRouteIsTheVariantThatSharesMostLegStations() {
+        val variants = listOf(coast, gatchina, gorelovo)
+        val byGatchina = leg.copy(intermediateStations = listOf(alongCoast("a", "Верево", 90.0), alongCoast("b", "Шоссейная", 150.0)))
+        assertEquals(1, LegDetermination.currentRoute(variants, byGatchina))
+        // Нет ни одной общей станции — неизвестно, по какому варианту идёт плечо.
+        assertNull(LegDetermination.currentRoute(variants, leg))
+        // По одному совпадению у двух вариантов — кратчайший из них (первый в списке).
+        val both = leg.copy(intermediateStations = listOf(alongCoast("a", "Верево", 90.0), alongCoast("b", "Горелово", 5.0)))
+        assertEquals(1, LegDetermination.currentRoute(variants, both))
+    }
+
+    @Test fun chosenRouteSendsItsStationsExceptForTheShortestOne() {
+        // Кратчайший вариант — путь сервера без промежуточных точек; другой — его станции по порядку.
+        assertEquals(emptyList<Pair<Double, Double>>(), LegDetermination.routePoints(coast, listOf(coast, gatchina, gorelovo)))
+        assertEquals(
+            gatchina.addableStations().map { it.latitude!! to it.longitude!! },
+            LegDetermination.routePoints(gatchina, listOf(coast, gatchina, gorelovo)),
+        )
     }
 }

@@ -138,6 +138,39 @@ internal fun reverseRouteResponse(reverse: RouteLengthResponse): RouteLengthResp
 }
 
 /**
+ * Крайние станции без координат, и станций с координатами нет: сервер найдёт крайние сам и вернёт кратчайший путь.
+ * Другие маршруты между найденными станциями проверяются по его ответу — до того, как результат уйдёт в плечо.
+ * (С координатами обеих крайних варианты запрашиваются до поиска станций.)
+ */
+internal fun routeCheckNeeded(
+    pickRoute: Boolean,
+    viaPoints: List<Pair<Double, Double>>,
+    departurePoint: Pair<Double, Double>?,
+    arrivalPoint: Pair<Double, Double>?,
+): Boolean = pickRoute && viaPoints.isEmpty() && (departurePoint == null || arrivalPoint == null)
+
+/** Решение по проверке маршрутов, когда крайние станции нашёл сам сервер (чистая логика, без запросов). */
+internal sealed interface UncheckedRoute {
+    /** Путь один (или измерить его иначе не вышло — «путь не найден»): путь сервера и есть маршрут плеча. */
+    data object Keep : UncheckedRoute
+
+    /** Несколько путей — выбрать маршрут (экран вариантов, как в справочнике плеча). */
+    class Choose(val variants: List<RouteVariant>) : UncheckedRoute
+
+    /** Проверить не удалось: путь сервера молча не применяем — это сбой определения ([failure]). */
+    class Failed(val failure: AutoFillFailure) : UncheckedRoute
+}
+
+/** [result] — ответ на запрос вариантов маршрута между крайними станциями, найденными сервером (см. [routeCheckNeeded]). */
+internal fun uncheckedRoute(result: ServicePhaseAutoFillViewModel.MeasureResult): UncheckedRoute = when (result) {
+    is ServicePhaseAutoFillViewModel.MeasureResult.Ok ->
+        if (result.variants.size > 1) UncheckedRoute.Choose(result.variants) else UncheckedRoute.Keep
+    // Путь между станциями есть (сервер только что нашёл его), просто измерить его иначе не вышло.
+    ServicePhaseAutoFillViewModel.MeasureResult.NoPath -> UncheckedRoute.Keep
+    is ServicePhaseAutoFillViewModel.MeasureResult.Failed -> UncheckedRoute.Failed(result.failure)
+}
+
+/**
  * Автоподбор промежуточных станций плеча: сервер (`/v1/service_phase/stations/suggest`)
  * ищет крайние станции и путь по OSM. Выбор неоднозначной станции запоминается
  * osmId и уходит в повторный запрос. Таймаут — 30 с (SCREEN_SPECS §6.6).
@@ -152,6 +185,12 @@ class ServicePhaseAutoFillViewModel : ViewModel(), KoinComponent {
 
     private var job: Job? = null
     private var request: ServicePhaseSuggestRequest? = null
+
+    /**
+     * Крайние станции без координат (и станций с координатами нет): сервер найдёт крайние сам и вернёт кратчайший путь.
+     * Другие маршруты проверяются по его ответу — путь не выбирается за пользователя молча (до выбора или сбоя проверки).
+     */
+    private var routeUnchecked = false
 
     fun start(
         departure: String,
@@ -176,15 +215,25 @@ class ServicePhaseAutoFillViewModel : ViewModel(), KoinComponent {
             arrivalPoint = arrivalPoint?.let { (lat, lon) -> LatLon(lat, lon) },
             viaPoints = viaPoints.map { (lat, lon) -> LatLon(lat, lon) },
         )
+        routeUnchecked = routeCheckNeeded(pickRoute, viaPoints, departurePoint, arrivalPoint)
         if (pickRoute && viaPoints.isEmpty() && departurePoint != null && arrivalPoint != null) {
             // Варианты пути между крайними станциями: больше одного — выбор маршрута, иначе сразу подбор.
             job?.cancel()
             job = viewModelScope.launch {
                 _state.value = AutoFillState.Loading(0)
-                val res = measure(listOf(departurePoint, arrivalPoint), withVariants = true) as? MeasureResult.Ok
-                val variants = res?.variants.orEmpty()
-                if (variants.size > 1) _state.value = AutoFillState.ChooseRoute(variants)
-                else run()
+                when (val res = measure(listOf(departurePoint, arrivalPoint), withVariants = true)) {
+                    is MeasureResult.Ok -> if (res.variants.size > 1) {
+                        _state.value = AutoFillState.ChooseRoute(res.variants)
+                        return@launch
+                    }
+                    // Проверить маршруты не вышло (сеть, лимит) — сбой с повтором: кратчайший путь молча не берём.
+                    is MeasureResult.Failed -> {
+                        _state.value = AutoFillState.Failed(res.failure)
+                        return@launch
+                    }
+                    MeasureResult.NoPath -> Unit
+                }
+                run()
             }
             return
         }
@@ -195,6 +244,8 @@ class ServicePhaseAutoFillViewModel : ViewModel(), KoinComponent {
     fun chooseRoute(vias: List<Pair<Double, Double>>) {
         val r = request ?: return
         request = r.copy(viaPoints = vias.map { (lat, lon) -> LatLon(lat, lon) })
+        // Маршрут выбран (в том числе кратчайший) — предлагать выбор снова не нужно.
+        routeUnchecked = false
         run()
     }
 
@@ -248,9 +299,25 @@ class ServicePhaseAutoFillViewModel : ViewModel(), KoinComponent {
                 "ok" -> {
                     val dep = result.departure
                     val arr = result.arrival
-                    if (dep != null && arr != null) {
-                        AutoFillState.Ready(dep, arr, result.lengthKm ?: 0.0, result.stations)
-                    } else AutoFillState.Failed(AutoFillFailure.SERVICE)
+                    if (dep == null || arr == null) {
+                        AutoFillState.Failed(AutoFillFailure.SERVICE)
+                    } else {
+                        val ready = AutoFillState.Ready(dep, arr, result.lengthKm ?: 0.0, result.stations)
+                        // Крайние станции искал сам сервер: путь мог быть не единственным — проверяем, прежде чем отдать результат.
+                        if (!routeUnchecked || r.viaPoints.isNotEmpty()) {
+                            ready
+                        } else {
+                            val points = listOf(dep.latitude to dep.longitude, arr.latitude to arr.longitude)
+                            when (val check = uncheckedRoute(measure(points, withVariants = true))) {
+                                is UncheckedRoute.Choose -> AutoFillState.ChooseRoute(check.variants)
+                                is UncheckedRoute.Failed -> AutoFillState.Failed(check.failure)
+                                UncheckedRoute.Keep -> {
+                                    routeUnchecked = false
+                                    ready
+                                }
+                            }
+                        }
+                    }
                 }
                 "ambiguous" -> AutoFillState.Choose(
                     end, result.name ?: "", markSimilarCandidates(result.name.orEmpty(), result.candidates),

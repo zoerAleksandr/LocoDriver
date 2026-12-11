@@ -30,7 +30,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -359,7 +361,8 @@ internal fun LegRow(title: String?, onSelectLeg: () -> Unit, modifier: Modifier 
 /**
  * Компактный выбор плеча прямо на карте поезда (SCREEN_SPECS §6.9, «Выбор плеча на карте»): те же плечи, что в окне
  * «Плечи» в «Поезде». Новое плечо создаётся здесь же ([onCreate]; без него — только подсказка, где создать): плеч нет —
- * кнопка «Создать плечо», есть — та же строка в конце списка.
+ * кнопка «Создать плечо», есть — та же строка в конце списка. Выбранному определённому плечу — «Сменить маршрут»
+ * ([onChangeRoute], над списком).
  */
 @Composable
 internal fun LegPickerDialog(
@@ -370,10 +373,31 @@ internal fun LegPickerDialog(
     /** Создать новое плечо — редактор открывается поверх карты; null — здесь создать нельзя. */
     onCreate: (() -> Unit)? = null,
     title: String = "Плечо поезда",
+    /** Сменить маршрут плеча, которое карта показывает сейчас (оно выбрано и определено); null — нельзя. */
+    onChangeRoute: (() -> Unit)? = null,
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         WarningPanel(widthFraction = 0.9f, fill = false) {
             Text(title, style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+            // Относится к плечу, с чипа которого открыто окно, — поэтому над списком, а не строкой в нём.
+            if (onChangeRoute != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .background(Pst.surface, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button, onClickLabel = "Сменить маршрут", onClick = onChangeRoute)
+                        .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PstIcon(PstIcons.Swap, 18.dp, Pst.accent)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text("Сменить маршрут", style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.accent)
+                        Text("Те же станции, другой путь", style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
+                    }
+                    PstIcon(PstIcons.ChevronRight, 18.dp, Pst.textFaint)
+                }
+            }
             if (phases.isEmpty()) {
                 Text(
                     if (onCreate != null) "Плеч пока нет. Создайте плечо — и оно появится на карте."

@@ -123,6 +123,8 @@ internal fun PhaseRouteVariantsMap(
     previewChosen: List<OsmStationCandidate>? = null,
     /** Сообщить разработчику, что путь через выбранные станции не проложить (кнопка под ошибкой пути); null — нет кнопки. */
     onReportNoPath: ((List<OsmStationCandidate>) -> Unit)? = null,
+    /** Вариант, по которому плечо идёт сейчас («Сменить маршрут» на карте поезда): отмечен в карточке и выбран по умолчанию. */
+    currentRoute: Int? = null,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -134,7 +136,7 @@ internal fun PhaseRouteVariantsMap(
         remember { MapLibre.getInstance(context); true }
         val density = context.resources.displayMetrics.density
         var map by remember { mutableStateOf<MapLibreMap?>(null) }
-        var selected by remember { mutableStateOf(0) }
+        var selected by remember { mutableStateOf(currentRoute ?: 0) }
         var styleReady by remember { mutableStateOf(false) }
         var locationDenied by remember { mutableStateOf(false) }
         var customMode by remember { mutableStateOf(initialCustom != null) }
@@ -552,6 +554,8 @@ internal fun PhaseRouteVariantsMap(
                                     color = variantComposeColor(i),
                                     selected = i == selected,
                                     field = field,
+                                    // Карточка текущего маршрута чуть выше остальных — подпись «сейчас на карте».
+                                    currentRoute = i == currentRoute,
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
                                 ) { selected = i }
                             }
@@ -594,7 +598,7 @@ private fun RoundMapButton(panel: Color, description: String, onClick: () -> Uni
     ) { content() }
 }
 
-/** Карточка варианта: цветная точка, «через …» жирным, километраж серым внизу; выбранная — рамка цвета линии. */
+/** Карточка варианта: цветная точка, «через …» жирным, километраж серым внизу; выбранная — рамка цвета линии; текущая — с подписью «сейчас на карте». */
 @Composable
 private fun VariantChip(
     title: String,
@@ -602,6 +606,7 @@ private fun VariantChip(
     color: Color,
     selected: Boolean,
     field: Color,
+    currentRoute: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -624,6 +629,14 @@ private fun VariantChip(
             maxLines = 4,
             overflow = TextOverflow.Ellipsis,
         )
+        if (currentRoute) {
+            Text(
+                text = "сейчас на карте",
+                style = Pst.sans.copy(fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium),
+                color = color,
+                maxLines = 1,
+            )
+        }
         Spacer(Modifier.weight(1f))
         Text(distance, style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 14.4.sp), color = Pst.textMuted, maxLines = 1)
     }
