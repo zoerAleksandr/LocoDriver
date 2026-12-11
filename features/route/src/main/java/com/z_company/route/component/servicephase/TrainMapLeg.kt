@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,6 +36,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.z_company.core.ui.component.LoadingSphere
 import com.z_company.domain.entities.setting.ServicePhase
 import com.z_company.domain.track.OfflineLeg
+import com.z_company.domain.track.SectionProfile
 import com.z_company.domain.use_cases.StationDirectoryUseCase
 import com.z_company.repository.remote_rest.tracks.SectionProfileRepository
 import com.z_company.route.component.AppAlertDialog
@@ -46,6 +48,7 @@ import com.z_company.route.viewmodel.ServicePhaseAutoFillViewModel
 import com.z_company.route.viewmodel.message
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
@@ -69,6 +72,12 @@ internal class LegPicker(
     val deleteStationName: (String) -> Unit = {},
     /** Заголовок окна выбора («Плечо поезда» — когда плечо выбирается поезду, «Плечо на карте» — карте без поезда). */
     val pickerTitle: String = "Плечо поезда",
+    /**
+     * Показать выбранный на перегоне участок (карта без поезда): [id] участка и плечо, если выбран вариант с плечом (иначе null) -
+     * экран сам запоминает выбор и связывает участок с плечом. null — участок показывает сама карта ([rememberMapLeg]):
+     * она запоминает его и выбирает плечо (вариант без плеча на карте поезда выбранное плечо не меняет).
+     */
+    val pickSection: ((id: String, leg: ServicePhase?) -> Unit)? = null,
 )
 
 /**
@@ -107,6 +116,13 @@ internal sealed interface MapLegBlock {
      * [onDismiss] — закрыть блок, чтобы наверху снова был блок станций.
      */
     class Unresolved(val message: String?, val onRetry: () -> Unit, val onEditor: (() -> Unit)?, val onDismiss: () -> Unit) : MapLegBlock
+
+    /**
+     * На перегоне несколько участков, а плеча нет (нет ни поезда с плечом, ни самого поезда): приложение само не выбирает,
+     * какой показать, — [candidates] предлагают выбрать. Нажатие на блок открывает окно выбора (SCREEN_SPECS §6.9,
+     * «Выбор участка на карте»).
+     */
+    class ChooseSection(val candidates: List<SectionChoice>) : MapLegBlock
 }
 
 /** Плечо выбранной карты: блок наверху и действия с ним (см. [rememberMapLeg]). */
@@ -125,12 +141,16 @@ internal class MapLeg internal constructor(
     val cancel: () -> Unit,
     /** Закрыть блок с причиной: наверху снова блок станций, до новой попытки или выбора плеча. */
     val dismiss: () -> Unit,
+    /** На перегоне несколько участков, а плеча нет: предложить выбрать (null — участок известен или выбирается сам). */
+    val sectionChoice: List<SectionChoice>? = null,
 ) {
     /** [covered] — причину уже объясняет нижняя панель «У плеча нет геоданных» (тогда наверху обычный блок). */
     fun block(covered: Boolean): MapLegBlock? = when {
-        noLeg -> MapLegBlock.Invite
         running -> MapLegBlock.Loading
         unresolved && !covered -> MapLegBlock.Unresolved(failure, start, openEditor, dismiss)
+        // Без участка на этом перегоне профиль не показать: выбор участка важнее приглашения выбрать плечо.
+        sectionChoice != null -> MapLegBlock.ChooseSection(sectionChoice)
+        noLeg -> MapLegBlock.Invite
         else -> null
     }
 }
@@ -195,9 +215,23 @@ private enum class RouteChange { Variants, Along }
  *
  * [blocked] — поверх карты открыта экскурсия: определение ждёт её закрытия. [ready] — плечи ещё загружаются (карта без
  * поезда): неизвестно, выбрано ли запомненное плечо, поэтому блок «Плечо не выбрано» не показывается.
+ *
+ * Выбор участка на перегоне, где таких несколько, а плеча нет (11.12.2026): [sectionChoice] — участки, которые карта должна
+ * предложить (модель профиля); окно выбора открывается тем же блоком и чипом, участки перегона в нём — первая группа
+ * ([sectionsAtPosition] считается при открытии окна), показ выбранного — [chooseSection].
  */
 @Composable
-internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean, ready: Boolean = true): MapLeg? {
+internal fun rememberMapLeg(
+    leg: LegContext?,
+    enabled: Boolean,
+    blocked: Boolean,
+    ready: Boolean = true,
+    sectionChoice: List<SectionChoice>? = null,
+    sectionsAtPosition: suspend () -> List<Pair<SectionChoice, SectionProfile>> = { emptyList() },
+    chooseSection: (String) -> Unit = {},
+    /** Участок, который карта показывает без плеча (для отметки в окне выбора); null — плеча нет и участок не выбран или показывается плечо. */
+    shownSectionId: String? = null,
+): MapLeg? {
     val ctx = leg ?: return null
     val picker = ctx.picker ?: return null
     if (!enabled) return null
@@ -208,8 +242,11 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
     val repo: SectionProfileRepository = koinInject()
     val directory: StationDirectoryUseCase = koinInject()
     val appContext = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var pickerOpen by remember { mutableStateOf(false) }
+    /** Участки перегона в окне выбора: считаются по положению на момент открытия окна. */
+    var sectionOptions by remember { mutableStateOf<List<SectionOption>>(emptyList()) }
     var editor by remember { mutableStateOf<MapLegEditor?>(null) }
     // Сохранённое в редакторе новое плечо: выбирается для карты, когда редактор закрывается.
     var created by remember { mutableStateOf<ServicePhase?>(null) }
@@ -298,15 +335,51 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
         editor = e
     }
 
-    /** Явный выбор плеча: определение начинается заново, даже если раньше оно не получилось. */
-    fun pick(p: ServicePhase) {
-        MapLegAutoAttempts.forget(p.id)
+    /** Явный выбор плеча: прошлое решение и результат не учитываются — определение начинается заново. */
+    fun resetForPick(id: String) {
+        MapLegAutoAttempts.forget(id)
         failure = null
         pendingEditor = null
         dismissed = false
         noResult = false
         pickTick++
+    }
+
+    fun pick(p: ServicePhase) {
+        resetForPick(p.id)
         currentPicker.pick(p)
+    }
+
+    /** Окно выбора: открывается сразу, а участки перегона (первая группа списка) считаются по положению в фоне. */
+    fun openPicker() {
+        pickerOpen = true
+        val legs = currentPicker.phases()
+        scope.launch {
+            val sections = try {
+                sectionsAtPosition()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val options = withContext(Dispatchers.Default) { sectionOptions(sections, legs) }
+            if (pickerOpen) sectionOptions = options
+        }
+    }
+
+    /** Выбран участок перегона: показать его (и запомнить); с плечом — выбирается это плечо, без плеча — выбор плеча снимается. */
+    fun pickSection(option: SectionOption) {
+        val leg = option.leg
+        chooseSection(option.section.id)
+        val own = currentPicker.pickSection
+        if (own != null) {
+            // Экран сам связывает участок с плечом и запоминает выбор (карта без поезда).
+            leg?.let { resetForPick(it.id) }
+            own(option.section.id, leg)
+        } else {
+            // Вариант без плеча показанное плечо поезда не трогает: участок на карте поезда выбирают только для просмотра.
+            leg?.let { pick(it) }
+        }
     }
 
     val phase = ctx.phase
@@ -422,7 +495,7 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
             phase = ctx.phase,
             country = ctx.country,
             endNames = ctx.endNames,
-            onSelect = { pickerOpen = true },
+            onSelect = { openPicker() },
             onUpdate = ctx.onUpdate,
             onAddNames = ctx.onAddNames,
             onOpenEditor = { openEditor(MapLegEditor(latest?.phase, autoFill = true)) },
@@ -443,6 +516,10 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
             // «Сменить маршрут» — определённому плечу: обе крайние станции на карте известны, между ними ищутся другие пути.
             onChangeRoute = phase?.takeIf(LegDetermination::canChangeRoute)?.let { p -> { pickerOpen = false; startChange(p) } },
             title = picker.pickerTitle,
+            // Участки перегона — первая группа списка: на перегоне их несколько, и без плеча карта сама не выбирает.
+            sections = sectionOptions,
+            onPickSection = { pickerOpen = false; pickSection(it) },
+            selectedSectionId = shownSectionId.takeIf { phase == null },
         )
     }
 
@@ -544,6 +621,7 @@ internal fun rememberMapLeg(leg: LegContext?, enabled: Boolean, blocked: Boolean
         openEditor = pending?.let { e -> { openEditor(e) } },
         cancel = { cancelRun() },
         dismiss = { dismissed = true },
+        sectionChoice = sectionChoice,
     )
 }
 
@@ -602,6 +680,31 @@ internal fun MapLegBlockView(
             PstButton("Отмена", onCancel, kind = PstButtonKind.TEXT, height = 36.dp, fontSize = 13)
         }
 
+        // На перегоне разные участки, а плеча нет: карта не выбирает сама - пользователь выбирает из списка.
+        is MapLegBlock.ChooseSection -> Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .shadow(4.dp, RoundedCornerShape(16.dp))
+                .background(Pst.surface, RoundedCornerShape(16.dp))
+                .clickable(onClickLabel = "Выбрать участок", onClick = onPick)
+                .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(Modifier.size(32.dp).background(Pst.accentSoft, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                PstIcon(PstIcons.SpeedChart, 18.dp, Pst.accent)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("Выберите участок", style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+                Text(
+                    "На этом перегоне ${sectionsCount(block.candidates.size)} — какой показать?",
+                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            PstIcon(PstIcons.ChevronRight, 18.dp, Pst.textFaint)
+        }
+
         // Две строки: заголовок с «Закрыть» (как у панели «У плеча нет геоданных»), под ним — причина и действие.
         is MapLegBlock.Unresolved -> Column(
             modifier = modifier
@@ -642,9 +745,16 @@ internal fun MapLegBlockView(
     }
 }
 
+/** «1 участок», «2 участка», «5 участков». */
+internal fun sectionsCount(n: Int): String = "$n " + when {
+    n % 10 == 1 && n % 100 != 11 -> "участок"
+    n % 10 in 2..4 && n % 100 !in 12..14 -> "участка"
+    else -> "участков"
+}
+
 /**
- * Чип выбранного плеча — под индикатором GPS: какое плечо показывает карта. Нажатие — окно выбора плеча (сменить
- * или создать новое), то же, что открывает блок «Плечо не выбрано».
+ * Чип того, что показывает карта, — справа под кнопкой «Цель»: название плеча, а без плеча — участка. Нажатие — окно выбора
+ * (сменить плечо или создать новое, выбрать участок перегона), то же, что открывает блок «Плечо не выбрано».
  */
 @Composable
 internal fun MapLegChip(title: String, onClick: () -> Unit, modifier: Modifier = Modifier) {

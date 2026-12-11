@@ -179,6 +179,7 @@ private fun emptyBase(model: ProfileModel): String = when (model.emptyReason) {
         else "Для этого места профиль пока не собран. Данные профиля собираются — скоро он появится."
     ProfileEmpty.NEED_LOGIN -> "Профиль пути доступен после входа в аккаунт. Войдите в приложение (Профиль) — участки загрузятся."
     ProfileEmpty.OFF_RAILS -> "Вы находитесь вне путей."
+    ProfileEmpty.CHOOSE_SECTION -> "На этом перегоне несколько участков. Выберите, какой показать."
     ProfileEmpty.NO_DATA -> "Для участка «${model.section?.name.orEmpty()}» данные профиля собираются. Скоро профиль появится."
     ProfileEmpty.TRACK_CHOICE -> when {
         model.trackChoiceView == null -> "Не удалось определить путь по местоположению."
@@ -593,6 +594,8 @@ internal fun ProfileStrip(
     onExpand: () -> Unit,
     speedReady: Boolean,
     modifier: Modifier = Modifier,
+    /** На перегоне несколько участков, а плеча нет: нажатие на полосу открывает выбор участка; null - выбрать на этом экране нечем. */
+    onChooseSection: (() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
@@ -606,10 +609,14 @@ internal fun ProfileStrip(
         val live = model.live
         val reason = model.emptyReason
         val stripWindow = live?.let { model.stripWindow(it, STRIP_BEHIND_KM + STRIP_AHEAD_KM) }
+        val chooseSection = reason == ProfileEmpty.CHOOSE_SECTION && onChooseSection != null
         Column(
             Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp)
-                .clickable(enabled = (reason == null && live != null) || model.partialLegCoverage.isNotEmpty(),
-                    onClickLabel = "Профиль пути на весь экран", onClick = onExpand),
+                .clickable(
+                    enabled = chooseSection || (reason == null && live != null) || model.partialLegCoverage.isNotEmpty(),
+                    onClickLabel = if (chooseSection) "Выбрать участок" else "Профиль пути на весь экран",
+                    onClick = { if (chooseSection) onChooseSection?.invoke() else onExpand() },
+                ),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             AlternativeTrackChoices(model)
@@ -631,7 +638,11 @@ internal fun ProfileStrip(
                 ProfileChart(model, stripWindow ?: model.stripWindow(live, STRIP_BEHIND_KM + STRIP_AHEAD_KM), detailed = false, modifier = Modifier.weight(1f).fillMaxWidth())
             } else {
                 Text("ПРОФИЛЬ ПУТИ", style = Pst.mono.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = Pst.textMuted)
-                val message = if (model.partialLegCoverage.isEmpty()) emptyText(model) else "Покрытие плеча по перегонам"
+                val message = when {
+                    model.partialLegCoverage.isNotEmpty() -> "Покрытие плеча по перегонам"
+                    chooseSection -> "На этом перегоне несколько участков. Нажмите, чтобы выбрать, какой показать."
+                    else -> emptyText(model)
+                }
                 Text(message, style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 15.sp), color = Pst.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     modifier = if (reason == ProfileEmpty.TRACK_UNAVAILABLE) Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(6.dp)).padding(4.dp) else Modifier)
             }

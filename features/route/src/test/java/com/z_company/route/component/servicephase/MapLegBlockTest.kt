@@ -22,6 +22,9 @@ class MapLegBlockTest {
 
     private val noop: () -> Unit = {}
 
+    /** На перегоне разные участки, а плеча нет: карта предлагает выбрать (11.12.2026). */
+    private val stretch = listOf(SectionChoice("luga", "Лужская — Луга"), SectionChoice("b4d0", "Лужская — Будогощь"))
+
     private fun mapLeg(
         noLeg: Boolean = false,
         unresolved: Boolean = false,
@@ -29,6 +32,7 @@ class MapLegBlockTest {
         failure: String? = null,
         editor: (() -> Unit)? = null,
         dismiss: () -> Unit = noop,
+        sectionChoice: List<SectionChoice>? = null,
     ) =
         MapLeg(
             context = mapLegContext(
@@ -45,7 +49,29 @@ class MapLegBlockTest {
             openEditor = editor,
             cancel = noop,
             dismiss = dismiss,
+            sectionChoice = sectionChoice,
         )
+
+    @Test fun severalSectionsOfTheStretchWithoutALegAreOfferedInsteadOfTheLegInvite() {
+        val block = assertIs<MapLegBlock.ChooseSection>(mapLeg(noLeg = true, sectionChoice = stretch).block(covered = false))
+        assertEquals(stretch, block.candidates)
+        // Закрытая панель «У плеча нет геоданных» на него не влияет - плеча нет.
+        assertEquals(stretch, assertIs<MapLegBlock.ChooseSection>(mapLeg(noLeg = true, sectionChoice = stretch).block(covered = true)).candidates)
+    }
+
+    @Test fun sectionChoiceYieldsToLegDeterminationAndItsFailure() {
+        // Плечо выбрано и определяется: без участка перегона не обойтись только когда плеча нет.
+        assertSame(MapLegBlock.Loading, mapLeg(running = true, sectionChoice = stretch).block(covered = false))
+        assertIs<MapLegBlock.Unresolved>(mapLeg(unresolved = true, failure = "нет сети", sectionChoice = stretch).block(covered = false))
+    }
+
+    @Test fun sectionCountIsWrittenInRussian() {
+        assertEquals("1 участок", sectionsCount(1))
+        assertEquals("2 участка", sectionsCount(2))
+        assertEquals("5 участков", sectionsCount(5))
+        assertEquals("11 участков", sectionsCount(11))
+        assertEquals("21 участок", sectionsCount(21))
+    }
 
     @Test fun withoutLegTheBlockInvitesToChooseIt() {
         assertSame(MapLegBlock.Invite, mapLeg(noLeg = true).block(covered = false))

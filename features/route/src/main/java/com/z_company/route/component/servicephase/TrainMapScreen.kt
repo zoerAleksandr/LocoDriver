@@ -252,6 +252,10 @@ internal fun TrainMapScreen(
     leg: LegContext? = null,
     /** Плечи ещё загружаются (карта без поезда): неизвестно, выбрано ли запомненное плечо — блок «Плечо не выбрано» не показывается. */
     legReady: Boolean = true,
+    /** Карта без поезда: участок, выбранный на перегоне раньше и восстановленный по памяти (экран, открывший карту, проверил, что поезд в его пределах). */
+    chosenSectionId: String? = null,
+    /** Карта без поезда: выбранный участок держит и показанное плечо - важнее правила о самом свежем участке плеча. */
+    chosenSectionHoldsLeg: Boolean = false,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -321,6 +325,10 @@ internal fun TrainMapScreen(
             stops, selectedProfileTrain, fixReceivedAtMs = profileFix?.receivedAtMs,
             legEnds = leg?.endNames,
             workPeriod = profileWorkPeriod,
+            // Без плеча участок на перегоне с несколькими участками карта предлагает выбрать; в просмотре трека выбрать нечем.
+            chosenSectionId = chosenSectionId,
+            chosenSectionHoldsLeg = chosenSectionHoldsLeg,
+            askSectionChoice = !viewOnly,
         )
         val profileSpeedReady = profileTrainReady && (profileTrainId == null || selectedProfileTrain != null) &&
             profileModel.train == selectedProfileTrain && !profileModel.awaitingSpeedCertificate
@@ -362,7 +370,18 @@ internal fun TrainMapScreen(
         // Плечо на карте (§6.9, «Выбор плеча на карте»): выбор прямо на карте, редактор поверх карты и автоматическое
         // определение станций. Пока идёт экскурсия по экрану, определение не начинаем. legCtx — то же плечо для экранов
         // под картой: у него выбор плеча и редактор возвращают на эту карту.
-        val mapLeg = rememberMapLeg(leg, enabled = !viewOnly, blocked = mapHintsOpen, ready = legReady)
+        val mapLeg = rememberMapLeg(
+            leg, enabled = !viewOnly, blocked = mapHintsOpen, ready = legReady,
+            // Выбор участка на перегоне, где таких несколько, а плеча нет (§6.9, «Выбор участка на карте»): список дают
+            // участки перегона по положению, выбранный показывается и запоминается на устройстве.
+            sectionChoice = profileModel.sectionChoice,
+            sectionsAtPosition = { profileModel.sectionsAtPosition() },
+            chooseSection = { id ->
+                TrainMapPrefs.setChosenSectionId(context, id)
+                profileModel.chooseSection(id)
+            },
+            shownSectionId = profileModel.section?.id,
+        )
         val legCtx: LegContext? = mapLeg?.context ?: leg
         // У плеча нет координат крайних станций (так у всех, кто обновился с версии без геоданных плеч): определяем плечо целиком.
         val geoPhase = legCtx?.takeIf { it.title != null }?.phase?.takeIf { it.departurePoint == null || it.arrivalPoint == null }
@@ -1903,7 +1922,8 @@ internal fun TrainMapScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Блок плеча — на месте блока станций, когда плечо не выбрано, определяется или не определилось
-                // (§6.9, «Выбор плеча на карте»). Иначе — ряд: блок «Следующая / Конечная» (только когда позиция на пути
+                // (§6.9, «Выбор плеча на карте»), а также когда на перегоне несколько участков, а плеча нет — «Выберите участок»
+                // (§6.9, «Выбор участка на карте»). Иначе — ряд: блок «Следующая / Конечная» (только когда позиция на пути
                 // следования, не дальше 50 м от линии) и кнопка «Цель».
                 val legBlock = mapLeg?.block(covered = geoPanelOwns)
                 if (legBlock != null) {
@@ -1941,6 +1961,15 @@ internal fun TrainMapScreen(
                         }
                     }
                 }
+                // Чип того, что показывает карта, — справа под «Цель» (§6.9, «Чип плеча»): название плеча, а без плеча —
+                // участка. Нажатие — окно выбора (сменить плечо, создать новое, выбрать участок перегона).
+                val shownLegTitle = mapLeg?.context?.title
+                val shownTitle = shownLegTitle ?: mapLeg?.let { profileModel.section?.name }
+                if (mapLeg != null && shownTitle != null) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        MapLegChip(title = shownTitle, onClick = mapLeg.context.onSelect)
+                    }
+                }
                 Column(Modifier.padding(end = 60.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (offNow) {
                     Text(
@@ -1964,9 +1993,6 @@ internal fun TrainMapScreen(
                             .background(Pst.surface, RoundedCornerShape(16.dp)),
                     ) { com.z_company.route.autorecord.GnssSignalIndicator(quality = gnss, labelColor = Pst.textMuted) }
                 }
-                // Чип выбранного плеча: какое плечо показывает карта; нажатие — окно выбора (сменить плечо или создать
-                // новое), то же, что у блока «Плечо не выбрано» (§6.9, «Выбор плеча на карте»).
-                mapLeg?.let { m -> m.context.title?.let { legTitle -> MapLegChip(title = legTitle, onClick = m.context.onSelect) } }
                 selection?.let { sel ->
                     Column(
                         modifier = Modifier
@@ -2204,6 +2230,8 @@ internal fun TrainMapScreen(
                             onHide = { TrainMapPrefs.setProfileVisible(context, false) },
                             onExpand = { showProfileFull = true },
                             speedReady = profileSpeedReady,
+                            // «Выберите участок» на полосе - то же окно выбора, что блок и чип наверху (кроме просмотра трека).
+                            onChooseSection = mapLeg?.let { m -> { m.context.onSelect() } },
                             modifier = Modifier.coachAnchor(tourAnchors.getValue(com.z_company.domain.onboarding.MapTourStep.PROFILE)),
                         )
                     } else {
