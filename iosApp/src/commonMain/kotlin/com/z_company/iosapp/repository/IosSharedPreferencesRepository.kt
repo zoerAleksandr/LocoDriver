@@ -60,6 +60,9 @@ class IosSharedPreferencesRepository : SharedPreferencesRepositories {
             workScheduleJson.decodeFromString(WorkScheduleProfile.serializer(), raw)
         }.getOrElse { WorkScheduleProfile.standard() }
     }
+    override fun isLocoLengthPrefilled(): Boolean = udBool("locoLengthPrefilled", false)
+    override fun setLocoLengthPrefilled(value: Boolean) = udSetBool("locoLengthPrefilled", value)
+
     override fun getWorkScheduleProfile(): WorkScheduleProfile = workScheduleProfileState.value
     override fun getWorkScheduleProfileFlow(): StateFlow<WorkScheduleProfile> = workScheduleProfileState
     override fun setWorkScheduleProfile(profile: WorkScheduleProfile) {
