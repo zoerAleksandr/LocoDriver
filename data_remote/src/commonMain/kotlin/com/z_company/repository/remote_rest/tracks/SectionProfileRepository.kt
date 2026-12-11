@@ -22,6 +22,7 @@ import com.z_company.domain.track.SectionBrakeTest
 import com.z_company.domain.track.SectionCrossing
 import com.z_company.domain.track.SectionGraph
 import com.z_company.domain.track.SectionProfile
+import com.z_company.domain.track.VirtualSection
 import com.z_company.domain.track.SectionStation
 import com.z_company.domain.track.SectionSummary
 import com.z_company.domain.track.SignalDirectionRange
@@ -74,6 +75,14 @@ enum class OfflineDownloadResult { OK, RATE_LIMITED, DEVICE_REJECTED, NOT_AVAILA
 
 /** Сохранённый на телефоне участок: версия, хэш оси и размер файла. */
 data class OfflineSectionInfo(val updatedAt: Double, val axisHash: String, val bytes: Long)
+
+data class AdvisorCoveredSpan(
+    val fromStation: String,
+    val toStation: String,
+    val hasPublishedPath: Boolean,
+    val profile: SectionProfile?,
+    val ownerVersions: Map<String, Long> = emptyMap(),
+)
 
 /**
  * Профили участков советника для экрана «Профиль пути»: список участков и полный участок (ось, профиль, километраж, станции).
@@ -215,12 +224,18 @@ class SectionProfileRepository(
      * Граф стыков и развилок (топология участков для плеча через несколько участков). Сеть - не чаще [GRAPH_REFRESH_MIN];
      * сбой сети или старый сервер без эндпоинта - кэш памяти/диска. null - графа нет (старый сервер, ничего не сохранено).
      */
-    suspend fun graph(refresh: Boolean = true): SectionGraph? {
+    suspend fun graph(refresh: Boolean = true, forceRefresh: Boolean = false): SectionGraph? {
         val cachedGraph = graphMem ?: readCachedGraph()?.also { graphMem = it }
         val stale = graphFetchedAt?.elapsedNow()?.let { it >= GRAPH_REFRESH_MIN } ?: true
-        if (!refresh || !stale) return cachedGraph
-        val dto = runCatching { api.graph() }.getOrNull() ?: return cachedGraph
-        val parsed = toGraph(dto) ?: return cachedGraph
+        if (!refresh || (!forceRefresh && !stale)) return cachedGraph
+        val dto = try {
+            api.graph()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val parsed = dto?.let(::toGraph) ?: return cachedGraph.takeUnless { forceRefresh }
         graphFetchedAt = kotlin.time.TimeSource.Monotonic.markNow()
         graphMem = parsed
         runCatching { cache.save(GRAPH_KEY, json.encodeToString(AdvisorGraphDto.serializer(), dto)) }
@@ -247,10 +262,50 @@ class SectionProfileRepository(
      */
     suspend fun graphPath(fromName: String, toName: String): List<EdgeTraversal>? {
         val dto = runCatching { api.graphPath(fromName, toName) }.getOrNull() ?: return null
-        return dto.traversals.map { t ->
-            val e = t.edge
-            EdgeTraversal(GraphEdge(e.id, e.sectionId, e.fromKm, e.toKm, e.fromNode, e.toNode, e.lengthKm), t.startKm, t.endKm)
-        }.takeIf { it.isNotEmpty() }
+        return dto.traversals.map(::traversal).takeIf { it.isNotEmpty() }
+    }
+
+    private fun traversal(t: AdvisorGraphTraversalDto): EdgeTraversal {
+        val e = t.edge
+        return EdgeTraversal(GraphEdge(e.id, e.sectionId, e.fromKm, e.toKm, e.fromNode, e.toNode, e.lengthKm), t.startKm, t.endKm)
+    }
+
+    /**
+     * Профили частей плеча для просмотра. При сбое карты или загрузки части всё ещё
+     * можно показать соседние профили и не выдавать сетевой сбой за пробел в базе.
+     */
+    suspend fun routeCoverage(stops: List<String>): List<AdvisorCoveredSpan>? {
+        if (stops.size < 2) return null
+        val results = try {
+            stops.windowed(size = 16, step = 15, partialWindows = true)
+                .filter { it.size >= 2 }.map { api.routeCoverage(it) ?: return null }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        if (results.map { it.version }.distinct().size > 1) return null
+        val spans = results.flatMap { it.spans }
+        val pairs = stops.zipWithNext()
+        if (spans.map { it.fromStation to it.toStation } != pairs ||
+            spans.any { it.status != "covered" && it.status != "no_data" }
+        ) return null
+        val byId = mutableMapOf<String, SectionProfile>()
+        val requested = mutableSetOf<String>()
+        return spans.map { span ->
+            val covered = span.status == "covered"
+            val traversals = if (covered) span.traversals.map(::traversal) else emptyList()
+            for (id in traversals.map { it.edge.sectionId }) {
+                if (!requested.add(id)) continue
+                section(id, refresh = false)?.let { byId[id] = it }
+            }
+            val profile = VirtualSection.compose(traversals, byId)
+            val versions = traversals.mapNotNull { traversal ->
+                val id = traversal.edge.sectionId
+                byId[id]?.updatedAt?.let { id to it }
+            }.toMap()
+            AdvisorCoveredSpan(span.fromStation, span.toStation, covered, profile, versions)
+        }
     }
 
     /**

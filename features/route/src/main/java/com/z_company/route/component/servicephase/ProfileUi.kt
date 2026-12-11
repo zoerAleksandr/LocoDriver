@@ -608,7 +608,8 @@ internal fun ProfileStrip(
         val stripWindow = live?.let { model.stripWindow(it, STRIP_BEHIND_KM + STRIP_AHEAD_KM) }
         Column(
             Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp)
-                .clickable(enabled = reason == null && live != null, onClickLabel = "Профиль пути на весь экран", onClick = onExpand),
+                .clickable(enabled = (reason == null && live != null) || model.partialLegCoverage.isNotEmpty(),
+                    onClickLabel = "Профиль пути на весь экран", onClick = onExpand),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             AlternativeTrackChoices(model)
@@ -630,7 +631,8 @@ internal fun ProfileStrip(
                 ProfileChart(model, stripWindow ?: model.stripWindow(live, STRIP_BEHIND_KM + STRIP_AHEAD_KM), detailed = false, modifier = Modifier.weight(1f).fillMaxWidth())
             } else {
                 Text("ПРОФИЛЬ ПУТИ", style = Pst.mono.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = Pst.textMuted)
-                Text(emptyText(model), style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 15.sp), color = Pst.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                val message = if (model.partialLegCoverage.isEmpty()) emptyText(model) else "Покрытие плеча по перегонам"
+                Text(message, style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 15.sp), color = Pst.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     modifier = if (reason == ProfileEmpty.TRACK_UNAVAILABLE) Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(6.dp)).padding(4.dp) else Modifier)
             }
         }
@@ -646,6 +648,42 @@ internal fun ProfileStrip(
             }
         }
         StripButtons("Профиль пути на весь экран", onExpand, "Скрыть профиль пути", onHide, height)
+    }
+}
+
+@Composable
+private fun PartialLegCoverage(spans: List<com.z_company.repository.remote_rest.tracks.AdvisorCoveredSpan>) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        for (span in spans) {
+            val profile = span.profile
+            Column(
+                Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(8.dp)).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("${span.fromStation} — ${span.toStation}", style = Pst.sans.copy(fontSize = 15.sp), color = Pst.text)
+                if (profile == null || !profile.hasProfile || profile.lengthKm <= 0.0) {
+                    val message = if (span.hasPublishedPath && profile == null) "Не удалось загрузить профиль"
+                        else "Нет данных для этого места"
+                    Text(message, style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted)
+                } else {
+                    val elevation = remember(profile) { ElevationLine.fromElements(profile.elements) }
+                    val color = Pst.accent
+                    Canvas(Modifier.fillMaxWidth().height(64.dp)) {
+                        val heightRange = (elevation.maxHeight - elevation.minHeight).coerceAtLeast(1.0)
+                        fun at(km: Double) = Offset(
+                            (km / profile.lengthKm * size.width).toFloat(),
+                            (size.height * (1.0 - (elevation.heightAt(km) - elevation.minHeight) / heightRange)).toFloat(),
+                        )
+                        for (element in profile.elements) {
+                            if (!element.noData) drawLine(color, at(element.startKm), at(element.endKm), strokeWidth = 2.dp.toPx())
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1251,9 +1289,9 @@ internal fun ProfileFullScreen(
     val downloadViewModel: OfflineSectionsViewModel = koinViewModel()
     val downloadState by downloadViewModel.state.collectAsState()
     val context = LocalContext.current
-    val refreshableSectionId = model.refreshableSectionId
-    LaunchedEffect(model, refreshableSectionId) {
-        if (refreshableSectionId == null) return@LaunchedEffect
+    val refreshableProfileId = model.refreshableProfileId
+    LaunchedEffect(model, refreshableProfileId) {
+        if (refreshableProfileId == null) return@LaunchedEffect
         while (true) {
             model.refreshSectionVersions()
             kotlinx.coroutines.delay(60_000)
@@ -1453,20 +1491,24 @@ internal fun ProfileFullScreen(
                         description = if (voiceEnabled) "Звук включён" else "Звук выключен")
                 }
             }
-            val updateId = model.sectionWithUpdate
-            val refreshing = refreshableSectionId != null && downloadState.refreshingSectionId == refreshableSectionId
-            if (gnss != null || updateId != null || refreshing || model.viewingBaseWhileChoosingTrack) {
+            val updates = model.sectionsWithUpdate
+            val refreshing = refreshableProfileId != null && downloadState.refreshingProfileId == refreshableProfileId
+            if (gnss != null || updates.isNotEmpty() || refreshing || model.viewingBaseWhileChoosingTrack) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     gnss?.let { com.z_company.route.autorecord.GnssBadChip(it) }
-                    if (updateId != null || refreshing) {
+                    if (updates.isNotEmpty() || refreshing) {
                         PstButton(
-                            text = "Обновить",
-                            onClick = { updateId?.let { downloadViewModel.refreshOpenSection(it, model::reloadCachedSection) } },
-                            enabled = updateId != null && downloadState.refreshingSectionId == null,
+                            text = if (model.refreshableSectionId != null) "Обновить участок" else "Обновить профиль",
+                            onClick = {
+                                if (refreshableProfileId != null) {
+                                    downloadViewModel.refreshOpenProfile(refreshableProfileId, updates, model::reloadOpenProfile)
+                                }
+                            },
+                            enabled = updates.isNotEmpty() && downloadState.refreshingProfileId == null,
                             kind = PstButtonKind.TONAL,
                             height = 32.dp,
                             fontSize = 13,
@@ -1529,6 +1571,8 @@ internal fun ProfileFullScreen(
                                 } },
                             )
                         }
+                    } else if (model.partialLegCoverage.isNotEmpty() && live == null) {
+                        PartialLegCoverage(model.partialLegCoverage)
                     } else {
                         Column(
                             modifier = Modifier.fillMaxSize().padding(24.dp)

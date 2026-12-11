@@ -329,6 +329,133 @@ class SectionProfileRepositoryTest {
     }
 
     @Test
+    fun publishedSharedSegmentChangeMakesBothCachedRoutesEligibleForProfileRefresh() = runBlocking {
+        val api = ProfileApi()
+        val cache = MemProfileCache()
+        val original = SectionProfileRepository(api, cache)
+        val routes = listOf("s1", "s2")
+        for (id in routes) assertNotNull(original.section(id))
+
+        api.updatedAt = 3000.0
+        api.kmMarks = listOf(AdvisorKmMarkDto(0.0, 100.2, 1))
+        val repo = SectionProfileRepository(api, cache, hasOfflineMap = { true })
+        val published = repo.summaries(refresh = true).associateBy { it.id }
+        val cached = repo.offlineSections()
+        for (id in routes) {
+            assertTrue(published.getValue(id).updatedAt.toDouble() > cached.getValue(id).updatedAt)
+            assertEquals(100.0, repo.cached(id)?.kmMarks?.single()?.kmAbs)
+        }
+
+        api.failNetwork = true
+        assertEquals(OfflineDownloadResult.FAILED, repo.refreshSection("s1", { true }, {}))
+        assertEquals(1000.0, repo.offlineSections().getValue("s1").updatedAt)
+        api.failNetwork = false
+        assertEquals(OfflineDownloadResult.OK, repo.refreshSection("s1", {
+            error("Километраж изменился, ось и карта прежние")
+        }, { error("Карту не нужно заменять") }))
+
+        val after = repo.offlineSections()
+        assertEquals(published.getValue("s1").updatedAt.toDouble(), after.getValue("s1").updatedAt)
+        assertTrue(published.getValue("s2").updatedAt.toDouble() > after.getValue("s2").updatedAt)
+        api.offline = true
+        val reopened = SectionProfileRepository(api, cache)
+        assertEquals(100.2, reopened.cached("s1")?.kmMarks?.single()?.kmAbs)
+        assertEquals(100.0, reopened.cached("s2")?.kmMarks?.single()?.kmAbs)
+    }
+
+    @Test
+    fun coverageKeepsProfilesOnBothSidesOfAnUnmeasuredGapAndLoadsTheirOwnerOnce() = runBlocking {
+        val source = ProfileApi()
+        val steps = listOf(AdvisorGraphTraversalDto(AdvisorGraphEdgeDto("e", "s1", toKm = 2.0), endKm = 2.0))
+        val api = object : AdvisorApi by source {
+            override suspend fun routeCoverage(stops: List<String>) = AdvisorRouteCoverageDto(listOf(
+                AdvisorRouteSpanDto("А", "Б", "covered", steps),
+                AdvisorRouteSpanDto("Б", "В", "no_data"),
+                AdvisorRouteSpanDto("В", "Г", "covered", steps),
+            ))
+        }
+        val repo = SectionProfileRepository(api, MemProfileCache())
+        val stops = listOf("А", "Б", "В", "Г")
+        val (first, gap, last) = assertNotNull(repo.routeCoverage(stops))
+        assertEquals(2.0, first.profile?.lengthKm)
+        assertEquals(2.0, last.profile?.lengthKm)
+        assertEquals("Б", gap.fromStation)
+        assertEquals("В", gap.toStation)
+        assertEquals(false, gap.hasPublishedPath)
+        assertNull(gap.profile)
+        assertEquals(1, source.sectionCallsById["s1"])
+        assertEquals(mapOf("s1" to 1000L), first.ownerVersions)
+        assertEquals(first.ownerVersions, last.ownerVersions)
+        assertTrue(gap.ownerVersions.isEmpty())
+
+        source.updatedAt = 2000.0
+        source.kmMarks = listOf(AdvisorKmMarkDto(0.0, 150.0, 1))
+        source.failNetwork = true
+        assertEquals(OfflineDownloadResult.FAILED, repo.refreshSection("s1", { true }, {}))
+        val unchanged = assertNotNull(repo.routeCoverage(stops)).first()
+        assertEquals(first.ownerVersions, unchanged.ownerVersions)
+        assertEquals(first.profile?.kmMarks, unchanged.profile?.kmMarks)
+
+        source.failNetwork = false
+        assertEquals(OfflineDownloadResult.OK, repo.refreshSection("s1", { true }, {}))
+        val (updatedFirst, stillGap, updatedLast) = assertNotNull(repo.routeCoverage(stops))
+        assertEquals(mapOf("s1" to 2000L), updatedFirst.ownerVersions)
+        assertEquals(updatedFirst.ownerVersions, updatedLast.ownerVersions)
+        assertEquals(gap, stillGap)
+        assertEquals(150.0, updatedFirst.profile?.kmMarks?.first()?.kmAbs)
+        assertEquals(150.0, updatedLast.profile?.kmMarks?.first()?.kmAbs)
+        assertEquals(100.0, first.profile?.kmMarks?.first()?.kmAbs)
+
+        source.failNetwork = true
+        val retry = assertNotNull(SectionProfileRepository(api, MemProfileCache()).routeCoverage(stops))
+        assertTrue(retry.first().hasPublishedPath)
+        assertNull(retry.first().profile)
+    }
+
+    @Test
+    fun explicitGraphRefreshUsesPublishedGeometryAndDoesNotFallBackAfterFailure() = runBlocking {
+        var version = "old"
+        var offline = false
+        val api = object : AdvisorApi by ProfileApi() {
+            override suspend fun graph(): AdvisorGraphDto {
+                if (offline) throw IOException("offline")
+                return AdvisorGraphDto(
+                    version = version,
+                    edges = listOf(AdvisorGraphEdgeDto("e", "s1", toKm = 2.0)),
+                )
+            }
+        }
+        val repo = SectionProfileRepository(api, MemProfileCache())
+        assertEquals("old", repo.graph()?.version)
+        version = "new"
+        assertEquals("old", repo.graph()?.version)
+        assertEquals("new", repo.graph(forceRefresh = true)?.version)
+        offline = true
+        assertNull(repo.graph(forceRefresh = true))
+        assertEquals("new", repo.graph(refresh = false)?.version)
+    }
+
+    @Test
+    fun coverageSplitsLongLegAtSharedStopAndDoesNotMixDifferentGraphVersions() = runBlocking {
+        val requests = mutableListOf<List<String>>()
+        var changed = false
+        val api = object : AdvisorApi by ProfileApi() {
+            override suspend fun routeCoverage(stops: List<String>): AdvisorRouteCoverageDto {
+                requests += stops
+                val version = if (changed && stops.first() != "Станция 1") "new" else "original"
+                return AdvisorRouteCoverageDto(stops.zipWithNext { a, b -> AdvisorRouteSpanDto(a, b, "no_data") }, version)
+            }
+        }
+        val stops = (1..22).map { "Станция $it" }
+        val repo = SectionProfileRepository(api, MemProfileCache())
+        val spans = assertNotNull(repo.routeCoverage(stops))
+        assertEquals(stops.zipWithNext(), spans.map { it.fromStation to it.toStation })
+        assertEquals(listOf(stops.take(16), stops.drop(15)), requests)
+        changed = true
+        assertNull(repo.routeCoverage(stops))
+    }
+
+    @Test
     fun device_rejection_pauses_downloads_and_sets_flag() = runBlocking {
         val api = ProfileApi().apply { deviceReject = true }
         val repo = SectionProfileRepository(api, MemProfileCache())

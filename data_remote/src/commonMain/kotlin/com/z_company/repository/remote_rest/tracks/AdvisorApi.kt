@@ -35,6 +35,8 @@ interface AdvisorApi {
     /** Путь плеча между станциями по графу стыков (`GET /v1/advisor/graph/path`); 404 `path_not_found` - станции не соединены. */
     suspend fun graphPath(fromStation: String, toStation: String): AdvisorGraphPathDto
 
+    suspend fun routeCoverage(stops: List<String>): AdvisorRouteCoverageDto? = null
+
     /** [token] - полный заголовок `Bearer ...`. */
     suspend fun postAltitudeContrib(token: String, body: AltitudeContribRequest): AltitudeContribResponse
 
@@ -70,6 +72,16 @@ class KtorAdvisorApi(
             client.get("v1/advisor/graph/path") {
                 header("Authorization", auth)
                 url { parameters.append("from_station", fromStation); parameters.append("to_station", toStation) }
+            }.body()
+        }
+    }
+
+    override suspend fun routeCoverage(stops: List<String>): AdvisorRouteCoverageDto {
+        val auth = authorization()
+        return call {
+            client.get("v1/advisor/route-coverage") {
+                header("Authorization", auth)
+                url { stops.forEach { parameters.append("stops", it) } }
             }.body()
         }
     }

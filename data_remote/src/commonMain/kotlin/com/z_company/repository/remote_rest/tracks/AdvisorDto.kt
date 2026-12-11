@@ -100,6 +100,17 @@ data class AdvisorGraphPathDto(
     val traversals: List<AdvisorGraphTraversalDto> = emptyList(),
 )
 
+@Serializable
+data class AdvisorRouteCoverageDto(val spans: List<AdvisorRouteSpanDto>, val version: String = "")
+
+@Serializable
+data class AdvisorRouteSpanDto(
+    val fromStation: String,
+    val toStation: String,
+    val status: String,
+    val traversals: List<AdvisorGraphTraversalDto> = emptyList(),
+)
+
 /**
  * Светофор на оси участка. `track` - литер: "E" (Ч, чётное направление) или "O" (Н, нечётное); `kind` - "pass" | "station" |
  * "shunt" | "distant"; `facing` - в какую сторону оси виден лицом (+1 по возрастанию км, −1 против). Поле необязательное:
