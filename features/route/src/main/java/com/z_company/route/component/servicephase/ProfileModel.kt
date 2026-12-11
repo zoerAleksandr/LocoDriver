@@ -79,6 +79,7 @@ import com.z_company.domain.util.GeoFix
 import com.z_company.domain.util.TrainMapStop
 import com.z_company.domain.track.LegWarnings
 import com.z_company.repository.remote_rest.tracks.SectionProfileRepository
+import com.z_company.repository.remote_rest.tracks.AdvisorCoveredSpan
 import com.z_company.route.autorecord.RestrictionTrackConfirmation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -620,7 +621,17 @@ internal class ProfileModel(
 
     /** Виртуальный участок из графа стыков (плечо через несколько участков); показывается как обычный. */
     private var virtualSection: SectionProfile? = null
+    private data class VirtualLeg(val profile: SectionProfile, val ownerVersions: Map<String, Long>)
+
+    private var virtualLeg by mutableStateOf<VirtualLeg?>(null)
     private var virtualLegKey: String? = null
+    private var legPreviewJob: Job? = null
+    private var legPreviewAttempt: List<String> = emptyList()
+    private var legPreviewRetryAtMs = 0L
+    private var partialLegPreview by mutableStateOf<Pair<List<String>, List<AdvisorCoveredSpan>>?>(null)
+    val partialLegCoverage: List<AdvisorCoveredSpan>
+        get() = partialLegPreview?.takeIf { it.first == legStopNames() && !needLogin && manualId == null && live == null }
+            ?.second.orEmpty()
 
     /** Граф стыков для «профиля по факту» (до ближайшей развилки); подгружается в фоне. */
     private var graphCache: com.z_company.domain.track.SectionGraph? = null
@@ -2321,16 +2332,66 @@ internal class ProfileModel(
         }
     }
 
-    /** Для составного профиля обновляем опубликованный участок, на основе которого открыт график. */
     val refreshableSectionId: String?
         get() = currentId()?.takeUnless { it.startsWith("virtual:") || needLogin || choosingSection }
 
-    val sectionWithUpdate: String?
+    val refreshableProfileId: String?
         get() {
-            val id = refreshableSectionId ?: return null
-            val current = trackBase()?.updatedAt ?: return null
-            return id.takeIf { summaries.any { it.id == id && it.updatedAt > current } }
+            if (needLogin || choosingSection) return null
+            return refreshableSectionId
+                ?: virtualLeg?.takeIf { it.profile === trackBase() }?.profile?.id
+                ?: partialLegCoverage.takeIf { it.isNotEmpty() }?.let { legStopNames().joinToString("|", prefix = "partial:") }
         }
+
+    val sectionsWithUpdate: Map<String, Long>
+        get() {
+            val id = refreshableProfileId ?: return emptyMap()
+            val versions = when (id) {
+                refreshableSectionId -> mapOf(id to (trackBase()?.updatedAt ?: return emptyMap()))
+                virtualLeg?.profile?.id -> virtualLeg?.ownerVersions.orEmpty()
+                else -> partialLegCoverage.flatMap { it.ownerVersions.entries }.associate { it.toPair() }
+            }
+            return summaries.mapNotNull { summary ->
+                val loaded = versions[summary.id] ?: return@mapNotNull null
+                (summary.id to summary.updatedAt).takeIf { summary.updatedAt > loaded }
+            }.toMap()
+        }
+
+    suspend fun reloadOpenProfile(id: String, updates: Map<String, Long>): Boolean {
+        if (refreshableProfileId != id) return true
+        if (id == refreshableSectionId) {
+            reloadCachedSection(id)
+            return true
+        }
+
+        val names = legStopNames()
+        val previousCoverage = partialLegCoverage
+        val displayedLeg = virtualLeg?.takeIf { it.profile === trackBase() }
+        val owners = withContext(Dispatchers.Default) { updates.keys.mapNotNull { repo.cached(it) } }
+        if (updates.any { (id, version) -> owners.none { it.id == id && (it.updatedAt ?: 0L) >= version } }) return false
+        if (refreshableProfileId != id || legStopNames() != names || manualId != null) return true
+        merge(owners)
+        val built = buildVirtualLeg(names, forceGraphRefresh = true)
+        val coverage = if (built == null && displayedLeg == null) {
+            withContext(Dispatchers.Default) { repo.routeCoverage(names.map(String::trim)) }
+        } else null
+        if (refreshableProfileId != id || legStopNames() != names || manualId != null) return true
+        if (built != null) {
+            if (updates.any { (id, version) -> built.ownerVersions[id]?.let { it < version } == true }) return false
+            legPreviewJob?.cancel()
+            showVirtualLeg(names.joinToString("|"), built)
+            return true
+        }
+        if (coverage == null || previousCoverage.zip(coverage).any { (old, new) ->
+                old.profile != null && new.hasPublishedPath && new.profile == null
+            } || coverage.any { span ->
+                updates.any { (id, version) -> span.ownerVersions[id]?.let { it < version } == true }
+            }) return false
+
+        legPreviewJob?.cancel()
+        partialLegPreview = names to coverage
+        return true
+    }
 
     suspend fun refreshSectionVersions() {
         if (needLogin) return
@@ -2716,36 +2777,67 @@ internal class ProfileModel(
         // Плечо не помещается в один участок - собрать виртуальный из графа стыков (развилки, «профиль по факту»).
         val key = names.joinToString("|")
         if (key == virtualLegKey) return
-        scope.launch {
-            val v = runCatching { buildVirtualLeg() }.getOrNull() ?: return@launch
-            if (manualId != null || live != null) return@launch
-            virtualLegKey = key
-            virtualSection = v
-            autoId = v.id
-            rebuild()
+        if (legPreviewAttempt == names && (legPreviewJob?.isActive == true || nowMs() < legPreviewRetryAtMs)) return
+        legPreviewJob?.cancel()
+        legPreviewAttempt = names.toList()
+        legPreviewRetryAtMs = nowMs() + NEAR_RETRY_MS
+        legPreviewJob = scope.launch {
+            val v = try {
+                buildVirtualLeg(names)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (manualId != null || live != null || names != legStopNames()) return@launch
+            if (v == null) {
+                val coverage = withContext(Dispatchers.Default) { repo.routeCoverage(names.map(String::trim)) }
+                if (coverage != null && manualId == null && live == null && names == legStopNames()) {
+                    partialLegPreview = names to coverage
+                }
+                return@launch
+            }
+            showVirtualLeg(key, v)
         }
     }
 
     /** Владельцев рёбер докачиваем по одному, пока плечо не находится: не больше [VIRTUAL_LEG_MAX_LOADS] за прогон. */
     private val VIRTUAL_LEG_MAX_LOADS = 8
 
-    private suspend fun buildVirtualLeg(): SectionProfile? {
+    private fun showVirtualLeg(key: String, leg: VirtualLeg) {
+        val previous = trackBase()
+        partialLegPreview = null
+        virtualLegKey = key
+        virtualLeg = leg
+        virtualSection = leg.profile
+        autoId = leg.profile.id
+        composedTrackKey = null
+        if (previous?.id == leg.profile.id && previous.axis.points != leg.profile.axis.points) {
+            live = null
+            position = null
+            motionReversed = null
+            resetMotion()
+        }
+        rebuild()
+        syncWarnings()
+    }
+
+    private suspend fun buildVirtualLeg(names: List<String>, forceGraphRefresh: Boolean = false): VirtualLeg? {
         // Capture Compose-backed state on the caller (UI) dispatcher; graph search and
         // station-name matching can scan many edges and must not block the main thread.
-        val names = legStopNames()
         val loadedSections = sections
         return withContext(Dispatchers.Default) {
-            buildVirtualLegOnBackground(names, loadedSections)
+            buildVirtualLegOnBackground(names, loadedSections, forceGraphRefresh)
         }
     }
 
     private suspend fun buildVirtualLegOnBackground(
         names: List<String>,
         loadedSections: List<SectionProfile>,
-    ): SectionProfile? {
+        forceGraphRefresh: Boolean,
+    ): VirtualLeg? {
         if (names.size < 2) return null
-        val g0 = runCatching { repo.graph() }.getOrNull()
-        val graph = g0 ?: return null
+        val graph = repo.graph(forceRefresh = forceGraphRefresh) ?: return null
         val byId = HashMap<String, SectionProfile>(loadedSections.associateBy { it.id })
         fun path(): List<EdgeTraversal>? = GraphLeg.pathForStops(graph, byId, names.first(), names.last())
         var found = path()
@@ -2781,7 +2873,9 @@ internal class ProfileModel(
                 byId[owner.id] = owner
             }
         }
-        return VirtualSection.compose(p, byId, name = "Плечо: ${names.first()} — ${names.last()}")
+        val profile = VirtualSection.compose(p, byId, name = "Плечо: ${names.first()} — ${names.last()}") ?: return null
+        val versions = p.associate { it.edge.sectionId to (byId.getValue(it.edge.sectionId).updatedAt ?: 0L) }
+        return VirtualLeg(profile, versions)
     }
 
     private var legPrefetchKey: String? = null

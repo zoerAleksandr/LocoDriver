@@ -46,7 +46,7 @@ data class OfflineSectionsState(
     val outdatedCount: Int = 0,
     val totalBytes: Long = 0L,
     val busy: Boolean = false,
-    val refreshingSectionId: String? = null,
+    val refreshingProfileId: String? = null,
     val message: String? = null,
     val tilePrompt: TilePrompt? = null,
     val tileProgress: TileProgress? = null,
@@ -150,54 +150,75 @@ class OfflineSectionsViewModel(
         }
     }
 
-    internal fun refreshOpenSection(id: String, onUpdated: suspend (String) -> Unit) {
+    internal fun refreshOpenProfile(
+        profileId: String,
+        updates: Map<String, Long>,
+        onUpdated: suspend (String, Map<String, Long>) -> Boolean,
+    ) {
+        if (updates.isEmpty()) return
         viewModelScope.launch {
             if (!operationMutex.tryLock()) {
                 _state.update { it.copy(message = "Дождитесь завершения текущего скачивания.") }
                 return@launch
             }
             try {
-                _state.update { it.copy(refreshingSectionId = id) }
-                withBusy(id) {
-                    _state.update { it.copy(message = null) }
-                    val result = try {
-                        withContext(Dispatchers.Default) {
-                            repo.refreshSection(
-                                id,
-                                prepareMap = { profile ->
-                                    withContext(Dispatchers.Main) {
-                                        val pack = MapTilePrefetch.downloadedPacks(app)[id]
-                                        pack?.bytesFor(profile.axisHash) != null || prepareTiles(profile, announceSuccess = false)
-                                    }
-                                },
-                                commitMap = { profile ->
-                                    withContext(Dispatchers.Main) { MapTilePrefetch.commit(app, id, profile.axisHash) }
-                                },
-                            )
-                        }
+                _state.update { it.copy(refreshingProfileId = profileId, message = null) }
+                var result = OfflineDownloadResult.OK
+                for ((id, version) in updates) {
+                    withBusy(id) {
+                        result = refreshProfileOwner(id, version, profileId == id)
+                    }
+                    if (result != OfflineDownloadResult.OK) break
+                }
+                if (result == OfflineDownloadResult.OK) {
+                    val updated = try {
+                        onUpdated(profileId, updates)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        OfflineDownloadResult.FAILED
+                        false
                     }
-                    if (result == OfflineDownloadResult.OK) {
-                        onUpdated(id)
-                        offline.value = withContext(Dispatchers.Default) { repo.offlineSections() }
-                        refreshPacks()
-                    }
-                    _state.update { state ->
-                        state.copy(message = when (result) {
-                            OfflineDownloadResult.OK -> "Участок обновлён"
-                            OfflineDownloadResult.FAILED -> state.message ?: "Не удалось обновить участок. Проверьте соединение."
-                            else -> downloadError(result)
-                        })
-                    }
+                    if (!updated) result = OfflineDownloadResult.FAILED
+                }
+                offline.value = withContext(Dispatchers.Default) { repo.offlineSections() }
+                refreshPacks()
+                _state.update { state ->
+                    state.copy(message = when (result) {
+                        OfflineDownloadResult.OK -> if (profileId in updates) "Участок обновлён" else "Профиль плеча обновлён"
+                        OfflineDownloadResult.FAILED -> state.message ?: "Не удалось обновить профиль. Попробуйте ещё раз."
+                        else -> downloadError(result)
+                    })
                 }
             } finally {
-                _state.update { it.copy(refreshingSectionId = null) }
+                _state.update { it.copy(refreshingProfileId = null) }
                 operationMutex.unlock()
             }
         }
+    }
+
+    private suspend fun refreshProfileOwner(id: String, version: Long, force: Boolean): OfflineDownloadResult = try {
+        withContext(Dispatchers.Default) {
+            if (!force && repo.cached(id)?.let { (it.updatedAt ?: 0L) >= version } == true) {
+                OfflineDownloadResult.OK
+            } else {
+                repo.refreshSection(
+                    id,
+                    prepareMap = { profile ->
+                        withContext(Dispatchers.Main) {
+                            val pack = MapTilePrefetch.downloadedPacks(app)[id]
+                            pack?.bytesFor(profile.axisHash) != null || prepareTiles(profile, announceSuccess = false)
+                        }
+                    },
+                    commitMap = { profile ->
+                        withContext(Dispatchers.Main) { MapTilePrefetch.commit(app, id, profile.axisHash) }
+                    },
+                )
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        OfflineDownloadResult.FAILED
     }
 
     /** Профиль и карта заменяют прежнюю рабочую копию только вместе. */
