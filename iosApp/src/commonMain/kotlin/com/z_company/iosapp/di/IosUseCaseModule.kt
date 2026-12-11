@@ -152,7 +152,7 @@ val iosUseCaseModule = module {
     // ── UseCases ──────────────────────────────────────────────────────────
     single { RouteUseCase(get()) }
     single { com.z_company.iosapp.viewmodel.IosTrainMapSource(
-        get(), get(), get(), get(), certificates = { get<BrakeCertificateRepository>() },
+        get(), get(), get(), get(), stationDirectory = get(), certificates = { get<BrakeCertificateRepository>() },
     ) }
     single { LocomotiveUseCase(get()) }
     single { SettingsUseCase(get()) }

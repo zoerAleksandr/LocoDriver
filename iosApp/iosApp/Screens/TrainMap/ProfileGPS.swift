@@ -10,7 +10,7 @@ struct ProfileGPSAxis: Sendable {
         let lon: Double
     }
 
-    private let points: [Point]
+    let points: [Point]
 
     init?(points: [Point], length: Double) {
         guard (2...20_000).contains(points.count),

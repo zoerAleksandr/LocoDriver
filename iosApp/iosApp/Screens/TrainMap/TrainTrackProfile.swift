@@ -271,13 +271,23 @@ struct ProfileViewport {
     private(set) var span: Double
     private(set) var reversed = false
 
-    init(length: Double) {
-        self.length = length.isFinite && length > 0 ? length : 1
-        span = self.length
+    private let physicalBounds: ClosedRange<Double>
+
+    init(length: Double, bounds: ClosedRange<Double>? = nil, reversed: Bool = false) {
+        let length = length.isFinite && length > 0 ? length : 1
+        self.length = length
+        let full = 0...length
+        let clipped = bounds.map { $0.clamped(to: full) } ?? full
+        physicalBounds = clipped.lowerBound < clipped.upperBound ? clipped : full
+        self.reversed = reversed
+        span = physicalBounds.upperBound - physicalBounds.lowerBound
+        from = reversed ? length - physicalBounds.upperBound : physicalBounds.lowerBound
     }
 
     var axisRange: ClosedRange<Double> { from...(from + span) }
-    var maxFrom: Double { max(0, length - span) }
+    var minFrom: Double { reversed ? length - physicalBounds.upperBound : physicalBounds.lowerBound }
+    var maxFrom: Double { max(minFrom, (reversed ? length - physicalBounds.lowerBound : physicalBounds.upperBound) - span) }
+    private var extent: Double { physicalBounds.upperBound - physicalBounds.lowerBound }
     func km(at axis: Double) -> Double { reversed ? length - axis : axis }
     func axis(at km: Double) -> Double { reversed ? length - km : km }
     func axis(for gap: ClosedRange<Double>) -> ClosedRange<Double> {
@@ -293,12 +303,12 @@ struct ProfileViewport {
 
     mutating func pan(to start: Double) {
         guard start.isFinite else { return }
-        from = min(max(0, start), maxFrom)
+        from = min(max(minFrom, start), maxFrom)
     }
 
-    private var minimumSpan: Double { min(0.5, length) }
+    private var minimumSpan: Double { min(0.5, extent) }
     var canZoomIn: Bool { span > minimumSpan + 1e-8 }
-    var canZoomOut: Bool { span < length - 1e-8 }
+    var canZoomOut: Bool { span < extent - 1e-8 }
 
     mutating func center(on axis: Double) {
         pan(to: axis - span / 2)
@@ -324,7 +334,7 @@ struct ProfileViewport {
     mutating func zoom(by factor: Double) {
         guard factor.isFinite && factor > 0 else { return }
         let center = from + span / 2
-        span = min(length, max(minimumSpan, span / factor))
+        span = min(extent, max(minimumSpan, span / factor))
         self.center(on: center)
     }
 

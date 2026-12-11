@@ -11,6 +11,10 @@ import com.z_company.domain.entities.route.UtilsForEntities.findCurrentRoute
 import com.z_company.domain.track.SpeedProfile
 import com.z_company.domain.track.SpeedScale
 import com.z_company.domain.track.TrackRepository
+import com.z_company.domain.track.TrainLeg
+import com.z_company.domain.track.SectionPicker
+import com.z_company.domain.use_cases.StationDirectoryUseCase
+import com.z_company.domain.util.TrainMapRoute
 import com.z_company.domain.use_cases.RouteUseCase
 import com.z_company.domain.use_cases.SettingsUseCase
 import com.z_company.domain.use_cases.TrainUseCase
@@ -28,7 +32,7 @@ data class IosTrainMapSelection(
 
 data class IosTrainMapTrain(val id: String, val label: String)
 
-data class IosTrainProfileContext(val routeId: String?, val category: String, val trainNumber: String?)
+data class IosTrainProfileContext(val routeId: String?, val category: String, val trainNumber: String?, val leg: TrainLeg? = null)
 
 data class IosTrainMapCoordinate(val latitude: Double, val longitude: Double)
 
@@ -47,6 +51,7 @@ class IosTrainMapSource(
     private val settings: SettingsUseCase,
     private val tracks: TrackRepository,
     private val trainLookup: TrainUseCase,
+    private val stationDirectory: StationDirectoryUseCase,
     private val certificates: () -> BrakeCertificateRepository,
 ) {
     @OptIn(kotlin.time.ExperimentalTime::class)
@@ -78,8 +83,17 @@ class IosTrainMapSource(
             ?.data?.takeIf { it.trainId == trainId } ?: return@withContext noTrain
         // Train.trainId is the table's primary key and basicId is its route foreign key.
         val routeId = train.basicId.takeIf { it.isNotBlank() }
+        val leg = train.servicePhase?.let { stored ->
+            val saved = settings.getUserSetting().servicePhases.firstOrNull { it.id == stored.id } ?: stored
+            val resolved = stationDirectory.resolve(saved)
+            val from = resolved.departureStation.trim()
+            val to = resolved.arrivalStation.trim()
+            if (from.isNotEmpty() && to.isNotEmpty() && !SectionPicker.sameStation(from, to)) {
+                TrainLeg(from, to, TrainMapRoute.stops(resolved))
+            } else null
+        }
         val byNumber = profileCategoryFromNumber(train.number)
-        if (byNumber != null) return@withContext IosTrainProfileContext(routeId, byNumber, train.number)
+        if (byNumber != null) return@withContext IosTrainProfileContext(routeId, byNumber, train.number, leg)
 
         val certificate = if (routeId == null) null else runCatching {
             val repository = certificates()
@@ -88,7 +102,7 @@ class IosTrainMapSource(
             }
             found?.let { BrakeCertificateUseCase(repository).decode(it) }
         }.getOrNull()
-        IosTrainProfileContext(routeId, inferProfilePermanentSpeedCategory(train.number, certificate), train.number)
+        IosTrainProfileContext(routeId, inferProfilePermanentSpeedCategory(train.number, certificate), train.number, leg)
     }
 
     /** Сохраняет границы локальных записей; экран не рисует вымышленную линию между сеансами. */

@@ -3,6 +3,8 @@
 package com.z_company.iosapp.viewmodel
 
 import com.z_company.iosapp.session.AuthSessionHolder
+import com.z_company.domain.track.IosProfileLeg
+import com.z_company.domain.track.SectionSummary
 import com.z_company.repository.remote_rest.RemoteRestClient
 import com.z_company.repository.remote_rest.tracks.AdvisorSectionSummaryDto
 import kotlinx.coroutines.CancellationException
@@ -31,6 +33,7 @@ data class IosAdvisorSectionSummary(
     val toStation: String,
     val lengthKm: Double,
     val version: Int,
+    val matchSummary: SectionSummary,
 )
 
 data class IosAdvisorCatalogResult(
@@ -112,7 +115,13 @@ class IosAdvisorCatalogSource(private val authSession: AuthSessionHolder) {
                     .asSequence()
                     .filter { it.id.isNotBlank() && it.lengthKm.isFinite() && it.lengthKm >= 0.0 }
                     .distinctBy { it.id }
-                    .map { IosAdvisorSectionSummary(it.id, it.name, it.fromStation, it.toStation, it.lengthKm, it.version) }
+                    .map {
+                        IosAdvisorSectionSummary(
+                            it.id, it.name, it.fromStation, it.toStation, it.lengthKm, it.version,
+                            IosProfileLeg.summary(it.id, it.name, it.fromStation, it.toStation, it.lengthKm,
+                                it.elementsCount, it.updatedAt, it.bbox),
+                        )
+                    }
                     .toList(),
             )
         }

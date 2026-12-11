@@ -207,6 +207,7 @@ struct ProfileCatalogItem: Identifiable {
     let toStation: String
     let lengthKm: Double
     var version: Int = 0
+    var matchSummary: SectionSummary? = nil
 }
 
 enum ServerProfileHint: Error {
@@ -237,6 +238,9 @@ struct TrackProfileView: View {
     var initialSpeedCategory: TrainTrackProfile.PermanentSpeedCategory = .freight
     @ObservedObject var instruments: ProfileInstruments
     var trainNumber: String? = nil
+    var trainLeg: TrainLeg? = nil
+    var awaitingTrainContext = false
+    var hasMapRoute = false
     @Environment(\.dismiss) private var dismiss
     @State private var showEmptyLength = false
     @State private var selectedID: String?
@@ -251,10 +255,13 @@ struct TrackProfileView: View {
     @State private var completedCatalog: CatalogRequest?
     @State private var completedRestore: RestoreRequest?
     @State private var restoring: RestoreRequest?
+    @State private var openingIssue: String?
 
     private struct LoadedProfile {
         let profile: TrainTrackProfile
         let session: ProfileSectionSession
+        let fit: IosProfileLegFit?
+        let automaticLeg: Bool
     }
 
     private struct CatalogRequest: Equatable {
@@ -265,7 +272,9 @@ struct TrackProfileView: View {
 
     private struct RestoreRequest: Equatable {
         let catalog: CatalogRequest
-        let sectionID: UUID
+        let sectionID: UUID?
+        let trainID: String?
+        let legKey: String?
     }
 
     private var profile: TrainTrackProfile? {
@@ -290,13 +299,20 @@ struct TrackProfileView: View {
         return verifiedSession != nil && completedCatalog == catalogRequest ? catalog : .loading
     }
 
+    private var remembersStandaloneSection: Bool { trainID == nil && routeID == nil && !hasMapRoute && !awaitingTrainContext }
+
     private var restoreRequest: RestoreRequest? {
-        guard scenePhase == .active, !showSections, serverProfile == nil, selectedID == nil,
+        guard scenePhase == .active, !showSections, !awaitingTrainContext,
+              serverProfile == nil, selectedID == nil,
               let verifiedSession, completedCatalog == catalogRequest,
-              case let .ready(items) = catalog,
+              case let .ready(items) = catalog else { return nil }
+        if let trainLeg {
+            return .init(catalog: catalogRequest, sectionID: nil, trainID: trainID, legKey: trainLeg.key)
+        }
+        guard remembersStandaloneSection,
               let sectionID = ProfileSectionPreference.lastSection(for: verifiedSession.account),
               items.contains(where: { UUID(uuidString: $0.id) == sectionID }) else { return nil }
-        return .init(catalog: catalogRequest, sectionID: sectionID)
+        return .init(catalog: catalogRequest, sectionID: sectionID, trainID: nil, legKey: nil)
     }
 
     @MainActor private func currentSession() async -> ProfileSectionSession? {
@@ -315,7 +331,7 @@ struct TrackProfileView: View {
             let session = await currentSession()
             guard !Task.isCancelled, scenePhase == .active else { return }
             if verifiedSession != session { verifiedSession = session }
-            if let serverProfile, serverProfile.session != session {
+            if let serverProfile, let session, serverProfile.session != session {
                 self.serverProfile = nil
             }
             do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
@@ -351,7 +367,7 @@ struct TrackProfileView: View {
         }
     }
 
-    @MainActor private func openServerSection(_ item: ProfileCatalogItem) async throws -> TrainTrackProfile {
+    @MainActor private func readServerSection(_ item: ProfileCatalogItem) async throws -> (TrainTrackProfile, ProfileSectionSession) {
         guard let loadServer, let session = verifiedSession,
               scenePhase == .active, completedCatalog == catalogRequest,
               let sectionID = UUID(uuidString: item.id) else { throw ServerProfileHint.signIn }
@@ -361,24 +377,90 @@ struct TrackProfileView: View {
               await currentSession() == session, !Task.isCancelled,
               scenePhase == .active, UUID(uuidString: profile.id) == sectionID,
               profile.server?.version == item.version else { throw ServerProfileHint.refresh }
-        serverProfile = .init(profile: profile, session: session)
+        return (profile, session)
+    }
+
+    private func legFit(for profile: TrainTrackProfile, item: ProfileCatalogItem, leg: TrainLeg) -> IosProfileLegFit? {
+        guard let summary = item.matchSummary else { return nil }
+        return IosProfileLeg.shared.evaluate(
+            summary: summary,
+            stations: profile.stations.map { SectionStation(km: $0.km, name: $0.name, lat: nil, lon: nil) },
+            geometry: (profile.server?.gpsAxis?.points ?? []).map { AxisPoint(km: $0.km, lat: $0.lat, lon: $0.lon) },
+            leg: leg
+        )
+    }
+
+    @MainActor private func openServerSection(_ item: ProfileCatalogItem) async throws -> TrainTrackProfile {
+        let (profile, session) = try await readServerSection(item)
+        guard showSections, let id = UUID(uuidString: item.id) else { throw CancellationError() }
+        serverProfile = .init(profile: profile, session: session,
+                              fit: trainLeg.flatMap { legFit(for: profile, item: item, leg: $0) }, automaticLeg: false)
         selectedID = nil
-        ProfileSectionPreference.remember(sectionID, for: session.account)
+        openingIssue = nil
+        if remembersStandaloneSection { ProfileSectionPreference.remember(id, for: session.account) }
         return profile
     }
 
     @MainActor private func restoreSection(_ request: RestoreRequest?) async {
         guard let request, completedRestore != request,
-              case let .ready(items) = catalog,
-              let item = items.first(where: { UUID(uuidString: $0.id) == request.sectionID }) else { return }
+              case let .ready(items) = catalog else { return }
         restoring = request
+        openingIssue = nil
         defer { if restoring == request { restoring = nil } }
         do {
-            _ = try await openServerSection(item)
+            if let id = request.sectionID,
+               let item = items.first(where: { UUID(uuidString: $0.id) == id }) {
+                let (profile, session) = try await readServerSection(item)
+                guard !Task.isCancelled, restoreRequest == request else { return }
+                serverProfile = .init(profile: profile, session: session, fit: nil, automaticLeg: false)
+            } else if let leg = trainLeg, leg.key == request.legKey {
+                let summaries = items.compactMap(\.matchSummary)
+                let ordered = IosProfileLeg.shared.ordered(summaries: summaries, leg: leg)
+                let exactID = IosProfileLeg.shared.exactId(summaries: summaries, leg: leg)
+                let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                var best: LoadedProfile?
+                var lastError: Error?
+                var successes = 0
+                var failures = 0
+                // Same success/failure limits as Android; protected profiles are not cached to disk.
+                for candidate in ordered {
+                    guard !Task.isCancelled, restoreRequest == request else { return }
+                    guard successes < 4, failures < 4, let item = byID[candidate.id] else { break }
+                    do {
+                        let (profile, session) = try await readServerSection(item)
+                        guard !Task.isCancelled, restoreRequest == request else { return }
+                        successes += 1
+                        guard let fit = legFit(for: profile, item: item, leg: leg), fit.endRank > 0 else { continue }
+                        if IosProfileLeg.shared.preferred(candidate: fit, current: best?.fit) {
+                            best = .init(profile: profile, session: session, fit: fit, automaticLeg: true)
+                        }
+                        if fit.complete || item.id == exactID { break }
+                    } catch let hint as ServerProfileHint {
+                        lastError = hint
+                        if hint == .later || hint == .signIn || hint == .hardware { break }
+                        failures += 1
+                    } catch {
+                        lastError = error
+                        failures += 1
+                    }
+                }
+                guard !Task.isCancelled, restoreRequest == request, await currentSession() == request.catalog.session,
+                      !Task.isCancelled, restoreRequest == request else { return }
+                if let best { serverProfile = best }
+                else if let lastError { throw lastError }
+                else { openingIssue = "Для плеча поезда не найден опубликованный участок. Его можно выбрать вручную." }
+            }
             completedRestore = request
         } catch {
-            if !Task.isCancelled { completedRestore = request }
+            guard !Task.isCancelled, restoreRequest == request else { return }
+            openingIssue = (error as? ServerProfileHint)?.text ?? "Участок не загрузился. Повторите попытку."
+            completedRestore = request
         }
+    }
+
+    private var automaticLegFit: IosProfileLegFit? {
+        guard serverProfile?.automaticLeg == true else { return nil }
+        return serverProfile?.fit
     }
 
     private var authorizedNoteScope: ProfileNoteStore.Scope? {
@@ -392,8 +474,15 @@ struct TrackProfileView: View {
             if let profile {
                 ProfileExplorer(profile: profile, trainID: trainID, trainName: trainName,
                                 routeID: routeID, initialSpeedCategory: initialSpeedCategory,
-                                instruments: instruments, trainNumber: trainNumber, noteScope: authorizedNoteScope, goBack: { dismiss() }) { showSections = true }
-                    .id(profile.id + (serverProfile?.session.account.uuidString ?? ""))
+                                instruments: instruments, trainNumber: trainNumber, noteScope: authorizedNoteScope,
+                                legTitle: automaticLegFit.flatMap { _ in trainLeg.map { ($0.from, $0.to) } },
+                                legBounds: automaticLegFit.flatMap { fit in
+                                    fit.lowerKm < fit.upperKm ? fit.lowerKm...fit.upperKm : nil
+                                },
+                                legReversed: automaticLegFit?.reversed == true,
+                                legMismatch: trainLeg != nil && serverProfile?.fit?.matches == false,
+                                goBack: { dismiss() }) { showSections = true }
+                    .id(profile.id + (serverProfile?.session.account.uuidString ?? "") + (serverProfile?.automaticLeg == true ? (trainLeg?.key ?? "") : ""))
             } else {
                 VStack(spacing: 8) {
                     HStack { profileBackButton { dismiss() }; Spacer() }
@@ -404,8 +493,14 @@ struct TrackProfileView: View {
                             .accessibilityHidden(true)
                         Text("Профиль пути").font(.headline)
                             .accessibilityIdentifier("profile.empty")
-                        if restoring != nil {
-                            ProgressView("Открываем последний участок…")
+                        if restoring != nil || awaitingTrainContext {
+                            ProgressView(trainLeg == nil && !awaitingTrainContext ? "Открываем последний участок…" : "Ищем участок плеча…")
+                        } else if let openingIssue {
+                            Text(openingIssue).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            Button("Повторить") { catalogRevision += 1 }
+                        } else if case .unavailable? = displayedCatalog {
+                            Text("Каталог участков не загрузился.").font(.subheadline).foregroundStyle(.secondary)
+                            Button("Повторить") { catalogRevision += 1 }
                         } else {
                             Text("Выберите участок из каталога.")
                                 .font(.subheadline)
@@ -482,6 +577,7 @@ struct TrackProfileView: View {
                 serverProfile = nil
                 completedCatalog = nil
                 completedRestore = nil
+                openingIssue = nil
                 catalog = .loginRequired
             }
         }
@@ -658,6 +754,9 @@ private struct ProfileExplorer: View {
     let initialSpeedCategory: TrainTrackProfile.PermanentSpeedCategory
     let trainNumber: String?
     let noteScope: ProfileNoteStore.Scope?
+    let legTitle: (String, String)?
+    let legInitialReversed: Bool
+    let legMismatch: Bool
     private let noteStore = ProfileNoteStore()
     private let routingSignals: [IosProfileRoutingSignal]
     private let routingDirections: [IosProfileRoutingDirection]
@@ -717,7 +816,9 @@ private struct ProfileExplorer: View {
 
     init(profile: TrainTrackProfile, trainID: String?, trainName: String?,
          routeID: String?, initialSpeedCategory: TrainTrackProfile.PermanentSpeedCategory,
-         instruments: ProfileInstruments, trainNumber: String? = nil, noteScope: ProfileNoteStore.Scope? = nil, goBack: @escaping () -> Void,
+         instruments: ProfileInstruments, trainNumber: String? = nil, noteScope: ProfileNoteStore.Scope? = nil,
+         legTitle: (String, String)? = nil, legBounds: ClosedRange<Double>? = nil,
+         legReversed: Bool = false, legMismatch: Bool = false, goBack: @escaping () -> Void,
          chooseSection: @escaping () -> Void) {
         sourceProfile = profile
         self.trainID = trainID
@@ -727,6 +828,9 @@ private struct ProfileExplorer: View {
         self.instruments = instruments
         self.trainNumber = trainNumber
         self.noteScope = noteScope
+        self.legTitle = legTitle
+        self.legInitialReversed = legReversed
+        self.legMismatch = legMismatch
         self.routingSignals = profile.objects.compactMap { object in
             guard object.kind == .signal, let track = object.track, let facing = object.direction, (-1...1).contains(facing) else { return nil }
             return IosProfileRoutingSignal(km: object.km, track: track, facing: Int32(facing))
@@ -736,7 +840,7 @@ private struct ProfileExplorer: View {
         }
         self.goBack = goBack
         self.chooseSection = chooseSection
-        var initialViewport = ProfileViewport(length: profile.lengthKm)
+        var initialViewport = ProfileViewport(length: profile.lengthKm, bounds: legBounds, reversed: legReversed)
         #if DEBUG && targetEnvironment(simulator)
         let args = ProcessInfo.processInfo.arguments
         if let index = args.firstIndex(of: "-qaProfileTrain"),
@@ -1135,6 +1239,7 @@ private struct ProfileExplorer: View {
             }
             .padding(.horizontal, clearsScreenCorners ? 26 : toolbarInset)
             .padding(.top, clearsScreenCorners ? 4 : 0)
+            mismatchBanner.padding(middleInsets)
             HStack(alignment: .top, spacing: 8) {
                 chartCard
                 speedCard.frame(width: 127)
@@ -1155,6 +1260,7 @@ private struct ProfileExplorer: View {
         VStack(spacing: 8) {
             sectionHeader
             controlRow
+            mismatchBanner
             chartCard.frame(maxHeight: .infinity)
             HStack(alignment: .center, spacing: ProfileChrome.spacing) {
                 speedField("Фактическая")
@@ -1196,11 +1302,27 @@ private struct ProfileExplorer: View {
         else { readingCard }
     }
 
+    @ViewBuilder private var mismatchBanner: some View {
+        if legMismatch {
+            Text("Этот участок не совпадает с плечом поезда. Его можно оставить или сменить.")
+                .font(.caption.weight(.medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityIdentifier("profile.legMismatch")
+        }
+    }
+
+    private var displayedSectionTitle: String {
+        guard let (from, to) = legTitle else { return profile.sectionTitle(reversed: viewport.reversed) }
+        return viewport.reversed == legInitialReversed ? "Плечо: \(from) — \(to)" : "Плечо: \(to) — \(from)"
+    }
+
     private var sectionButton: some View {
         Button(action: chooseSection) {
             HStack(spacing: ProfileChrome.spacing) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(profile.sectionTitle(reversed: viewport.reversed))
+                    Text(displayedSectionTitle)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     if profile.isPreview {
@@ -1511,13 +1633,13 @@ private struct ProfileExplorer: View {
     private var chartCard: some View {
         VStack(alignment: .leading, spacing: verticalSize == .compact ? 5 : 10) {
             chart
-            if viewport.maxFrom > 0 {
+            if viewport.maxFrom > viewport.minFrom {
                 Slider(value: Binding(get: { viewport.from }, set: {
                     guard abs(viewport.from - $0) > 0.000001 else { return }
                     stopFollowingTrain()
                     viewport.pan(to: $0)
                 }),
-                       in: 0...viewport.maxFrom) { Text("Положение окна профиля") }
+                       in: viewport.minFrom...viewport.maxFrom) { Text("Положение окна профиля") }
                     .tint(DSColor.accent)
                     .accessibilityIdentifier("profile.pan")
             }
@@ -1572,7 +1694,7 @@ private struct ProfileExplorer: View {
                 openNote(at: viewport.km(at: viewport.from + min(1, max(0, fraction)) * viewport.span))
             },
             pan: { fraction in
-                guard viewport.maxFrom > 0, pinchBase == nil else { return }
+                guard viewport.maxFrom > viewport.minFrom, pinchBase == nil else { return }
                 if panBase == nil {
                     stopFollowingTrain()
                     panBase = viewport

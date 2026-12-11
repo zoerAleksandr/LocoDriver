@@ -8,6 +8,7 @@ struct TrainMapView: View {
 
     @State private var trains: [IosTrainMapTrain] = []
     @State private var selectedID: String?
+    @State private var homeRouteID: String?
     @State private var selectionIsLoading = true
     @State private var selectionFailed = false
     @State private var selectionRevision = 0
@@ -35,6 +36,7 @@ struct TrainMapView: View {
         let routeID: String?
         let category: TrainTrackProfile.PermanentSpeedCategory
         let trainNumber: String?
+        let leg: TrainLeg?
     }
 
     private var profileContext: ProfileContext? {
@@ -104,7 +106,10 @@ struct TrainMapView: View {
                 routeID: profileContext?.routeID,
                 initialSpeedCategory: profileContext?.category ?? .freight,
                 instruments: profileInstruments,
-                trainNumber: profileContext?.trainNumber
+                trainNumber: profileContext?.trainNumber,
+                trainLeg: profileContext?.leg,
+                awaitingTrainContext: selectionIsLoading || ((selectedID ?? trainId) != nil && profileContext == nil),
+                hasMapRoute: homeRouteID != nil
             )
         }
     }
@@ -123,7 +128,7 @@ struct TrainMapView: View {
         case "ready":
             return .ready(response.sections.map {
                 .init(id: $0.id, name: $0.name, fromStation: $0.fromStation,
-                      toStation: $0.toStation, lengthKm: $0.lengthKm, version: Int($0.version))
+                      toStation: $0.toStation, lengthKm: $0.lengthKm, version: Int($0.version), matchSummary: $0.matchSummary)
             })
         case "login_required": return .loginRequired
         default: return .unavailable
@@ -316,6 +321,7 @@ struct TrainMapView: View {
         do {
             let selection = try await IosViewModelHelper.shared.getTrainMapSource().homeSelection(recordingTrainId: nil)
             guard !Task.isCancelled else { return }
+            homeRouteID = selection.routeId
             trains = selection.trains
             selectedID = selection.selectedTrainId
         } catch {
@@ -331,11 +337,11 @@ struct TrainMapView: View {
         if isUITest {
             let category: TrainTrackProfile.PermanentSpeedCategory =
                 id == "fixture-1" || id == "fixture-2" ? .passenger : .freight
-            context = .init(trainID: id, routeID: nil, category: category, trainNumber: nil)
+            context = .init(trainID: id, routeID: nil, category: category, trainNumber: nil, leg: nil)
         } else {
             let data = try? await IosViewModelHelper.shared.getTrainMapSource().profileContext(trainId: id)
             let category = data.flatMap { TrainTrackProfile.PermanentSpeedCategory(rawValue: $0.category) } ?? .freight
-            context = .init(trainID: id, routeID: data?.routeId, category: category, trainNumber: data?.trainNumber)
+            context = .init(trainID: id, routeID: data?.routeId, category: category, trainNumber: data?.trainNumber, leg: data?.leg)
         }
         guard !Task.isCancelled, id == (selectedID ?? trainId) else { return }
         selectedProfileContext = context
