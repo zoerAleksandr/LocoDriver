@@ -1,18 +1,16 @@
 import SwiftUI
 import ComposeApp
 
-private let homeMonthNames = [
+let homeMonthNames = [
     "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
     "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
 ]
 
 // MARK: - Шторка месяца (§4.4 п.2)
 
-/// «Выберите месяц и год»: чипы месяцев и лет из доступных, «Применить».
-/// Выбор чипа сам по себе ничего не применяет.
+/// Два системных колеса. При смене года доступны только существующие месяцы.
 struct HomeMonthSheet: View {
-    let months: [Int]
-    let years: [Int]
+    private let monthsByYear: [Int: [Int]]
     let onApply: (_ year: Int, _ month: Int) -> Void
     let onClose: () -> Void
 
@@ -20,42 +18,86 @@ struct HomeMonthSheet: View {
     @State private var year: Int
 
     init(
-        months: [Int],
-        years: [Int],
+        options: [HomeIosMonthOption],
         selectedMonth: Int,
         selectedYear: Int,
         onApply: @escaping (_ year: Int, _ month: Int) -> Void,
         onClose: @escaping () -> Void
     ) {
-        self.months = months
-        self.years = years
+        let available = Dictionary(grouping: options, by: { Int($0.year) })
+            .mapValues { Set($0.map { Int($0.month) }.filter { homeMonthNames.indices.contains($0) }).sorted() }
+            .filter { !$0.value.isEmpty }
+        let initialYear = available[selectedYear] != nil ? selectedYear : (available.keys.max() ?? selectedYear)
+        let initialMonths = available[initialYear] ?? []
+        monthsByYear = available
         self.onApply = onApply
         self.onClose = onClose
-        _month = State(initialValue: selectedMonth)
-        _year = State(initialValue: selectedYear)
+        _month = State(initialValue: initialMonths.contains(selectedMonth) ? selectedMonth : (initialMonths.first ?? 0))
+        _year = State(initialValue: initialYear)
     }
 
-    private let columns = [GridItem(.adaptive(minimum: 104), spacing: DSSpacing.sm)]
+    private var months: [Int] { monthsByYear[year] ?? [] }
+    private var yearSelection: Binding<Int> {
+        Binding(get: { year }, set: { newYear in
+            guard let allowed = monthsByYear[newYear], let first = allowed.first else { return }
+            // Сохраняем выбранный месяц, если он ещё доступен в новом году.
+            if !allowed.contains(month) { month = first }
+            year = newYear
+        })
+    }
 
     var body: some View {
-        DSBottomSheet(header: .titleClose(title: "Выберите месяц и год", subtitle: nil), onClose: onClose) {
-            DSGroupHeader("Месяц", topSpacing: DSMetrics.groupHeadFirst)
-            LazyVGrid(columns: columns, alignment: .leading, spacing: DSSpacing.sm) {
-                ForEach(months, id: \.self) { m in
-                    DSChip(
-                        title: homeMonthNames.indices.contains(m) ? homeMonthNames[m] : "\(m + 1)",
-                        style: .choice(isSelected: m == month)
-                    ) { month = m }
+        DSBottomSheet(
+            header: .titleClose(title: "Выберите месяц и год", subtitle: nil),
+            onClose: onClose,
+            scrollsContent: false,
+            footer: AnyView(DSCTAButton(title: "Применить", isEnabled: months.contains(month)) {
+                guard months.contains(month) else { return }
+                onApply(year, month)
+            }.accessibilityIdentifier("home.month.apply"))
+        ) {
+            if monthsByYear.isEmpty {
+                Text("Нет доступных месяцев")
+                    .foregroundColor(DSColor.textMuted)
+                    .frame(maxWidth: .infinity, minHeight: 124)
+            } else {
+                GeometryReader { proxy in
+                    let gap: CGFloat = DSSpacing.sm
+                    let monthWidth = (proxy.size.width - gap) * 0.58
+                    HStack(spacing: gap) {
+                        wheelColumn("Месяц") {
+                            Picker("Месяц", selection: $month) {
+                                ForEach(months, id: \.self) { Text(homeMonthNames[$0]).tag($0) }
+                            }
+                            .accessibilityIdentifier("home.month.picker")
+                        }
+                        .frame(width: monthWidth)
+                        .clipped()
+                        wheelColumn("Год") {
+                            Picker("Год", selection: yearSelection) {
+                                ForEach(monthsByYear.keys.sorted(), id: \.self) { Text(String($0)).tag($0) }
+                            }
+                            .accessibilityIdentifier("home.year.picker")
+                        }
+                        .frame(width: proxy.size.width - gap - monthWidth)
+                        .clipped()
+                    }
                 }
+                .frame(height: 154)
             }
-            DSGroupHeader("Год")
-            LazyVGrid(columns: columns, alignment: .leading, spacing: DSSpacing.sm) {
-                ForEach(years, id: \.self) { y in
-                    DSChip(title: String(y), style: .choice(isSelected: y == year)) { year = y }
-                }
-            }
-            DSCTAButton(title: "Применить") { onApply(year, month) }
-                .padding(.top, DSSpacing.xxl)
+        }
+    }
+
+    private func wheelColumn<Wheel: View>(_ title: String, @ViewBuilder wheel: () -> Wheel) -> some View {
+        VStack(spacing: 0) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(DSColor.textMuted)
+                .accessibilityHidden(true)
+            wheel()
+                .labelsHidden()
+                .pickerStyle(.wheel)
+                .frame(height: 132)
         }
     }
 }
@@ -98,10 +140,10 @@ struct HomeDeleteRouteSheet: View {
 
 // MARK: - Список единиц текущего маршрута (§4.3)
 
-/// «Локомотивы · N» / «Поезда · N» / «Пассажиром · N» и пунктирная «+ Добавить …».
-/// Макет: `IOSUnitsSheet`.
+/// Компактный список единиц с закреплёнными действиями под ним.
 struct HomeUnitsSheet: View {
     let tile: HomeIosUnitTile
+    @Binding var opensLast: Bool
     let onSelect: (String) -> Void
     let onAdd: () -> Void
     let onClose: () -> Void
@@ -122,22 +164,22 @@ struct HomeUnitsSheet: View {
         }
     }
 
-    private var icon: DSIcon {
-        switch tile.type {
-        case "loco": return .locomotive
-        case "train": return .train
-        default: return .passenger
-        }
+    static func detents(for tile: HomeIosUnitTile) -> Set<PresentationDetent> {
+        // Один и тот же каркас: высота растёт по числу строк, длинный список прокручивается.
+        [.height(216 + CGFloat(min(tile.items.count, 4)) * 61), .large]
     }
 
     var body: some View {
-        DSBottomSheet(header: .titleClose(title: title, subtitle: nil), onClose: onClose) {
+        DSBottomSheet(
+            header: .titleClose(title: title, subtitle: nil),
+            onClose: onClose,
+            footer: AnyView(actions)
+        ) {
             DSCard {
                 ForEach(Array(tile.items.enumerated()), id: \.element.id) { index, item in
                     Button { onSelect(item.id) } label: {
                         HStack(spacing: 14) {
-                            icon.image
-                                .font(.system(size: 20, weight: .regular))
+                            HomeRouteIcon(unit: tile.type).glyph(size: 24)
                                 .foregroundColor(DSColor.accent)
                                 .frame(width: 44, height: 44)
                                 .background(DSColor.bgSubtle)
@@ -152,29 +194,70 @@ struct HomeUnitsSheet: View {
                                 .foregroundColor(DSColor.textFaint)
                         }
                         .padding(.horizontal, 18)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, DSSpacing.sm)
+                        .frame(minHeight: 60)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(DSRowPressStyle())
                     if index < tile.items.count - 1 { DSDivider(inset: 74) }
                 }
             }
-            Button(action: onAdd) {
-                HStack(spacing: DSSpacing.sm) {
-                    DSIcon.plus.image.font(.system(size: 18, weight: .semibold))
-                    Text(addTitle).font(DSFont.sans(15, .semibold))
+        }
+    }
+
+    private var actions: some View {
+        VStack(spacing: DSSpacing.md) {
+            HStack(spacing: DSSpacing.sm) {
+                Button { opensLast.toggle() } label: {
+                    Text("Всегда открывать последний")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(DSColor.text)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                .foregroundColor(DSColor.accent)
-                .frame(maxWidth: .infinity)
-                .padding(14)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(DSColor.borderStrong, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-                )
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
+
+                Toggle("Всегда открывать последний", isOn: $opensLast)
+                    .labelsHidden()
+                    .fixedSize()
+                    .tint(DSColor.accent)
+                    .accessibilityIdentifier("home.units.openLast")
             }
-            .buttonStyle(DSPressableStyle())
-            .padding(.top, DSSpacing.xl)
+            .padding(.horizontal, DSSpacing.md)
+            .frame(minHeight: 48)
+            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md))
+
+            DSCTAButton(title: addTitle, icon: .plus, action: onAdd)
+                .accessibilityIdentifier("home.units.add")
+        }
+    }
+}
+
+enum HomeRouteUnitKind: String, CaseIterable, Identifiable {
+    case loco, train, passenger
+
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .loco: return "Локомотив"
+        case .train: return "Поезд"
+        case .passenger: return "Пассажиром"
+        }
+    }
+}
+
+struct HomeRouteOpeningPreferences: DynamicProperty {
+    @AppStorage("home.alwaysOpenLast.loco") private var loco = false
+    @AppStorage("home.alwaysOpenLast.train") private var train = false
+    @AppStorage("home.alwaysOpenLast.passenger") private var passenger = false
+
+    func binding(for kind: HomeRouteUnitKind) -> Binding<Bool> {
+        switch kind {
+        case .loco: return $loco
+        case .train: return $train
+        case .passenger: return $passenger
         }
     }
 }

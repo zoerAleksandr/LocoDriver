@@ -14,21 +14,13 @@ import com.z_company.domain.entities.route.Route
 import com.z_company.domain.entities.route.UtilsForEntities.filterByConsiderFutureRoute
 import com.z_company.domain.entities.route.UtilsForEntities.findCurrentRoute
 import com.z_company.domain.entities.route.UtilsForEntities.findNextFutureRoute
-import com.z_company.domain.entities.route.UtilsForEntities.getBreakDuration
 import com.z_company.domain.entities.route.UtilsForEntities.getNightTime
 import com.z_company.domain.entities.route.UtilsForEntities.getPassengerTime
 import com.z_company.domain.entities.route.UtilsForEntities.getSingleLocomotiveTime
 import com.z_company.domain.entities.route.UtilsForEntities.getWorkTime
-import com.z_company.domain.entities.route.UtilsForEntities.getWorkTimeInMonth
 import com.z_company.domain.entities.route.UtilsForEntities.getWorkTimeWithoutHoliday
 import com.z_company.domain.entities.route.UtilsForEntities.getWorkingTimeOnAHoliday
-import com.z_company.domain.entities.route.UtilsForEntities.isExtendedServicePhaseTrains
-import com.z_company.domain.entities.route.UtilsForEntities.isFuture
-import com.z_company.domain.entities.route.UtilsForEntities.isHeavyTrains
-import com.z_company.domain.entities.route.UtilsForEntities.isHolidayTimeInRoute
-import com.z_company.domain.entities.route.UtilsForEntities.isLongCompositionTrain
 import com.z_company.domain.entities.route.UtilsForEntities.isTimeWorkValid
-import com.z_company.domain.entities.route.UtilsForEntities.isTransition
 import com.z_company.domain.entities.setting.SalarySetting
 import com.z_company.domain.entities.setting.ServicePhase
 import com.z_company.domain.entities.setting.UserSettings
@@ -103,12 +95,12 @@ class HomeScreenIosViewModel(
     private var salarySetting: SalarySetting? = null
     /** Маршруты выбранного месяца (null — ещё не загружены). */
     private var monthRoutes: List<Route>? = null
+    private var monthRoutesRequest: Pair<MonthOfYear, TimeCalculationContext>? = null
+    private var metricsRequest: Pair<MonthOfYear, TimeCalculationContext>? = null
     /** Все маршруты всех месяцев — для живых блоков, счётчиков и соседей месяца. */
     private var allRoutes: List<Route> = emptyList()
     private var monthYearList: List<Pair<Int, Int>> = emptyList()
-    private var monthList: List<Int> = emptyList()
-    private var yearList: List<Int> = emptyList()
-    private var normaHours: Int? = null
+    private var normaHours: Pair<Pair<Int, Int>, Int?>? = null
     private var metrics = Metrics()
     private var unsyncedRoutesCount = 0
     private var freeRoutesUsedCount = 0
@@ -180,6 +172,12 @@ class HomeScreenIosViewModel(
                     selectedMonthFlow.value = us.selectMonthOfYear
                     val newParams = us.selectMonthOfYear to TimeCalculationContext.from(us)
                     val isMonthOrTzChanged = routeParams.value != newParams
+                    if (isMonthOrTzChanged) {
+                        calcJob?.cancel()
+                        monthRoutesRequest = null
+                        metricsRequest = null
+                        isRoutesError = false
+                    }
                     routeParams.value = newParams
                     // Настройки могли прийти позже первого списка всех маршрутов —
                     // досчитываем живые блоки (идемпотентно, §4.3).
@@ -201,20 +199,23 @@ class HomeScreenIosViewModel(
             routeParams
                 .filterNotNull()
                 .debounce(300)
-                .flatMapLatest { (month, context) ->
+                .flatMapLatest { request ->
+                    val (month, context) = request
                     routeUseCase.routeListByMonthFlow(month, context)
                         .map<List<Route>, ResultState<List<Route>>> { ResultState.Success(it) }
                         .onStart { emit(ResultState.Loading()) }
+                        .map { result -> request to result }
                 }
-                .collect { result ->
+                .collect { (request, result) ->
+                    // Запрос предыдущего месяца ещё может вернуть данные во время debounce.
+                    if (request != routeParams.value) return@collect
                     when (result) {
-                        // Не очищаем список — старые данные видны, пока грузятся новые (§4.1).
                         is ResultState.Loading -> Unit
                         is ResultState.Success -> {
                             isRoutesError = false
                             monthRoutes = result.data
                                 .sortedByDescending { it.basicData.timeStartWork ?: Long.MIN_VALUE }
-                            rebuild()
+                            monthRoutesRequest = request
                             runAllCalculations()
                         }
                         is ResultState.Error -> {
@@ -246,8 +247,6 @@ class HomeScreenIosViewModel(
     private fun loadMonthList() {
         viewModelScope.launch {
             calendarUseCase.loadFlowMonthOfYearListState().collect { list ->
-                monthList = list.map { it.month }.distinct().sorted()
-                yearList = list.map { it.year }.distinct().sorted()
                 monthYearList = list
                     .map { it.year to it.month }
                     .distinct()
@@ -264,7 +263,7 @@ class HomeScreenIosViewModel(
                 .distinctUntilChanged()
                 .flatMapLatest { pair ->
                     if (pair == null) flowOf(null)
-                    else normaUseCase.normaHoursFlow(pair.first, pair.second).map { it as Int? }
+                    else normaUseCase.normaHoursFlow(pair.first, pair.second).map { pair to it }
                 }
                 .collect { hours ->
                     normaHours = hours
@@ -307,10 +306,14 @@ class HomeScreenIosViewModel(
         val us = userSettings ?: return
         val ss = salarySetting ?: return
         val routes = monthRoutes ?: return
+        val request = routeParams.value ?: return
+        if (monthRoutesRequest != request) return
         val all = allRoutes
         calcJob?.cancel()
         calcJob = viewModelScope.launch {
             val result = withContext(Dispatchers.Default) { computeMetrics(us, ss, routes, all, nowMs()) }
+            if (request != routeParams.value) return@launch
+            metricsRequest = request
             metrics = result.first
             lastAdjacentRouteIds = result.second
             rebuild()
@@ -406,6 +409,13 @@ class HomeScreenIosViewModel(
             _ui.value = _ui.value.copy(isBackgroundSyncing = isBackgroundSyncing, isAuthorized = isAuthorized)
             return
         }
+        val request = routeParams.value ?: return
+        // Публикуем месяц, индикаторы и маршруты одним снимком. Пока запрос в работе,
+        // оставляем предыдущий снимок, чтобы не показать его под новым заголовком.
+        if (!isRoutesError && (monthRoutesRequest != request || metricsRequest != request)) {
+            _ui.value = _ui.value.copy(isBackgroundSyncing = isBackgroundSyncing, isAuthorized = isAuthorized)
+            return
+        }
         val now = nowMs()
         val month = us.selectMonthOfYear
         val isDecimal = us.isDecimalTime
@@ -416,7 +426,8 @@ class HomeScreenIosViewModel(
         // ── «ОТРАБОТАНО» ──
         val totalTime = metrics.timeWithoutHoliday
         val totalWithHoliday = metrics.totalTimeWithHoliday
-        val normaMonth = normaHours ?: month.getPersonalNormaHours(sharedPrefs.getWorkScheduleProfile())
+        val normaMonth = normaHours
+            ?.takeIf { it.first == (month.year to month.month) }?.second ?: month.getPersonalNormaHours(sharedPrefs.getWorkScheduleProfile())
         val chip = if (normaMonth > 0 && totalWithHoliday.value != null) {
             val diff = totalTime - normaMonth.toLong() * HOUR
             val text = fmtDuration(abs(diff), isDecimal)
@@ -446,8 +457,7 @@ class HomeScreenIosViewModel(
             selectedYear = month.year,
             hasPrevMonth = currentIndex > 0,
             hasNextMonth = currentIndex in 0 until monthYearList.lastIndex,
-            monthOptions = monthList,
-            yearOptions = yearList,
+            monthOptions = monthYearList.map { (year, month) -> HomeIosMonthOption(year, month) },
             moneyText = moneyText,
             moneyState = moneyState,
             totalTimeText = totalWithHoliday.value?.let { fmtDuration(it, isDecimal) },
@@ -612,75 +622,8 @@ class HomeScreenIosViewModel(
     ): List<HomeIosRouteCard> {
         val routes = monthRoutes ?: return emptyList()
         val count = routes.size
-        val ctx = TimeCalculationContext.from(us)
-        val offsetMs = us.timeZone
         return routes.take(2).mapIndexed { index, route ->
-            val start = route.basicData.timeStartWork
-            val end = route.basicData.timeEndWork
-            val isDifferenceDate = start != null && end != null &&
-                localDate(start, displayTz) != localDate(end, displayTz)
-            val endText = when {
-                end == null -> ""
-                isDifferenceDate || start == null -> fmtDateMiniTime(end, displayTz)
-                else -> fmtTime(end, displayTz)
-            }
-            val workInMonth = runCatching { route.getWorkTimeInMonth(month, ctx) }.getOrNull()
-            val workTime = route.getWorkTime()
-            val icons = buildList {
-                if (runCatching { isHolidayTimeInRoute(month, us, route) }.getOrDefault(false)) add("holiday")
-                if (route.getBreakDuration() > 0L) add("break")
-                if (runCatching { isLongCompositionTrain(ss, route) }.getOrDefault(false)) add("length")
-                if (runCatching { isHeavyTrains(ss, route) }.getOrDefault(false)) add("weight")
-                if (runCatching { isExtendedServicePhaseTrains(ss, route) }.getOrDefault(false)) add("shoulder")
-                if (route.basicData.isOnePersonOperation) add("solo")
-                if ((route.getPassengerTime() ?: 0L) > 0L) add("passenger")
-                if (workTime != null && workTime > 12 * HOUR) add("over12")
-                if (route.trains.any { it.pusher != null }) add("pusher")
-                if (route.trains.any { it.doubleTraction != null }) add("double")
-                if (route.trains.any { it.doubledTrain != null }) add("coupled")
-            }
-            HomeIosRouteCard(
-                basicId = route.basicData.id,
-                startText = start?.let { fmtDateMiniTime(it, displayTz) } ?: "",
-                endText = endText,
-                endTextWithDate = end?.let { fmtDateMiniTime(it, displayTz) } ?: "",
-                durationText = fmtDuration(workInMonth, us.isDecimalTime),
-                summary = routeSummary(route),
-                numberText = "#${count - index}",
-                // BUG-16 (паритет с Android): isFuture прибавляет к now смещение пояса
-                // пользователя от Москвы (UserSettings.timeZone).
-                isFuture = route.isFuture(offsetMs),
-                isTransition = route.isTransition(offsetMs),
-                icons = icons,
-                isSynchronized = route.basicData.isSynchronized,
-                isFavorite = route.basicData.isFavorite,
-            )
-        }
-    }
-
-    /** Свёрнутая строка карточки: поезд с самым поздним отправлением с первой станции, иначе первая прочая работа. */
-    private fun routeSummary(route: Route): String {
-        val sortedTrains = route.trains
-            .filter { it.stations.firstOrNull()?.timeDeparture != null }
-            .sortedByDescending { it.stations.firstOrNull()?.timeDeparture } +
-            route.trains.filter { it.stations.firstOrNull()?.timeDeparture == null }
-        val train = sortedTrains.firstOrNull()
-        if (train != null) {
-            val tn = if (!train.number.isNullOrBlank()) "№${train.number} " else ""
-            val first = train.stations.firstOrNull()?.stationName?.takeIf { it.isNotBlank() }
-            val last = if (train.stations.size > 1) train.stations.last().stationName?.takeIf { it.isNotBlank() } else null
-            val path = when {
-                first != null && last != null -> "$first — $last"
-                else -> first ?: last ?: ""
-            }
-            return "$tn$path".trim()
-        }
-        val otherWork = route.otherWorks.firstOrNull() ?: return ""
-        val type = otherWork.workType?.takeIf { it.isNotBlank() }
-        val station = otherWork.station?.takeIf { it.isNotBlank() }
-        return when {
-            type != null && station != null -> "$type — $station"
-            else -> type ?: station ?: ""
+            HomeRouteCardBuilder.build(route, index, count, us, ss, month, displayTz)
         }
     }
 
@@ -967,7 +910,8 @@ class HomeScreenIosViewModel(
     }
 
     private fun locoTile(route: Route): HomeIosUnitTile {
-        val locos = route.locomotives
+        val locos = route.locomotives.filter { it.timeStartOfAcceptance != null }
+            .sortedBy { it.timeStartOfAcceptance } + route.locomotives.filter { it.timeStartOfAcceptance == null }
         return HomeIosUnitTile(
             type = "loco",
             count = locos.size,
@@ -978,7 +922,7 @@ class HomeScreenIosViewModel(
     }
 
     private fun trainTile(route: Route): HomeIosUnitTile {
-        val trains = route.trains
+        val trains = com.z_company.domain.autorecord.TrainOrdering.sortForDisplay(route.trains)
         fun parts(t: com.z_company.domain.entities.route.Train): Triple<String, String?, String> {
             val first = t.stations.firstOrNull()?.stationName
             val last = if (t.stations.size > 1) t.stations.last().stationName else null
@@ -1489,9 +1433,6 @@ class HomeScreenIosViewModel(
 
     private fun ratio(value: Long, base: Long): Float =
         (value.toFloat() / base.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-
-    private fun localDate(ms: Long, tz: TimeZone) =
-        Instant.fromEpochMilliseconds(ms).toLocalDateTime(tz).date
 
     private fun two(n: Int): String = if (n < 10) "0$n" else n.toString()
 

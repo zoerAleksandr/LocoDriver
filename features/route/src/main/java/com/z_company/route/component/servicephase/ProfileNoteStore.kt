@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import com.z_company.domain.track.KmMarks
 import com.z_company.domain.track.SectionProfile
 import com.z_company.domain.track.TrackWarnings
+import com.z_company.repository.remote_rest.tracks.ProfileNoteSyncBody
+import com.z_company.repository.remote_rest.tracks.ProfileNoteSyncOperation
+import com.z_company.repository.remote_rest.tracks.ProfileNoteSyncSnapshot
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -33,12 +36,14 @@ internal data class ProfileNote(
     val location: ProfileNoteLocation,
     val segment: ProfileNoteSegment?,
     val text: String,
+    val sharedSegmentName: String? = null,
 ) {
     fun axisKmOn(section: SectionProfile, segments: List<ProfileNoteSegment>): Double? {
         val length = section.axis.locator.lengthKm.takeIf { it > 0 } ?: section.lengthKm
         if (axisHash == section.axisHash) return location.axisKm.takeIf { it in 0.0..length }
         val railKm = location.railKm ?: return null
-        val segment = segment?.let { saved -> segments.firstOrNull { it.from == saved.from && it.to == saved.to } ?: return null }
+        val name = sharedSegmentName ?: segment?.title(reversed = false)
+        val segment = name?.let { label -> segments.singleOrNull { it.title(reversed = false) == label } ?: return null }
         return noteCandidates(section, railKm, segment).singleOrNull()
     }
 }
@@ -99,28 +104,86 @@ internal class ProfileNoteStore internal constructor(private val prefs: SharedPr
     }.flowOn(Dispatchers.IO)
 
     suspend fun add(accountId: String, sectionId: String, note: ProfileNote): Boolean =
-        update(accountId, sectionId) { notes -> notes.filterNot { it.id == note.id } + note }
+        update(accountId, sectionId, operation(note), note)
 
     suspend fun delete(accountId: String, sectionId: String, noteId: String): Boolean =
-        update(accountId, sectionId) { notes -> notes.filterNot { it.id == noteId } }
+        update(accountId, sectionId, ProfileNoteSyncOperation(noteId), null)
+
+    private data class LocalSync(val revision: Long, val pending: List<ProfileNoteSyncOperation>)
+
+    private fun localSync(key: String, notes: List<ProfileNote>): LocalSync {
+        val raw = prefs.getString("$key.sync", null)
+            ?: return LocalSync(0, notes.map(::operation))
+        val json = JSONObject(raw)
+        val pending = json.getJSONArray("pending")
+        return LocalSync(json.getLong("revision"), List(pending.length()) {
+            ProfileNoteSyncOperation.decode(pending.getJSONObject(it).toString())
+        })
+    }
+
+    private fun commit(key: String, notes: List<ProfileNote>, sync: LocalSync): Boolean {
+        val changes = JSONArray(sync.pending.map {
+            JSONObject(it.encode())
+        })
+        return prefs.edit()
+            .putString(key, notes.takeIf { it.isNotEmpty() }?.let { JSONArray(it.map(::encode)).toString() })
+            .putString("$key.sync", JSONObject().put("revision", sync.revision).put("pending", changes).toString())
+            .commit()
+    }
 
     private suspend fun update(
-        accountId: String, sectionId: String, change: (List<ProfileNote>) -> List<ProfileNote>,
+        accountId: String, sectionId: String, operation: ProfileNoteSyncOperation, note: ProfileNote?,
     ): Boolean = withContext(Dispatchers.IO) {
         writes.withLock {
             runCatching {
                 val key = key(accountId, sectionId)
-                val previous = prefs.getString(key, null)
-                val before = read(previous)
-                val after = change(before)
-                if (after == before) return@runCatching true
-                val encoded = after.takeIf { it.isNotEmpty() }?.let { JSONArray(it.map(::encode)).toString() }
-                val saved = prefs.edit().putString(key, encoded).commit()
-                if (!saved) prefs.edit().putString(key, previous).apply()
-                saved
+                val before = read(prefs.getString(key, null))
+                val sync = localSync(key, before)
+                commit(key, before.filterNot { it.id.equals(operation.id, true) } + listOfNotNull(note),
+                    sync.copy(pending = sync.pending.filterNot { it.id.equals(operation.id, true) } + operation))
             }.getOrDefault(false)
         }
     }
+
+    suspend fun pending(accountId: String, sectionId: String): List<ProfileNoteSyncOperation> =
+        withContext(Dispatchers.IO) {
+            writes.withLock {
+                val key = key(accountId, sectionId)
+                localSync(key, read(prefs.getString(key, null))).pending.filter { op -> op.note?.text?.let { it.codePointCount(0, it.length) <= 4000 } ?: true }.take(8)
+            }
+        }
+
+    suspend fun merge(accountId: String, section: SectionProfile, sent: List<ProfileNoteSyncOperation>,
+                      snapshot: ProfileNoteSyncSnapshot) = withContext(Dispatchers.IO) {
+        writes.withLock {
+            val key = key(accountId, section.id)
+            val before = read(prefs.getString(key, null))
+            val local = localSync(key, before)
+            if (snapshot.revision < local.revision ||
+                (snapshot.revision == local.revision && sent.isEmpty())) return@withLock
+            require(snapshot.operations.size <= 1024)
+            val server = snapshot.operations.associateBy { it.id.lowercase() }
+            require(server.size == snapshot.operations.size)
+            val remaining = local.pending.filterNot { op ->
+                val acknowledged = server[op.id.lowercase()]
+                op in sent && acknowledged != null && (op.note != null || acknowledged.note == null)
+            }
+            val waiting = remaining.associateBy { it.id.lowercase() }
+            val legs = profileNoteSegments(section)
+            fun placement(op: ProfileNoteSyncOperation): ProfileNote? = op.note?.let { body ->
+                ProfileNote(op.id, body.axisHash.orEmpty(), ProfileNoteLocation(body.axisKm, body.railKm),
+                    body.segmentName?.let { label -> legs.singleOrNull { it.title(false) == label } }, body.text, body.segmentName)
+            }
+            val notes = snapshot.operations.filterNot { waiting.containsKey(it.id.lowercase()) }.mapNotNull(::placement) +
+                remaining.filterNot { server[it.id.lowercase()]?.let { remote -> remote.note == null } == true }.mapNotNull(::placement)
+            check(commit(key, notes, LocalSync(snapshot.revision, remaining)))
+        }
+    }
+
+    private fun operation(note: ProfileNote) = ProfileNoteSyncOperation(
+        note.id, ProfileNoteSyncBody(note.text, note.location.axisKm, note.location.railKm,
+            note.axisHash.takeIf { it.isNotBlank() }, segmentName = note.sharedSegmentName ?: note.segment?.title(false)),
+    )
 
     private fun read(value: String?): List<ProfileNote> {
         val data = JSONArray(value ?: return emptyList())
@@ -140,6 +203,7 @@ internal class ProfileNoteStore internal constructor(private val prefs: SharedPr
                 put("toKm", segment.toKm)
             })
         }
+        note.sharedSegmentName?.let { put("segmentName", it) }
         put("text", note.text)
     }
 
@@ -151,6 +215,7 @@ internal class ProfileNoteStore internal constructor(private val prefs: SharedPr
             ProfileNoteSegment(it.getString("from"), it.getString("to"), it.getDouble("fromKm"), it.getDouble("toKm"))
         },
         text = data.getString("text"),
+        sharedSegmentName = data.optString("segmentName").takeIf { it.isNotBlank() },
     )
 
     private fun key(accountId: String, sectionId: String): String = MessageDigest.getInstance("SHA-256")

@@ -20,9 +20,7 @@ data class HomeIosScreenUi(
     val selectedYear: Int = 0,
     val hasPrevMonth: Boolean = false,
     val hasNextMonth: Boolean = false,
-    /** Доступные месяцы (0-based) и годы для шторки выбора месяца. */
-    val monthOptions: List<Int> = emptyList(),
-    val yearOptions: List<Int> = emptyList(),
+    val monthOptions: List<HomeIosMonthOption> = emptyList(),
     // ── Блок «ОТРАБОТАНО» (§4.4 п.3) ──
     /** «К выдаче»: готовая строка, «считаем деньги» или «—». */
     val moneyText: String = "считаем деньги",
@@ -49,6 +47,9 @@ data class HomeIosScreenUi(
     /** Авторизован ли пользователь (непустой bearer-токен) — для гейта покупок. */
     val isAuthorized: Boolean = false,
 )
+
+/** Существующая календарная пара; month — 0-based. */
+data class HomeIosMonthOption(val year: Int, val month: Int)
 
 /** Строка карусели метрик: подпись … значение + полоса прогресса. */
 data class HomeIosMetricRow(

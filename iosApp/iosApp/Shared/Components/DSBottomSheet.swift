@@ -25,6 +25,8 @@ struct DSBottomSheet<Content: View>: View {
     let header: Header
     var showsGrabber: Bool = true
     var onClose: () -> Void
+    var scrollsContent = true
+    var footer: AnyView? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -36,17 +38,42 @@ struct DSBottomSheet<Content: View>: View {
                     .padding(.top, 10)
             }
             headerView
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    content()
+            if scrollsContent {
+                ScrollView {
+                    sheetContent
                 }
-                .padding(.horizontal, DSMetrics.screenPadX)
-                .padding(.top, DSSpacing.sm)
-                .padding(.bottom, 28)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                sheetContent
+                Spacer(minLength: 0)
+            }
+            if let footer {
+                footer
+                    .padding(.horizontal, DSMetrics.screenPadX)
+                    .padding(.top, DSSpacing.sm)
+                    .padding(.bottom, DSSpacing.lg)
             }
         }
         .background(DSColor.bg.ignoresSafeArea())
+        .dsSheetCornerRadius(DSRadius.sheet)
+    }
+
+    private var sheetContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+        }
+        .padding(.horizontal, DSMetrics.screenPadX)
+        .padding(.top, contentTopInset)
+        .padding(.bottom, footer == nil ? 28 : DSSpacing.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var headerTopInset: CGFloat {
+        showsGrabber ? DSSpacing.lg : DSMetrics.sheetHeaderTopInset
+    }
+
+    private var contentTopInset: CGFloat {
+        if case .none = header { return headerTopInset }
+        return DSSpacing.sm
     }
 
     @ViewBuilder
@@ -64,7 +91,7 @@ struct DSBottomSheet<Content: View>: View {
                 DSIconButton(icon: .close, variant: .subtle, size: 30, accessibilityLabel: "Закрыть", action: onClose)
             }
             .padding(.horizontal, DSMetrics.rowPadX)
-            .padding(.top, 12)
+            .padding(.top, headerTopInset)
             .padding(.bottom, 8)
         case let .cancelDone(title, cancel, done, onDone):
             VStack(spacing: 0) {
@@ -80,7 +107,7 @@ struct DSBottomSheet<Content: View>: View {
                         .foregroundColor(DSColor.accent)
                 }
                 .padding(.horizontal, DSMetrics.screenPadX)
-                .padding(.top, 8)
+                .padding(.top, headerTopInset)
                 .padding(.bottom, 14)
                 DSDivider(inset: 0)
             }
@@ -91,18 +118,31 @@ struct DSBottomSheet<Content: View>: View {
 }
 
 extension View {
+    /// С7: радиус шторки из макета (`DSRadius.sheet`).
+    /// `presentationCornerRadius` — iOS 16.4+; на iOS 16.0–16.3 публичного API
+    /// нет — остаётся системный радиус (deployment target не поднимаем).
+    @ViewBuilder
+    func dsSheetCornerRadius(_ radius: CGFloat) -> some View {
+        if #available(iOS 16.4, *) {
+            self.presentationCornerRadius(radius)
+        } else {
+            self
+        }
+    }
+
     /// Показывает шторку кита через системный `.sheet` (iOS 16: detents).
     /// Системный грэббер скрыт — каркас рисует свой.
-    /// ⚠️ Радиус системной шторки на iOS 16 изменить нельзя
-    /// (`presentationCornerRadius` — iOS 16.4+); используется системный.
+    /// ⚠️ Радиус шторки задаёт `DSBottomSheet` через `presentationCornerRadius`
+    /// (iOS 16.4+); на iOS 16.0–16.3 остаётся системный.
     func dsSheet<Item: Identifiable, SheetContent: View>(
         item: Binding<Item?>,
         detents: Set<PresentationDetent> = [.medium, .large],
+        detentsForItem: ((Item) -> Set<PresentationDetent>)? = nil,
         @ViewBuilder content: @escaping (Item) -> SheetContent
     ) -> some View {
         sheet(item: item) { value in
             content(value)
-                .presentationDetents(detents)
+                .presentationDetents(detentsForItem?(value) ?? detents)
                 .presentationDragIndicator(.hidden)
         }
     }

@@ -3,6 +3,7 @@ package com.z_company.domain.trip
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import com.z_company.domain.track.newContribSessionId
+import kotlin.math.PI
 import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.sin
@@ -92,10 +93,10 @@ object TripStats {
     private const val EARTH_R_M = 6_371_000.0
 
     fun haversineM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-        val p1 = Math.toRadians(lat1)
-        val p2 = Math.toRadians(lat2)
+        val p1 = lat1 * (PI / 180.0)
+        val p2 = lat2 * (PI / 180.0)
         val dp = p2 - p1
-        val dl = Math.toRadians(lon2 - lon1)
+        val dl = (lon2 - lon1) * (PI / 180.0)
         val a = sin(dp / 2) * sin(dp / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2)
         return 2 * EARTH_R_M * asin(sqrt(a.coerceIn(0.0, 1.0)))
     }
@@ -212,51 +213,51 @@ class TripSessionBuffer(private val maxPoints: Int = MAX_POINTS) {
  * согласие №2 проверяет вызывающая сторона. Сеанс начинается с первой точки, заканчивается [drainSession].
  */
 object TripJournal {
-    private val lock = Any()
+    private val lock = TripJournalLock()
     private var buffer: TripSessionBuffer? = null
 
-    fun isActive(): Boolean = synchronized(lock) { buffer != null }
+    fun isActive(): Boolean = lock.withLock { buffer != null }
 
     /** Явное начало сеанса (не обязательно: первая точка начинает сама). */
     fun begin() {
-        synchronized(lock) { if (buffer == null) buffer = TripSessionBuffer() }
+        lock.withLock { if (buffer == null) buffer = TripSessionBuffer() }
     }
 
     /** Точка трека; сеанс без буфера начинается с первой точки. */
     fun recordPoint(sample: TripPointSample) {
-        synchronized(lock) {
+        lock.withLock {
             val b = buffer ?: TripSessionBuffer().also { buffer = it }
             b.addPoint(sample)
         }
     }
 
     fun recordStopArrival(stationName: String, lat: Double, lon: Double, atMs: Long) {
-        synchronized(lock) { buffer?.addStopArrival(stationName, lat, lon, atMs) }
+        lock.withLock { buffer?.addStopArrival(stationName, lat, lon, atMs) }
     }
 
     fun recordStopDeparture(atMs: Long) {
-        synchronized(lock) { buffer?.addStopDeparture(atMs) }
+        lock.withLock { buffer?.addStopDeparture(atMs) }
     }
 
     fun setTrainNumber(number: String?) {
-        synchronized(lock) { buffer?.setTrainNumber(number) }
+        lock.withLock { buffer?.setTrainNumber(number) }
     }
 
     fun recordChoice(divergenceId: String, trackId: String, trackLabel: String?, atMs: Long, source: String) {
-        synchronized(lock) { buffer?.addChoice(divergenceId, trackId, trackLabel, atMs, source) }
+        lock.withLock { buffer?.addChoice(divergenceId, trackId, trackLabel, atMs, source) }
     }
 
     fun recordDirection(value: Boolean) {
-        synchronized(lock) { buffer?.setDirection(value) }
+        lock.withLock { buffer?.setDirection(value) }
     }
 
     /** Сеанс закончен: забрать поездку (null - точек меньше двух) и начать новый сеанс. */
-    fun drainSession(endedAtMs: Long): TripSessionData? = synchronized(lock) {
+    fun drainSession(endedAtMs: Long): TripSessionData? = lock.withLock {
         buffer?.finish(endedAtMs)
     }
 
     /** Отзыв согласия / сброс: накопленное забыть, сеанс закрыть. */
-    fun clearSession() = synchronized(lock) {
+    fun clearSession() = lock.withLock {
         buffer?.clear()
         buffer = null
     }

@@ -7,7 +7,7 @@ import UIKit
 /// Каждый цвет — динамический `UIColor`: светлая/тёмная тема переключается
 /// системой автоматически (в т.ч. в `#Preview` через `.preferredColorScheme`).
 ///
-/// Правило: в экранах и компонентах цвета берутся ТОЛЬКО отсюда
+/// Правило: в экранах и компонентах цвета берутся из токенов этого файла
 /// (`DSColor.surface`, `DSColor.textMuted`, …), никаких `#hex` и
 /// `Color(UIColor.secondarySystemBackground)`.
 enum DSColor {
@@ -68,6 +68,34 @@ enum DSColor {
             traits.userInterfaceStyle == .dark ? d : l
         })
     }
+}
+
+/// Та же семантическая палитра, что в releaseColor() календаря Android.
+enum DSAbsenceColor: String {
+    case vacation, sick, courses, donor, childCare, dayOff, businessTrip, technicalStudy, other
+
+    init(kind: String?) {
+        self = kind.flatMap(Self.init(rawValue:)) ?? .other
+    }
+
+    var tint: Color {
+        let hex: UInt32
+        switch self {
+        case .vacation: hex = 0x34C759
+        case .sick: hex = 0xFF9F0A
+        case .courses: hex = 0xAF52DE
+        case .donor: hex = 0xFF3B30
+        case .childCare: hex = 0x00A0F5
+        case .dayOff: hex = 0xF4433C
+        case .businessTrip: hex = 0x30B0C7
+        case .technicalStudy: hex = 0x5856D6
+        case .other: hex = 0x8A8278
+        }
+        return Color(uiColor: UIColor(dsHex: hex))
+    }
+
+    /// Контрастный текст на сплошной заливке: чёрный на светлых тонах, белый на индиго.
+    var solidInk: Color { self == .technicalStudy ? .white : .black }
 }
 
 extension UIColor {
