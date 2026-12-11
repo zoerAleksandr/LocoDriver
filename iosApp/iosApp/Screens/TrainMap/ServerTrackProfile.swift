@@ -50,6 +50,8 @@ enum ServerTrackProfile {
         let trackLabel: String?
         let facing: Int?
         let direction: String?
+        let railKm: Int?
+        let picket: Int?
     }
 
     static func decode(_ data: Data, expectedID: String, expectedVersion: Int? = nil) throws -> TrainTrackProfile {
@@ -76,7 +78,8 @@ enum ServerTrackProfile {
                 let direction = kind == .signal ? object.facing : (object.direction == "forward" ? 1 : object.direction == "reverse" ? -1 : nil)
                 objects.append(.init(id: objects.count, kind: kind, km: object.km,
                                      name: name.isEmpty ? kind.title : String(name.prefix(160)),
-                                     track: object.track, direction: direction, trackLabel: object.trackLabel))
+                                     track: object.track, direction: direction, trackLabel: object.trackLabel,
+                                     railKm: object.railKm, picket: object.picket))
             }
         }
         add(wire.signals, kind: .signal)

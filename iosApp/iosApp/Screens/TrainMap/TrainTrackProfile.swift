@@ -50,6 +50,23 @@ struct TrainTrackProfile: Identifiable, Sendable {
         let track: String?
         var direction: Int? = nil
         var trackLabel: String? = nil
+        var railKm: Int? = nil
+        var picket: Int? = nil
+
+        func nextObjectTitle(reversed: Bool) -> String {
+            guard kind == .signal else { return kind.title }
+            let designation = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = designation.isEmpty || designation == kind.title ? kind.title : "\(kind.title) \(designation)"
+            return title + (direction == (reversed ? 1 : -1) ? " (спиной)" : "")
+        }
+
+        fileprivate var parityLabel: String? {
+            switch track?.uppercased() {
+            case "E", "EVEN", "Ч": return "E"
+            case "O", "ODD", "Н": return "O"
+            default: return nil
+            }
+        }
 
         /// Facing and brake-test direction are relative to the source axis, not the mileage labels.
         func isVisible(reversed: Bool) -> Bool {
@@ -67,16 +84,39 @@ struct TrainTrackProfile: Identifiable, Sendable {
         }.min(by: { $0.distanceKm < $1.distanceKm })
     }
 
-    func nextObject(from km: Double, reversed: Bool, track: String?) -> (object: TrackObject, distanceKm: Double)? {
-        objects.compactMap { object -> (object: TrackObject, distanceKm: Double)? in
-            let distance = (object.km - km) * (reversed ? -1 : 1)
-            guard distance > 0.02, object.isVisible(reversed: reversed) else { return nil }
+    func nextObject(from km: Double, reversed: Bool, track: String?, manualTrack: Bool = false)
+        -> (object: TrackObject, distanceKm: Double)? {
+        let travelDirection = reversed ? -1 : 1
+        let trackRow = track == "1" ? "O" : track == "2" ? "E" : nil
+        let rules = server?.trackDirectionRules ?? []
+        func configuredRow(at axisKm: Double) -> String? {
+            guard let rule = rules.first(where: { $0.fromKm <= axisKm && axisKm < $0.toKm }) else { return nil }
+            return rule.evenAxisDir == travelDirection ? "E" : "O"
+        }
+        let hasSignals = objects.contains { $0.kind == .signal }
+        let facingRow = objects.lazy.filter {
+            $0.kind == .signal && $0.direction == travelDirection && $0.parityLabel != nil && abs($0.km - km) <= 15
+        }.min(by: { abs($0.km - km) < abs($1.km - km) })?.parityLabel
+        let crossingRow = manualTrack ? trackRow ?? configuredRow(at: km) ?? facingRow
+            : configuredRow(at: km) ?? trackRow ?? facingRow
+        return objects.compactMap { object -> (object: TrackObject, distanceKm: Double)? in
+            let distance = (object.km - km) * Double(travelDirection)
+            guard distance > 0.02, object.kind != .brakeTest else { return nil }
             let label = object.trackLabel ?? object.track
-            // E/O describe direction/parity, not a numbered track.
             if let label, Int(label) != nil, label != track { return nil }
+            if object.kind == .signal {
+                let onExplicitTrack = track != nil && label == track
+                let selectedRow = manualTrack ? trackRow : configuredRow(at: object.km) ?? trackRow
+                let matchesRow = selectedRow.flatMap { row in object.parityLabel.map { $0 == row } }
+                guard onExplicitTrack || (matchesRow ?? object.isVisible(reversed: reversed)) else { return nil }
+            } else if hasSignals, let row = object.parityLabel, row != crossingRow {
+                return nil
+            }
             return (object, distance)
         }.min(by: {
-            $0.distanceKm != $1.distanceKm ? $0.distanceKm < $1.distanceKm : $0.object.id < $1.object.id
+            if $0.distanceKm != $1.distanceKm { return $0.distanceKm < $1.distanceKm }
+            if $0.object.kind != $1.object.kind { return $0.object.kind == .signal }
+            return $0.object.id < $1.object.id
         })
     }
 

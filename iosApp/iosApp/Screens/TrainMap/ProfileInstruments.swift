@@ -7,7 +7,8 @@ final class ProfileInstruments: ObservableObject {
 
     struct RailScope: Equatable {
         let sectionID: String
-        let trackNumber: Int
+        let trackLabel: String?
+        let axisRevision: Int?
         let trainID: String?
     }
 
@@ -27,7 +28,7 @@ final class ProfileInstruments: ObservableObject {
     @Published private(set) var stopwatch = Phase.idle
     @Published private(set) var distancePhase = Phase.idle
     @Published private var railPosition: RailPosition?
-    @Published private var stoppedMeters: Double?
+    @Published private var lastMeasuredMeters: Double?
     @Published var lengthOverrides: [String: Int] = [:]
 
     private let clock = ContinuousClock()
@@ -77,6 +78,9 @@ final class ProfileInstruments: ObservableObject {
         guard position.scope == railScope, position.axisKm.isFinite, position.axisKm >= 0,
               isFresh(position, at: .now), railPosition.map({ $0.timestamp <= position.timestamp }) ?? true else { return }
         railPosition = position
+        if let origin, distancePhase == .running {
+            lastMeasuredMeters = abs(position.axisKm - origin.axisKm) * 1000
+        }
     }
 
     func loseRailMatch(for scope: RailScope) {
@@ -100,14 +104,17 @@ final class ProfileInstruments: ObservableObject {
         return currentPosition(at: now) != nil
     }
 
+    var distanceStartKm: Double? { origin?.axisKm }
+
     func measuredMeters(at now: Date) -> Double? {
         switch distancePhase {
         case .idle: return canStart(at: now) ? 0 : nil
-        case .stopped: return stoppedMeters
-        case .running:
-            guard let origin, let position = currentPosition(at: now), origin.scope == position.scope else { return nil }
-            return abs(position.axisKm - origin.axisKm) * 1000
+        case .stopped, .running: return lastMeasuredMeters
         }
+    }
+
+    func isWaitingForPosition(at now: Date) -> Bool {
+        distancePhase != .stopped && !canStart(at: now)
     }
 
     func distanceAction() {
@@ -127,9 +134,9 @@ final class ProfileInstruments: ObservableObject {
             #endif
             guard let position = currentPosition(at: .now) else { return }
             origin = position
+            lastMeasuredMeters = 0
             distancePhase = .running
         case .running:
-            stoppedMeters = measuredMeters(at: .now)
             #if DEBUG
             demoTask?.cancel()
             #endif
@@ -145,7 +152,7 @@ final class ProfileInstruments: ObservableObject {
         demoTask = nil
         #endif
         origin = nil
-        stoppedMeters = nil
+        lastMeasuredMeters = nil
         distancePhase = .idle
     }
 
@@ -226,12 +233,15 @@ struct ProfileDistanceCard: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let now = Date.now
             let meters = instruments.measuredMeters(at: now)
-            let maxMeters = trainLength.map(Double.init) ?? max(1000, ceil((meters ?? 0) / 1000) * 1000)
+            let trainMeters = trainLength.flatMap { $0 > 0 ? $0 : nil }
+            let maxMeters = trainMeters.map(Double.init) ?? max(1000, ceil((meters ?? 0) / 1000) * 1000)
+            let cleared = trainMeters.map { (meters ?? 0) >= Double($0) } ?? false
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 4) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Расстояние").font(.subheadline.weight(.semibold))
                         Text(value(meters)).font(.headline.monospacedDigit())
+                            .foregroundStyle(cleared ? DSColor.accent : DSColor.text)
                             .lineLimit(1).minimumScaleFactor(0.75)
                             .accessibilityLabel(meters == nil ? "Нет привязки к пути" : value(meters))
                             .accessibilityIdentifier("profile.distance.value")
@@ -242,9 +252,42 @@ struct ProfileDistanceCard: View {
                         .disabled(instruments.distancePhase == .idle && !instruments.canStart(at: now))
                         .accessibilityIdentifier("profile.distance.action")
                 }
-                ProgressView(value: min(meters ?? 0, maxMeters), total: maxMeters)
-                    .tint(DSColor.accent)
-                    .accessibilityLabel("Шкала расстояния")
+                Canvas { context, size in
+                    let y = size.height - 2
+                    let width = max(0, size.width - 2)
+                    var ticks = Path()
+                    for index in 0...4 {
+                        let x = 1 + width * CGFloat(index) / 4
+                        ticks.move(to: CGPoint(x: x, y: y))
+                        ticks.addLine(to: CGPoint(x: x, y: index.isMultiple(of: 2) ? 1 : y / 2))
+                    }
+                    context.stroke(ticks, with: .color(DSColor.borderStrong), lineWidth: 1)
+                    let end = max(0, min(1, (meters ?? 0) / maxMeters))
+                    let line = Path { p in
+                        p.move(to: CGPoint(x: 1, y: y))
+                        p.addLine(to: CGPoint(x: 1 + width, y: y))
+                    }
+                    context.stroke(line, with: .color(DSColor.borderStrong), lineWidth: 2)
+                    if end > 0 {
+                        let fill = Path { p in
+                            p.move(to: CGPoint(x: 1, y: y))
+                            p.addLine(to: CGPoint(x: 1 + width * CGFloat(end), y: y))
+                        }
+                        context.stroke(fill, with: .color(DSColor.accent), lineWidth: 3)
+                    }
+                }
+                .frame(height: 12)
+                .accessibilityHidden(true)
+                HStack {
+                    Text("0 м")
+                    Spacer()
+                    Text(trainMeters.map { "Поезд \($0) м" } ?? value(maxMeters))
+                }
+                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                if instruments.isWaitingForPosition(at: now) {
+                    Text("Ожидание привязки GPS к пути")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
             }
             .profileToolCard()
         }

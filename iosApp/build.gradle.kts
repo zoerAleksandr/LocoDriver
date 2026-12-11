@@ -31,6 +31,7 @@ kotlin {
             export(project(Libs.project_data_remote))
             // Экспортируем core, чтобы Swift видел fun initSentry()
             export(project(Libs.project_core))
+            export(project(Libs.project_domain))
         }
     }
 
@@ -49,7 +50,7 @@ kotlin {
             // KMP бизнес-логика
             api(project(Libs.project_data_remote))   // SecureTokenStorage, API, initKoin()
             implementation(project(Libs.project_data_local))
-            implementation(project(Libs.project_domain))
+            api(project(Libs.project_domain))
             api(project(Libs.project_core))   // export для Swift: initSentry()
 
             // DI + утилиты

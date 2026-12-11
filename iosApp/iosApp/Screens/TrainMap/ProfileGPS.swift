@@ -87,11 +87,33 @@ final class ProfileGPSMonitor: NSObject, ObservableObject, @preconcurrency CLLoc
         }
     }
 
+    struct Match: Equatable {
+        let axisKm: Double
+        let timestamp: Date
+    }
+
+    struct VoiceFix: Equatable {
+        let axisKm: Double
+        let timestamp: Date
+        let receivedMs: Int64
+        let speedKmh: Double
+        let latitude: Double
+        let longitude: Double
+        let accuracy: Double
+    }
+
     struct State: Equatable {
         let status: Status
         var position: Double? = nil
+        var positionTimestamp: Date? = nil
+
+        var matchedPosition: Match? {
+            guard status == .good, let position, let positionTimestamp else { return nil }
+            return Match(axisKm: position, timestamp: positionTimestamp)
+        }
         var lastKnownPosition: Double? = nil
         var speedKmh: Int? = nil
+        var voiceFix: VoiceFix? = nil
     }
 
     @Published private(set) var state = State(status: .idle)
@@ -99,6 +121,7 @@ final class ProfileGPSMonitor: NSObject, ObservableObject, @preconcurrency CLLoc
     private var service: CLLocationManager?
     private var axis: ProfileGPSAxis?
     private var last: CLLocation?
+    private var lastReceivedMs: Int64 = 0
     private var lastSpeedFix: CLLocation?
     private var started = Date()
     private var timer: Task<Void, Never>?
@@ -131,6 +154,7 @@ final class ProfileGPSMonitor: NSObject, ObservableObject, @preconcurrency CLLoc
         service?.delegate = nil
         service = nil
         last = nil
+        lastReceivedMs = 0
         lastSpeedFix = nil
         axis = nil
         if clearPosition { lastOnAxisPosition = nil }
@@ -200,7 +224,11 @@ final class ProfileGPSMonitor: NSObject, ObservableObject, @preconcurrency CLLoc
             update(.init(status: .unbound, speedKmh: speed))
             return
         }
-        update(.init(status: .good, position: km, speedKmh: speed))
+        let voice = (lastReceivedMs > 0 && measuredSpeed(from: last, now: now) != nil)
+            ? VoiceFix(axisKm: km, timestamp: last.timestamp, receivedMs: lastReceivedMs, speedKmh: last.speed * 3.6,
+                       latitude: last.coordinate.latitude, longitude: last.coordinate.longitude, accuracy: last.horizontalAccuracy)
+            : nil
+        update(.init(status: .good, position: km, positionTimestamp: last.timestamp, speedKmh: speed, voiceFix: voice))
     }
 
     private func measuredSpeed(from fix: CLLocation, now: Date) -> Int? {
@@ -218,7 +246,10 @@ final class ProfileGPSMonitor: NSObject, ObservableObject, @preconcurrency CLLoc
         for fix in locations where CLLocationCoordinate2DIsValid(fix.coordinate)
             && fix.horizontalAccuracy.isFinite && fix.horizontalAccuracy >= 0
             && (-2...12).contains(now.timeIntervalSince(fix.timestamp)) {
-            if last.map({ $0.timestamp <= fix.timestamp }) ?? true { last = fix }
+            if last.map({ $0.timestamp < fix.timestamp }) ?? true {
+                last = fix
+                lastReceivedMs = Int64(ProcessInfo.processInfo.systemUptime * 1000)
+            }
             if manager.accuracyAuthorization == .fullAccuracy, measuredSpeed(from: fix, now: now) != nil,
                lastSpeedFix.map({ $0.timestamp <= fix.timestamp }) ?? true {
                 lastSpeedFix = fix

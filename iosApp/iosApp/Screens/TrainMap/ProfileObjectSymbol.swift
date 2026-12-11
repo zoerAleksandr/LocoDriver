@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The Android profile legend, drawn as native vector symbols.
 struct ProfileObjectSymbol: View {
@@ -24,13 +25,13 @@ struct ProfileObjectSymbol: View {
 
     private var signalInk: Color { oddSignal ? DSColor.text : DSColor.accent }
     private var signalLabelInk: Color { oddSignal ? DSColor.surface : .white }
-    private var signRed: Color { Color(red: 0.83, green: 0.10, blue: 0.13) }
+    private static let signRed = Color(red: 0.83, green: 0.10, blue: 0.13)
 
     var stemInk: Color {
         switch object.kind {
         case .signal: return signalInk.opacity(0.65)
         case .crossing: return DSColor.text.opacity(0.55)
-        case .brakeTest: return signRed.opacity(0.75)
+        case .brakeTest: return Self.signRed.opacity(0.75)
         }
     }
 
@@ -51,7 +52,7 @@ struct ProfileObjectSymbol: View {
         Group {
             switch object.kind {
             case .signal: signal
-            case .crossing: crossing
+            case .crossing: Self.crossingGlyph
             case .brakeTest: brakeTest
             }
         }
@@ -82,23 +83,31 @@ struct ProfileObjectSymbol: View {
         }
     }
 
-    private var crossing: some View {
-        // Same full-color drawable used by the Android profile (192 × 169 px).
-        Image("ProfileLevelCrossing")
-            .renderingMode(.original)
-            .resizable()
-            .interpolation(.high)
-            .scaledToFit()
+    static var crossingGlyph: some View {
+        // Use the exact full-color Android drawable in both the plot and settings.
+        Group {
+            if let artwork = UIImage(named: "ProfileLevelCrossing") {
+                Image(uiImage: artwork)
+                    .renderingMode(.original)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+            }
+        }
+    }
+
+    static var brakeTestGlyph: some View {
+        Text("НТ")
+            .font(.system(size: 11, weight: .bold, design: .monospaced))
+            .foregroundStyle(signRed)
+            .frame(width: 21, height: 21)
+            .background(.white, in: Rectangle())
+            .overlay(Rectangle().strokeBorder(signRed, lineWidth: 1.5))
     }
 
     private var brakeTest: some View {
         VStack(spacing: 1) {
-            Text("НТ")
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundStyle(signRed)
-                .frame(width: 21, height: 21)
-                .background(.white, in: Rectangle())
-                .overlay(Rectangle().strokeBorder(signRed, lineWidth: 1.5))
+            Self.brakeTestGlyph
             if let designation {
                 Text(designation)
                     .font(.system(size: 8, weight: .medium))

@@ -148,6 +148,7 @@ class VoiceAlertsTest {
 
     // --- доступные шаги повторов (решение владельца) ---
     @Test fun repeatOptionsByMainDistance() {
+        assertEquals(listOf(500, 1000, 1500, 2000, 3000), VoiceTriggers.leadOptions())
         assertEquals(listOf(200), VoiceTriggers.repeatOptions(500))
         assertEquals(listOf(500, 300), VoiceTriggers.repeatOptions(1000))
         assertEquals(listOf(1000, 500, 300), VoiceTriggers.repeatOptions(1500))

@@ -166,7 +166,7 @@ struct HomeHeroSection: View {
 }
 
 struct HomeWorkedMotion {
-    static let landingDuration: TimeInterval = 0.21
+    static let landingDuration: Foundation.TimeInterval = 0.21
     let previous: String?
     let landing: Date?
     let result: String?
@@ -296,7 +296,7 @@ private struct HomeWorkedReadout: View {
 
 /// Sample progress independently of the TabView host's animation transaction.
 struct HomeIndicatorMotion {
-    static let duration: TimeInterval = 0.38
+    static let duration: Foundation.TimeInterval = 0.38
     let from: [[Double]]
     let to: [[Double]]
     let began: Date

@@ -669,6 +669,20 @@ private struct ProfileExplorer: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var auth = AuthSession.shared
     @State private var warningSnapshot: WarningSnapshot?
+    @State private var showVoiceSettings = false
+    @StateObject private var liveVoice = ProfileLiveVoice()
+    @State private var voiceTrain: ProfileVoiceTrainContext?
+    @State private var loadedVoiceTrainScope: VoiceTrainScope?
+    @AppStorage(ProfileVoicePreferences.storageKey) private var voicePreferences = Data()
+    private let localWarningStore = ProfileLocalDU61Store()
+    private enum WarningDestination: Hashable {
+        case choosePlace(editing: UUID?)
+        case editor(ProfileDU61Draft.Place, editing: UUID?)
+    }
+    @State private var warningPath: [WarningDestination] = []
+    @State private var localWarningReadScope: ProfileLocalDU61Store.Scope?
+    @State private var localWarningEntries: [ProfileLocalDU61Store.Entry] = []
+    @State private var localWarningError = false
     @State private var viewport: ProfileViewport
     @State private var pinchBase: ProfileViewport?
     @State private var panBase: ProfileViewport?
@@ -758,7 +772,8 @@ private struct ProfileExplorer: View {
     }
 
     private var railScope: ProfileInstruments.RailScope {
-        .init(sectionID: sourceProfile.id, trackNumber: pathNumber, trainID: trainID)
+        .init(sectionID: sourceProfile.id, trackLabel: sourceProfile.isPreview ? String(pathNumber) : speedTrack,
+              axisRevision: sourceProfile.server?.version, trainID: trainID)
     }
 
     private var usesRailMileage: Bool { profile.server?.mileage.first?.axisKm == 0 }
@@ -900,14 +915,32 @@ private struct ProfileExplorer: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .onAppear { instruments.selectRailScope(railScope, isPreview: sourceProfile.isPreview) }
-        .onChange(of: railScope) { scope in instruments.selectRailScope(scope, isPreview: sourceProfile.isPreview) }
-        .onChange(of: trainID) { _ in speedCategory = nil }
+        .onAppear { updateInstrumentScope(railScope) }
+        .onChange(of: railScope) { scope in updateInstrumentScope(scope) }
+        .onChange(of: gps.state.matchedPosition) { match in
+            applyInstrumentPosition(match, scope: railScope)
+        }
+        .onChange(of: gps.state.voiceFix) { receiveVoiceFix($0) }
+        .onChange(of: gps.state.status) { _ in
+            if gps.state.voiceFix == nil { recordVoiceGPSWait() }
+        }
+        .onChange(of: voicePreferences) { _ in liveVoice.reset() }
+        .onChange(of: showVoiceSettings) { _ in liveVoice.reset() }
+        .onChange(of: viewport.reversed) { _ in liveVoice.reset() }
+        .onChange(of: speedTrack) { _ in liveVoice.reset() }
+        .onChange(of: activeSpeedCategory) { _ in liveVoice.reset() }
+        .onChange(of: knownLength) { _ in liveVoice.reset() }
+        .onChange(of: trainID) { _ in speedCategory = nil; liveVoice.reset() }
         .onAppear { updateGPS(scenePhase) }
-        .onChange(of: scenePhase) { updateGPS($0) }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { liveVoice.reset() }
+            updateGPS(phase)
+        }
         .onDisappear {
+            liveVoice.reset()
             gpsMotion?.cancel()
             gps.stop(clearPosition: true)
+            instruments.loseRailMatch(for: railScope)
         }
         .onChange(of: gps.state.position) { position in
             guard let position else {
@@ -925,10 +958,13 @@ private struct ProfileExplorer: View {
         .onChange(of: knownLength) { _ in
             if followsTrain, let position = gps.state.position { moveToGPS(position) }
         }
+        .task(id: voiceTrainScope) { await loadVoiceTrain(voiceTrainScope) }
         .task(id: noteSyncRequest) { await syncNotes(noteSyncRequest) }
         .task(id: warningContext) { await refreshWarnings(warningContext) }
+        .task(id: localWarningScope) { reloadLocalWarnings(localWarningScope) }
         .onAppear { reloadNotes() }
         .onChange(of: noteScope) { scope in
+            liveVoice.reset()
             reloadNotes()
             if scope == nil, !profile.isPreview {
                 if toolSheet == .note || toolSheet == .savedNote { toolSheet = nil }
@@ -936,6 +972,88 @@ private struct ProfileExplorer: View {
             }
         }
         .sheet(item: $toolSheet) { item in toolContent(item) }
+        .fullScreenCover(isPresented: $showVoiceSettings) { ProfileVoicePanel() }
+    }
+
+    private struct VoiceTrainScope: Equatable {
+        let account: UUID
+        let route: String
+        let train: String
+    }
+
+    private var voiceTrainScope: VoiceTrainScope? {
+        guard scenePhase == .active, !showVoiceSettings, auth.isAuthorized,
+              ProfileVoicePreferences.decode(voicePreferences).enabled,
+              let account = noteScope?.account, let routeID, let trainID else { return nil }
+        return .init(account: account, route: routeID, train: trainID)
+    }
+
+    @MainActor private func loadVoiceTrain(_ scope: VoiceTrainScope?) async {
+        voiceTrain = nil
+        loadedVoiceTrainScope = nil
+        guard let scope else { return }
+        while !Task.isCancelled {
+            let context = try? await ProfileVoiceLocalData.shared.forTrain(routeId: scope.route, trainId: scope.train)
+            guard !Task.isCancelled, voiceTrainScope == scope else { return }
+            voiceTrain = context
+            loadedVoiceTrainScope = scope
+            do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+        }
+    }
+
+    private func recordVoiceGPSWait() {
+        #if DEBUG
+        let status: String
+        switch gps.state.status {
+        case .idle: status = "idle"
+        case .searching: status = "searching"
+        case .disabled: status = "permission_denied"
+        case .unavailable: status = "signal_lost"
+        case .weak: status = "horizontal_accuracy_unavailable_or_low"
+        case .unbound: status = "off_axis_or_ambiguous_match"
+        case .noAxis: status = "section_has_no_gps_axis"
+        case .good: status = "position_matched_but_same_fix_speed_not_usable; display_has_speed=\(gps.state.speedKmh != nil)"
+        }
+        ProfileVoiceDiagnostics.record("GPS", status)
+        #endif
+    }
+
+    private func receiveVoiceFix(_ fix: ProfileGPSMonitor.VoiceFix?) {
+        guard scenePhase == .active, !showVoiceSettings, auth.isAuthorized, !sourceProfile.isPreview,
+              previewTrain == nil, let account = noteScope?.account, let metadata = sourceProfile.server else {
+            liveVoice.reset()
+            return
+        }
+        let preferences = ProfileVoicePreferences.decode(voicePreferences)
+        guard preferences.enabled else {
+            ProfileVoiceDiagnostics.record("DU61", "master_disabled")
+            liveVoice.reset()
+            return
+        }
+        guard let fix else { recordVoiceGPSWait(); liveVoice.loseFix(); return }
+        // Use the same Android resolver as the chart, but at the live fix.
+        // A base-track display fallback alone must not trigger a track-specific alert.
+        let track = speedTrack(at: fix.axisKm, allowBaseFallback: false)
+        let work = loadedVoiceTrainScope == voiceTrainScope ? voiceTrain : nil
+        let scope = ProfileLiveVoice.Scope(section: sourceProfile.id, version: metadata.version, axisHash: metadata.axisHash,
+            account: account, route: routeID, train: trainID, track: track, direction: viewport.reversed ? -1 : 1,
+            category: activeSpeedCategory, length: knownLength, preferences: preferences,
+            certifiedSpeed: work?.certifiedSpeedKmh?.intValue)
+        liveVoice.accept(fix, scope: scope, profile: sourceProfile, localWarnings: visibleLocalWarnings,
+                         journal: confirmedWarnings, work: work)
+    }
+
+    private func updateInstrumentScope(_ scope: ProfileInstruments.RailScope) {
+        instruments.selectRailScope(scope, isPreview: sourceProfile.isPreview)
+        if !sourceProfile.isPreview { applyInstrumentPosition(gps.state.matchedPosition, scope: scope) }
+    }
+
+    private func applyInstrumentPosition(_ match: ProfileGPSMonitor.Match?, scope: ProfileInstruments.RailScope) {
+        if let match, scenePhase == .active {
+            instruments.acceptMatchedPosition(.init(scope: scope, axisKm: match.axisKm, timestamp: match.timestamp))
+        } else {
+            instruments.loseRailMatch(for: scope)
+        }
     }
 
     private func updateGPS(_ phase: ScenePhase) {
@@ -944,6 +1062,7 @@ private struct ProfileExplorer: View {
             gps.start(axis: sourceProfile.server?.gpsAxis)
         } else {
             gps.stop()
+            instruments.loseRailMatch(for: railScope)
         }
     }
 
@@ -1156,6 +1275,84 @@ private struct ProfileExplorer: View {
         return warningSnapshot.limits
     }
 
+    private var localWarningScope: ProfileLocalDU61Store.Scope? {
+        guard #available(iOS 17.0, *), auth.isAuthorized, scenePhase == .active, let noteScope else { return nil }
+        return .init(scope: noteScope, routeID: routeID, trainID: trainID, reversed: viewport.reversed)
+    }
+
+    private var visibleLocalWarnings: [ProfileLocalDU61Store.Entry] {
+        guard let scope = localWarningScope, scope == localWarningReadScope else { return [] }
+        return localWarningEntries
+    }
+
+    private var localReferenceLimits: [TrainTrackProfile.TemporarySpeedLimit] {
+        visibleLocalWarnings.compactMap { entry in
+            guard entry.kind == .speed, entry.isCurrent(for: profile), let track = entry.track, let speed = entry.speed,
+                  (1...200).contains(speed),
+                  ProfileDU61Draft.pathsOnBase(profile: profile, from: entry.fromAxis, to: entry.toAxis).contains(track) else { return nil }
+            return .init(sectionID: profile.id, sectionVersion: entry.version, track: track,
+                         fromKm: entry.fromAxis, toKm: entry.toAxis, speedKmh: speed,
+                         direction: trainID == nil ? (viewport.reversed ? .decreasingAxis : .increasingAxis) : .both)
+        }
+    }
+
+    private var referenceLimits: [TrainTrackProfile.TemporarySpeedLimit] {
+        (confirmedWarnings ?? []) + localReferenceLimits
+    }
+
+    private var plottedSpeedWarnings: [ProfileWarningZone] {
+        let track = chosenSpeedTrack
+        let assigned = referenceLimits.filter { $0.track == track && $0.direction.applies(reversed: viewport.reversed) }
+            .map { ProfileWarningZone(fromKm: $0.fromKm, toKm: $0.toKm, speed: $0.speedKmh) }
+        // On base-axis profiles without a track inventory show only the user's
+        // unnumbered zone; never pass it to the track-specific speed calculator.
+        guard track == nil, availableSpeedTracks.isEmpty else { return assigned }
+        let unnumbered = visibleLocalWarnings.compactMap { entry -> ProfileWarningZone? in
+            guard entry.track == nil, entry.kind == .speed, entry.isCurrent(for: profile), let speed = entry.speed else { return nil }
+            return .init(fromKm: entry.fromAxis, toKm: entry.toAxis, speed: speed)
+        }
+        return assigned + unnumbered
+    }
+
+    @MainActor private func reloadLocalWarnings(_ scope: ProfileLocalDU61Store.Scope?) {
+        localWarningReadScope = scope
+        localWarningEntries = []
+        localWarningError = false
+        guard let scope else { return }
+        do { localWarningEntries = try localWarningStore.read(scope) }
+        catch { localWarningError = true }
+    }
+
+    @MainActor private func isCurrentWarningAccount(_ scope: ProfileLocalDU61Store.Scope) async -> Bool {
+        guard #available(iOS 17.0, *), !Task.isCancelled, scope == localWarningScope,
+              let token = try? await IosViewModelHelper.shared.getAuthSessionHolder().currentToken(),
+              let identity = IOSProtectedProfileClient.Identity(accessToken: token),
+              UUID(uuidString: identity.userID) == scope.account, !Task.isCancelled,
+              scope == localWarningScope else { return false }
+        return true
+    }
+
+    @MainActor private func saveLocalWarning(_ entry: ProfileLocalDU61Store.Entry, scope: ProfileLocalDU61Store.Scope,
+                                             editing: Bool) async -> Bool {
+        guard await isCurrentWarningAccount(scope), entry.isCurrent(for: profile) else { return false }
+        do {
+            localWarningEntries = try editing ? localWarningStore.replace(entry, in: scope)
+                : localWarningStore.add(entry, to: scope)
+            localWarningReadScope = scope
+            localWarningError = false
+            return true
+        } catch { return false }
+    }
+
+    @MainActor private func removeLocalWarning(_ id: UUID, scope: ProfileLocalDU61Store.Scope) async {
+        guard await isCurrentWarningAccount(scope) else { return }
+        do {
+            localWarningEntries = try localWarningStore.remove(id, from: scope)
+            localWarningReadScope = scope
+            localWarningError = false
+        } catch { localWarningError = true }
+    }
+
     @MainActor private func refreshWarnings(_ context: WarningContext?) async {
         warningSnapshot = nil
         guard #available(iOS 17.0, *), let context else { return }
@@ -1184,9 +1381,11 @@ private struct ProfileExplorer: View {
         speedCategory ?? initialSpeedCategory
     }
 
-    private var chosenSpeedTrack: String? {
+    private var chosenSpeedTrack: String? { speedTrack(at: speedReferenceKm, allowBaseFallback: true) }
+
+    private func speedTrack(at axisKm: Double, allowBaseFallback: Bool) -> String? {
         // At a boundary, use the span entered in the selected direction.
-        let reference = viewport.reversed && speedReferenceKm > 0 ? speedReferenceKm.nextDown : speedReferenceKm
+        let reference = viewport.reversed && axisKm > 0 ? axisKm.nextDown : axisKm
         let availableHere = profile.manualSpeedTracks(at: reference)
         guard !availableHere.isEmpty,
               let server = profile.server,
@@ -1198,7 +1397,7 @@ private struct ProfileExplorer: View {
         }
         return IosProfileTrackResolver.shared.select(
             axisKm: reference, fromKm: range.fromKm, toKm: range.toKm, labels: availableHere,
-            baseTrack: rules?.baseTrack, forwardDefaults: rules?.forwardDefaults ?? [:],
+            baseTrack: allowBaseFallback ? rules?.baseTrack : nil, forwardDefaults: rules?.forwardDefaults ?? [:],
             reverseDefaults: rules?.reverseDefaults ?? [:], signals: routingSignals,
             directions: routingDirections, trainNumber: trainNumber, reversed: viewport.reversed, manual: nil
         )
@@ -1218,7 +1417,7 @@ private struct ProfileExplorer: View {
         guard let chosenSpeedTrack else { return nil }
         return profile.manualSpeedPreview(at: speedReferenceKm, track: chosenSpeedTrack, category: category,
                                           reversed: viewport.reversed, visibleAxisRange: visiblePhysicalRange,
-                                          temporaryLimits: confirmedWarnings ?? [], trainLengthMeters: knownLength)
+                                          temporaryLimits: referenceLimits, trainLengthMeters: knownLength)
     }
 
     private var profileSpeedSigns: some View {
@@ -1261,21 +1460,13 @@ private struct ProfileExplorer: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            if cursorKm != nil || gps.state.position != nil {
-                if let remaining = preview?.nextPermanentChange {
-                    Text("Ещё " + remaining.remainingDistanceLabel)
-                        .font(.caption.weight(.semibold)).monospacedDigit()
-                        .multilineTextAlignment(.center)
-                        .accessibilityLabel("Постоянная скорость действует ещё \(remaining.remainingDistanceLabel)")
-                        .accessibilityIdentifier("profile.speed.remaining")
-                }
-                if let upcoming, upcoming.isTemporary {
-                    Text("ДУ‑61 через " + upcoming.remainingDistanceLabel)
-                        .font(.caption2.weight(.semibold)).monospacedDigit()
-                        .multilineTextAlignment(.center)
-                        .accessibilityLabel("До временного ограничения ДУ‑61: \(upcoming.remainingDistanceLabel)")
-                        .accessibilityIdentifier("profile.speed.distance")
-                }
+            if (cursorKm != nil || gps.state.position != nil), let next = preview?.nearestChange {
+                Text((next.isTemporary ? "ДУ‑61 через " : "Ещё ") + next.remainingDistanceLabel)
+                    .font(.caption.weight(.semibold)).monospacedDigit()
+                    .multilineTextAlignment(.center)
+                    .accessibilityLabel((next.isTemporary ? "До временного ограничения ДУ‑61: "
+                                         : "Постоянная скорость действует ещё ") + next.remainingDistanceLabel)
+                    .accessibilityIdentifier(next.isTemporary ? "profile.speed.distance" : "profile.speed.remaining")
             }
             if preview?.currentKmh == nil {
                 Text(chosenSpeedTrack == nil && !availableSpeedTracks.isEmpty ? "Выберите путь сверху" : "Нет данных")
@@ -1402,6 +1593,7 @@ private struct ProfileExplorer: View {
     }
 
     private let gradeStripHeight: CGFloat = 38
+    private let stationBandHeight: CGFloat = 18
 
     private var chart: some View {
         let range = viewport.axisRange
@@ -1411,7 +1603,11 @@ private struct ProfileExplorer: View {
         let peak = max(floor, heights.max() ?? 0)
         let verticalDomain = ProfileKilometerGrid.slopeDomain(floor: floor, peak: peak)
         let ticks = ProfileKilometerGrid.ticks(profile: profile, viewport: viewport, usesRailMileage: usesRailMileage)
-        let labels = Dictionary(ticks.map { ($0.axis, $0.kilometer) }, uniquingKeysWith: { first, _ in first })
+        let rulerHeight = ProfileMileageRuler.height
+        let lowerBandsHeight = gradeStripHeight + rulerHeight
+        let zones = plottedSpeedWarnings.filter { $0.visibleSpan(in: viewport) != nil }
+        let stationInset = profile.stations.isEmpty ? 0 : stationBandHeight
+        let warningInset = zones.isEmpty ? 0 : ProfileWarningZonesLayer.labelBandHeight
         return Chart {
             ForEach(profile.gaps, id: \.lowerBound) { gap in
                 let screen = viewport.axis(for: gap)
@@ -1444,16 +1640,13 @@ private struct ProfileExplorer: View {
                 }
             }
         }
-        .chartXScale(domain: range)
-        .chartYScale(domain: verticalDomain, range: .plotDimension(startPadding: gradeStripHeight,
-                                            endPadding: profile.objects.isEmpty && sectionNotes.isEmpty ? 0 : 42))
+        .chartXScale(domain: range, range: .plotDimension(startPadding: 0, endPadding: 0))
+        .chartYScale(domain: verticalDomain, range: .plotDimension(startPadding: lowerBandsHeight,
+                          endPadding: stationInset + warningInset
+                              + (profile.objects.isEmpty && sectionNotes.isEmpty ? 0 : 42)))
         .chartXAxis {
-            AxisMarks(values: ticks.map(\.axis)) { value in
+            AxisMarks(values: ticks.map(\.axis)) { _ in
                 AxisGridLine()
-                AxisTick()
-                if let x = value.as(Double.self), let kilometer = labels[x] {
-                    AxisValueLabel { Text(kilometer.formatted(.number.grouping(.never))) }
-                }
             }
         }
         .chartYAxis {
@@ -1465,9 +1658,27 @@ private struct ProfileExplorer: View {
             GeometryReader { geo in
                 let frame = plotFrame(proxy, in: geo)
                 ZStack(alignment: .topLeading) {
-                    if frame.width > 0, frame.height >= gradeStripHeight {
+                    if !zones.isEmpty {
+                        ProfileWarningZonesLayer(zones: zones, viewport: viewport, plot: frame,
+                                                 labelTop: stationInset, lowerInset: lowerBandsHeight)
+                    }
+                    if frame.width > 0, frame.height >= lowerBandsHeight {
                         gradeStrip(proxy: proxy, plot: frame)
-                            .position(x: frame.midX, y: frame.maxY - gradeStripHeight / 2)
+                            .position(x: frame.midX, y: frame.maxY - rulerHeight - gradeStripHeight / 2)
+                        ProfileMileageRuler(profile: profile, viewport: viewport, usesRailMileage: usesRailMileage)
+                            .frame(width: frame.width)
+                            .position(x: frame.midX, y: frame.maxY - rulerHeight / 2)
+                    }
+                    stationLayer(proxy: proxy, plot: frame, range: range, lowerInset: lowerBandsHeight)
+                    if let origin = instruments.distanceStartKm,
+                       range.contains(viewport.axis(at: origin)),
+                       let x = proxy.position(forX: viewport.axis(at: origin)) {
+                        Path { path in
+                            path.move(to: CGPoint(x: frame.minX + x, y: frame.minY + stationBandHeight))
+                            path.addLine(to: CGPoint(x: frame.minX + x, y: frame.maxY))
+                        }
+                        .stroke(DSColor.text, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                        .allowsHitTesting(false).accessibilityHidden(true)
                     }
                     railwayObjectLayer(proxy: proxy, plot: frame, range: range)
                     noteMarkerLayer(proxy: proxy, plot: frame, range: range)
@@ -1480,7 +1691,7 @@ private struct ProfileExplorer: View {
                         let markerColor: Color = isOld ? .secondary : DSColor.accent
                         Path { path in
                             path.move(to: head)
-                            path.addLine(to: CGPoint(x: head.x, y: frame.maxY - gradeStripHeight))
+                            path.addLine(to: CGPoint(x: head.x, y: frame.maxY - lowerBandsHeight))
                         }.stroke(markerColor, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                             .allowsHitTesting(false).accessibilityHidden(true)
                         if displayedTrain == nil || isOld {
@@ -1517,6 +1728,15 @@ private struct ProfileExplorer: View {
             @unknown default: break
             }
         }
+    }
+
+    private func stationLayer(proxy: ChartProxy, plot: CGRect, range: ClosedRange<Double>, lowerInset: CGFloat) -> some View {
+        let stations = profile.stations.compactMap { station -> (x: CGFloat, name: String)? in
+            let axis = viewport.axis(at: station.km)
+            guard range.contains(axis), let x = proxy.position(forX: axis) else { return nil }
+            return (plot.minX + x, station.name)
+        }.sorted { $0.x < $1.x }
+        return ProfileStationLayer(stations: stations, plot: plot, bandHeight: stationBandHeight, lowerInset: lowerInset)
     }
 
     private func trainFootprintLayer(_ train: ProfileTrainFootprint, proxy: ChartProxy,
@@ -1809,7 +2029,10 @@ private struct ProfileExplorer: View {
                 .accessibilityLabel("\(pathNumber) путь")
                 .accessibilityIdentifier("profile.path")
             }
-            Button { toolSheet = .warnings } label: {
+            Button {
+                warningPath.removeAll()
+                toolSheet = .warnings
+            } label: {
                 Text("ДУ‑61")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DSColor.accent)
@@ -1819,7 +2042,9 @@ private struct ProfileExplorer: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("profile.warnings")
-            toolButton("Голос", icon: "speaker.wave.2", id: "profile.voice") { toolSheet = .voice }
+            toolButton("Настройка голоса",
+                       icon: ProfileVoicePreferences.decode(voicePreferences).enabled ? "speaker.wave.2" : "speaker.slash",
+                       id: "profile.voice") { showVoiceSettings = true }
         }
     }
 
@@ -1893,33 +2118,7 @@ private struct ProfileExplorer: View {
                 .presentationDetents(item == .note ? [.medium, .large] : [.height(340), .large])
             }
         case .warnings:
-            NavigationStack {
-                List {
-                    Section {
-                        if let confirmedWarnings, !confirmedWarnings.isEmpty {
-                            ForEach(Array(confirmedWarnings.enumerated()), id: \.offset) { _, warning in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Label("\(warning.speedKmh) км/ч", systemImage: "exclamationmark.triangle")
-                                        .foregroundStyle(DSColor.warning)
-                                    Text("Путь \(warning.track) · \(mileageDescription(at: warning.fromKm)) – \(mileageDescription(at: warning.toKm))")
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                }
-                            }
-                        } else {
-                            Label(confirmedWarnings == nil ? "Журнал недоступен" : "Нет подтверждённых записей для участка",
-                                  systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.secondary)
-                        }
-                    } footer: {
-                        Text("Здесь видны только подтверждённые записи выбранного поезда с привязкой к участку и пути. Это не заменяет ДУ‑61.")
-                    }
-                }
-                .navigationTitle("Предупреждения ДУ‑61")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Закрыть") { toolSheet = nil } } }
-            }
-        case .voice:
-            ProfileVoicePanel()
+            warningsSheet
         case .savedNote:
             if canUseNotes, let note = focusedNote {
                 NavigationStack {
@@ -1963,17 +2162,144 @@ private struct ProfileExplorer: View {
         }
     }
 
+    private var warningsSheet: some View {
+        let options = ProfileDU61Draft.Place.options(profile: profile, reversed: viewport.reversed)
+        let hasMileage = ProfileMileageInput(profile: profile).usesRailwayMileage
+        return NavigationStack(path: $warningPath) {
+            List {
+                if localWarningScope != nil, hasMileage, !options.isEmpty {
+                    NavigationLink(value: WarningDestination.choosePlace(editing: nil)) {
+                        Label("Добавить предупреждение", systemImage: "plus.circle.fill")
+                    }
+                    .accessibilityIdentifier("profile.du61.add")
+                } else {
+                    Text(!hasMileage ? "На участке нет километровой привязки." :
+                         options.isEmpty ? "На участке нет размеченных станций и перегонов." :
+                         "Для добавления нужен вход в аккаунт и открытый профиль.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                #if DEBUG
+                if let log = ProfileVoiceDiagnostics.output, FileManager.default.fileExists(atPath: log.path) {
+                    Section {
+                        ShareLink(item: log) { Label("Поделиться журналом озвучки", systemImage: "square.and.arrow.up") }
+                    } footer: {
+                        Text("Диагностика хранится на этом устройстве. В журнале нет координат, имён и текста предупреждений.")
+                    }
+                }
+                #endif
+                Section("На этом устройстве") {
+                    if localWarningError {
+                        Text("Не удалось открыть или изменить локальные предупреждения.").foregroundStyle(DSColor.warning)
+                    }
+                    if visibleLocalWarnings.isEmpty {
+                        Text("Нет добавленных предупреждений").foregroundStyle(.secondary)
+                    }
+                    ForEach(visibleLocalWarnings) { warning in
+                        NavigationLink(value: warningDestination(for: warning)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(warning.title, systemImage: "exclamationmark.triangle")
+                                    .foregroundStyle(DSColor.warning)
+                                Text(warning.place + (warning.track.map { " · Путь \($0)" } ?? ""))
+                                    .font(.subheadline)
+                                Text("\(du61Picket(warning.begin)) — \(du61Picket(warning.end))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if !warning.note.isEmpty { Text(warning.note).font(.footnote) }
+                                if !warning.isCurrent(for: profile) {
+                                    Text("Профиль обновился. Уточните место предупреждения.")
+                                        .font(.footnote).foregroundStyle(DSColor.warning)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("profile.du61.entry.\(warning.id.uuidString)")
+                        .swipeActions(allowsFullSwipe: false) {
+                            if let scope = localWarningScope {
+                                Button("Удалить", role: .destructive) {
+                                    Task { await removeLocalWarning(warning.id, scope: scope) }
+                                }
+                            }
+                        }
+                    }
+                }
+                if trainID != nil {
+                    Section {
+                        if let confirmedWarnings, !confirmedWarnings.isEmpty {
+                            ForEach(Array(confirmedWarnings.enumerated()), id: \.offset) { _, warning in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Label("\(warning.speedKmh) км/ч", systemImage: "exclamationmark.triangle")
+                                        .foregroundStyle(DSColor.warning)
+                                    Text("Путь \(warning.track) · \(mileageDescription(at: warning.fromKm)) – \(mileageDescription(at: warning.toKm))")
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        } else {
+                            Text(confirmedWarnings == nil ? "Журнал недоступен" : "Нет подтверждённых записей для участка")
+                                .foregroundStyle(.secondary)
+                        }
+                    } header: {
+                        Text("Журнал выбранного поезда")
+                    } footer: {
+                        Text("Локальные записи не меняют журнал и не заменяют официальные предупреждения.")
+                    }
+                }
+            }
+            .navigationTitle("Предупреждения ДУ‑61")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: WarningDestination.self) { destination in
+                switch destination {
+                case let .choosePlace(editing):
+                    List(options) { place in
+                        NavigationLink(value: WarningDestination.editor(place, editing: editing)) {
+                            Label(place.name, systemImage: place.stationAxis == nil
+                                  ? "point.topleft.down.to.point.bottomright.curvepath" : "train.side.front.car")
+                        }
+                    }
+                    .navigationTitle("Где действует")
+                    .navigationBarTitleDisplayMode(.inline)
+                case let .editor(place, editing):
+                    let existing = editing.flatMap { id in visibleLocalWarnings.first { $0.id == id } }
+                    if let scope = localWarningScope, editing == nil || existing != nil {
+                        ProfileDU61Editor(profile: profile, place: place, defaultTrack: chosenSpeedTrack,
+                                          existing: existing, onSaved: { warningPath.removeAll() }) {
+                            await saveLocalWarning($0, scope: scope, editing: editing != nil)
+                        }
+                    } else {
+                        Text("Предупреждение недоступно.").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { toolSheet = nil } } }
+        }
+    }
+
+    private func warningDestination(for warning: ProfileLocalDU61Store.Entry) -> WarningDestination {
+        let forward = ProfileDU61Draft.Place.options(profile: profile, reversed: false)
+        let reverse = ProfileDU61Draft.Place.options(profile: profile, reversed: true)
+        let matches = (forward + reverse).filter { $0.name == warning.place }
+        let narrowed = matches.filter { $0.span.contains(warning.fromAxis) && $0.span.contains(warning.toAxis) }
+        let unique = Set(narrowed.map(\.span)).count == 1 ? narrowed.first : nil
+        if let place = unique ?? (matches.count == 1 ? matches.first : nil) {
+            return .editor(place, editing: warning.id)
+        }
+        return .choosePlace(editing: warning.id)
+    }
+
+    private func du61Picket(_ mileage: Double) -> String {
+        let index = Int((mileage * 10).rounded())
+        return "\(index / 10) км \(index % 10 + 1) пк"
+    }
+
     private var readingCard: some View {
         let km = cursorKm ?? gps.state.position ?? previewTrain?.headKm
         let reversed = viewport.reversed
         let station = km.flatMap { profile.nextStation(from: $0, reversed: reversed) }
         let object = showNextObject ? km.flatMap {
-            profile.nextObject(from: $0, reversed: reversed, track: chosenSpeedTrack)
+            profile.nextObject(from: $0, reversed: reversed, track: chosenSpeedTrack,
+                               manualTrack: speedTrack != nil && chosenSpeedTrack == speedTrack)
         } : nil
         let title: String = {
             if showNextObject {
-                guard let object else { return "Нет данных об объекте впереди" }
-                return object.object.kind.title
+                guard let object else { return "Нет данных о светофорах и переездах впереди" }
+                return object.object.nextObjectTitle(reversed: reversed)
             }
             return station.map { "До ст. \($0.station.name)" } ?? "Нет данных о станции впереди"
         }()

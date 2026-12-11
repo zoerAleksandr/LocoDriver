@@ -4,7 +4,7 @@ extension TrainTrackProfile {
     enum SpeedDirection: Sendable {
         case increasingAxis, decreasingAxis, both
 
-        fileprivate func applies(reversed: Bool) -> Bool {
+        func applies(reversed: Bool) -> Bool {
             switch self {
             case .increasingAxis: return !reversed
             case .decreasingAxis: return reversed
@@ -68,6 +68,7 @@ extension TrainTrackProfile {
         let currentKmh: Int?
         let upcoming: UpcomingSpeed?
         var nextPermanentChange: UpcomingSpeed? = nil
+        var nearestChange: UpcomingSpeed? = nil
     }
 
     /// Manual what-if at an explicit rail-axis point. Neither this temporary
@@ -144,10 +145,11 @@ extension TrainTrackProfile {
             return .init(axisKm: km, distanceKm: distance, speedKmh: limit.speedKmh, isTemporary: true)
         }.min(by: Self.upcomingPrecedes)
 
-        let next = [upcomingTemporary, upcomingPermanent].compactMap { $0 }.min(by: Self.upcomingPrecedes)
+        let permanentChange = upcomingPermanent.flatMap { $0.speedKmh == nil ? nil : $0 }
+        let next = [upcomingTemporary, permanentChange].compactMap { $0 }.min(by: Self.upcomingPrecedes)
         return .init(currentKmh: current,
                      upcoming: next.flatMap { visibleAxisRange.contains($0.axisKm) ? $0 : nil },
-                     nextPermanentChange: upcomingPermanent.flatMap { $0.speedKmh == nil ? nil : $0 })
+                     nextPermanentChange: permanentChange, nearestChange: next)
     }
 
     private static func upcomingPrecedes(_ a: UpcomingSpeed, _ b: UpcomingSpeed) -> Bool {

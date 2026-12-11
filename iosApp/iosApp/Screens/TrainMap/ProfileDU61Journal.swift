@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Read-only bridge to the existing signed-in train journal. This is a manual
 /// profile reference, not a live train-position or operational speed source.
@@ -191,5 +192,204 @@ actor ProfileDU61Journal {
         // either manual browsing direction. Completed passes are excluded above.
         return .init(sectionID: profile.id, sectionVersion: scope.sectionVersion,
                      track: track, fromKm: lower, toKm: upper, speedKmh: speed, direction: .both)
+    }
+}
+
+
+/// Locally entered reference warnings. They are not passage records or issued operating instructions.
+struct ProfileDU61Draft {
+    enum Kind: String, Codable, CaseIterable, Identifiable {
+        case speed, pantograph, powerOff, other
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .speed: return "Ограничение скорости"
+            case .pantograph: return "Опустить токоприёмники"
+            case .powerOff: return "Выключить ток"
+            case .other: return "Прочее предупреждение"
+            }
+        }
+    }
+
+    struct Place: Identifiable, Hashable {
+        let id: String
+        let name: String
+        let span: ClosedRange<Double>
+        let stationAxis: Double?
+
+        static func options(profile: TrainTrackProfile, reversed: Bool) -> [Self] {
+            let ordered = profile.stations.sorted { $0.km < $1.km }
+            let stations = reversed ? Array(ordered.reversed()) : ordered
+            var result: [Self] = []
+            for (index, station) in stations.enumerated() {
+                let left = index > 0 ? (station.km + stations[index - 1].km) / 2
+                    : (reversed ? profile.lengthKm : 0)
+                let right = index + 1 < stations.count ? (station.km + stations[index + 1].km) / 2
+                    : (reversed ? 0 : profile.lengthKm)
+                result.append(.init(id: "station:\(index)", name: station.name,
+                                    span: min(left, right)...max(left, right), stationAxis: station.km))
+                if index + 1 < stations.count, station.km != stations[index + 1].km {
+                    let next = stations[index + 1]
+                    result.append(.init(id: "leg:\(index)", name: "\(station.name) — \(next.name)",
+                                        span: min(station.km, next.km)...max(station.km, next.km), stationAxis: nil))
+                }
+            }
+            return result
+        }
+    }
+
+    struct Placement {
+        let from: Double
+        let to: Double
+        let paths: [String]
+    }
+
+    static func mileage(km: String, picket: String) -> Double? {
+        let picket = picket.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let km = Int(km.trimmingCharacters(in: .whitespacesAndNewlines)), (0...1_000_000).contains(km),
+              let pk = Int(picket.isEmpty ? "1" : picket), (1...10).contains(pk) else { return nil }
+        return Double(km * 10 + pk - 1) / 10
+    }
+
+    /// Keep Android's one-picket default, but reject ambiguous, unpublished and split-axis placement.
+    static func place(profile: TrainTrackProfile, at place: Place, begin: Double, end: Double?) -> Placement? {
+        let input = ProfileMileageInput(profile: profile)
+        guard input.usesRailwayMileage else { return nil }
+        let onePicket = end == nil || end == begin
+        let finish = onePicket ? begin + 0.1 : (end ?? begin)
+        let starts = input.axisCandidates(for: begin).filter(place.span.contains)
+        let ends = input.axisCandidates(for: finish).filter(place.span.contains)
+        guard starts.count == 1, ends.count == 1, let a = starts.first, let b = ends.first,
+              !onePicket || abs(abs(b - a) - 0.1) <= 0.001 else { return nil }
+        let lo = min(a, b), hi = max(a, b)
+        guard hi - lo > 0.000001,
+              !profile.gaps.contains(where: { $0.lowerBound < hi && $0.upperBound > lo }) else { return nil }
+        let metadata = profile.server
+        let boundaries = metadata?.mileage ?? []
+        for (index, mark) in boundaries.enumerated() where index > 0 && lo < mark.axisKm && mark.axisKm <= hi {
+            let previous = boundaries[index - 1]
+            let expected = previous.absoluteKm + (mark.axisKm - previous.axisKm) * Double(previous.direction)
+            guard abs(expected - mark.absoluteKm) <= 0.001, previous.direction == mark.direction else { return nil }
+        }
+        let paths = pathsOnBase(profile: profile, from: lo, to: hi)
+        // If the server publishes track inventory, don't silently create an unscoped warning.
+        if !(metadata?.permanentSpeedTrackRanges.isEmpty ?? true), paths.isEmpty { return nil }
+        return .init(from: lo, to: hi, paths: paths)
+    }
+
+    static func canAnnounce(profile: TrainTrackProfile, from: Double, to: Double,
+                            warningTrack: String?, resolvedTrack: String?) -> Bool {
+        guard let metadata = profile.server,
+              from.isFinite, to.isFinite, 0 <= from, from < to, to <= profile.lengthKm,
+              !profile.gaps.contains(where: { $0.lowerBound < to && from < $0.upperBound }),
+              !metadata.permanentSpeedUnavailableRanges.contains(where: { $0.fromKm < to && from < $0.toKm })
+        else { return false }
+        if let warningTrack {
+            return warningTrack == resolvedTrack &&
+                pathsOnBase(profile: profile, from: from, to: to).contains(warningTrack)
+        }
+        // Only the account-scoped, locally entered warning can be trackless.
+        // Accept it on the base axis only when the profile publishes no track inventory.
+        return resolvedTrack == nil && metadata.permanentSpeedTrackRanges.isEmpty
+    }
+
+    static func pathsOnBase(profile: TrainTrackProfile, from lo: Double, to hi: Double) -> [String] {
+        guard lo < hi, let metadata = profile.server,
+              !metadata.permanentSpeedUnavailableRanges.contains(where: { $0.fromKm < hi && $0.toKm > lo }) else { return [] }
+        let breaks = Set([lo, hi] + metadata.permanentSpeedTrackRanges.flatMap {
+            [$0.fromKm, $0.toKm].filter { lo < $0 && $0 < hi }
+        }).sorted()
+        let spans = zip(breaks, breaks.dropFirst()).map { Set(profile.manualSpeedTracks(at: ($0 + $1) / 2)) }
+        guard let first = spans.first else { return [] }
+        return spans.dropFirst().reduce(first) { $0.intersection($1) }.sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+    }
+}
+
+struct ProfileLocalDU61Store {
+    struct Scope: Equatable {
+        let account: UUID
+        let section: UUID
+        let context: String
+
+        init?(scope: ProfileNoteStore.Scope, routeID: String?, trainID: String?, reversed: Bool) {
+            account = scope.account
+            section = scope.section
+            if let trainID {
+                guard !trainID.isEmpty, let routeID, let route = UUID(uuidString: routeID) else { return nil }
+                context = "train:\(route.uuidString):\(trainID)"
+            } else {
+                context = reversed ? "map:reverse" : "map:forward"
+            }
+        }
+    }
+
+    struct Entry: Identifiable, Codable {
+        var id = UUID()
+        let kind: ProfileDU61Draft.Kind
+        let place: String
+        let note: String
+        let speed: Int?
+        let track: String?
+        let begin: Double
+        let end: Double
+        let fromAxis: Double
+        let toAxis: Double
+        let version: Int
+        let axisHash: String?
+
+        var title: String {
+            speed.map { "Ограничение \($0) км/ч" } ?? kind.title
+        }
+
+        func isCurrent(for profile: TrainTrackProfile) -> Bool {
+            version == profile.server?.version && axisHash == profile.server?.axisHash
+        }
+    }
+
+    var directory: URL? = nil
+
+    func read(_ scope: Scope) throws -> [Entry] {
+        do { return try JSONDecoder().decode([Entry].self, from: Data(contentsOf: url(scope))) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
+    }
+
+    func add(_ entry: Entry, to scope: Scope) throws -> [Entry] {
+        let old = try read(scope)
+        guard old.count < 500 else { throw CocoaError(.fileWriteOutOfSpace) }
+        let updated = [entry] + old
+        try write(updated, scope: scope)
+        return updated
+    }
+
+    func replace(_ entry: Entry, in scope: Scope) throws -> [Entry] {
+        var entries = try read(scope)
+        guard let index = entries.firstIndex(where: { $0.id == entry.id }) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        entries[index] = entry
+        try write(entries, scope: scope)
+        return entries
+    }
+
+    func remove(_ id: UUID, from scope: Scope) throws -> [Entry] {
+        let updated = try read(scope).filter { $0.id != id }
+        try write(updated, scope: scope)
+        return updated
+    }
+
+    private func write(_ entries: [Entry], scope: Scope) throws {
+        let target = try url(scope)
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(entries).write(to: target, options: [.atomic, .completeFileProtection])
+    }
+
+    private func url(_ scope: Scope) throws -> URL {
+        let base = try directory ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                           appropriateFor: nil, create: false)
+        let key = SHA256.hash(data: Data("\(scope.account.uuidString):\(scope.section.uuidString):\(scope.context)".utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        return base.appendingPathComponent("ProfileDU61", isDirectory: true).appendingPathComponent(key + ".json")
     }
 }

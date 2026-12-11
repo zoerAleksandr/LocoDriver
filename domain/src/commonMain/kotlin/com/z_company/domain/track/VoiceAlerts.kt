@@ -131,14 +131,17 @@ object VoiceTriggers {
      * Доступные расстояния повторов для главного предупреждения [distanceM] (решение владельца): главное 500 м — повтор
      * 200 м; 1 км — 500 и/или 300 м; 1,5 км — 1 км, 0,5, 0,3; 2 км — 1,5/1/0,5 км; 3 км — 2/1,5/1 км.
      */
-    fun repeatOptions(distanceM: Int): List<Int> = when (distanceM) {
-        500 -> listOf(200)
-        1000 -> listOf(500, 300)
-        1500 -> listOf(1000, 500, 300)
-        2000 -> listOf(1500, 1000, 500)
-        3000 -> listOf(2000, 1500, 1000)
-        else -> emptyList()
-    }
+    fun repeatOptions(distanceM: Int): List<Int> = repeatDistances[distanceM].orEmpty()
+
+    fun leadOptions(): List<Int> = repeatDistances.keys.toList()
+
+    private val repeatDistances = linkedMapOf(
+        500 to listOf(200),
+        1000 to listOf(500, 300),
+        1500 to listOf(1000, 500, 300),
+        2000 to listOf(1500, 1000, 500),
+        3000 to listOf(2000, 1500, 1000),
+    )
 
     /**
      * Место опробования тормозов впереди по ходу: ближайшее по направлению движения. [dir] = +1 к росту км оси (уже
