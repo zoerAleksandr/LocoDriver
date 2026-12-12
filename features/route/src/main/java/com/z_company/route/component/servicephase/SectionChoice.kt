@@ -64,6 +64,14 @@ internal fun <T> sectionsByName(sections: List<T>, name: (T) -> String): List<T>
     sections.sortedWith(compareBy({ name(it).lowercase() }, { name(it) }))
 
 /**
+ * Подсветка строки участка в списке выбора: показан сам участок (без плеча) - строка подсвечена, пока свернута
+ * ([expanded] false; у раскрытой подсвечена строка «Без плеча» под ней). По участку показано плечо ([legShown]) -
+ * подсвечено оно, а не участок.
+ */
+internal fun sectionRowShown(sectionShown: Boolean, withLegs: Boolean, legShown: Boolean, expanded: Boolean): Boolean =
+    sectionShown && (!withLegs || (!legShown && !expanded))
+
+/**
  * Вариант показа на перегоне: участок и - если определённое плечо пользователя идёт по нему (обе крайние станции по названию,
  * все станции плеча лежат на оси) - это плечо: направление, станции и время в пути на карте. У участка без такого плеча вариант
  * один; у участка, по которому идут два плеча (туда и обратно), - по варианту на каждое.

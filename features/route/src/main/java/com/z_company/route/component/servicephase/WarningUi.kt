@@ -435,8 +435,11 @@ internal fun LegPickerDialog(
                         item(key = "section:$sectionId") {
                             SectionRow(
                                 name = options.first().section.name, legs = if (onlySection != null) null else options.size,
-                                // Участок с плечами подсвечен как показанный, только когда показан без плеча: с плечом подсвечено плечо.
-                                selected = sectionId == selectedSectionId && (onlySection != null || selectedId == null),
+                                // С плечами участок подсвечен, только пока свернут и показан без плеча: у раскрытого подсвечена строка «Без плеча».
+                                selected = sectionRowShown(
+                                    sectionShown = sectionId == selectedSectionId, withLegs = onlySection == null,
+                                    legShown = selectedId != null, expanded = open,
+                                ),
                                 expanded = open,
                             ) {
                                 if (onlySection != null) {

@@ -134,6 +134,17 @@ class SectionChoiceTest {
         assertEquals(listOf("s-a", "s-b", "s-c"), sectionsByName(sections) { it.second }.map { it.first })
     }
 
+    @Test fun shownSectionRowGivesTheHighlightToTheLeglessRowWhenExpanded() {
+        // Участок без плеч пользователя: строка участка подсвечена всегда, когда он показан.
+        assertEquals(true, sectionRowShown(sectionShown = true, withLegs = false, legShown = false, expanded = false))
+        assertEquals(false, sectionRowShown(sectionShown = false, withLegs = false, legShown = false, expanded = false))
+        // С плечами: показан без плеча - подсвечена строка участка, пока свернута, и строка «Без плеча», когда раскрыта.
+        assertEquals(true, sectionRowShown(sectionShown = true, withLegs = true, legShown = false, expanded = false))
+        assertEquals(false, sectionRowShown(sectionShown = true, withLegs = true, legShown = false, expanded = true))
+        // Показано плечо под участком - подсвечено оно.
+        assertEquals(false, sectionRowShown(sectionShown = true, withLegs = true, legShown = true, expanded = true))
+    }
+
     private fun choice(s: SectionProfile) = SectionChoice(s.id, s.name)
 
     private fun located(id: String, distanceM: Double): LocatedSection {
