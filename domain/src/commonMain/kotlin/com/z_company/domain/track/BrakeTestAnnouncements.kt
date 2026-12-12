@@ -17,8 +17,8 @@ import kotlin.math.abs
  * прибытие, подтверждённая по GPS стоянка с близким началом и последующим отправлением может сразу включить оповещение.
  */
 class BrakeTestAnnouncements {
-    /** Почему нужна проба - от этого зависит фраза на перегоне. */
-    enum class Reason { INITIAL, AFTER_DWELL }
+    /** Почему нужна проба - от этого зависит фраза на перегоне. [MARKED] - постоянное место без привязки к отправлению. */
+    enum class Reason { INITIAL, AFTER_DWELL, MARKED }
 
     sealed class Event {
         /** Поезд на перегоне, где есть место пробы: сказать, что на этом перегоне будет проба. [test] - первое место по ходу. */
@@ -63,6 +63,12 @@ class BrakeTestAnnouncements {
     private var lastMotionMs: Long? = null
     private var gpsDwell: GpsDwell? = null
 
+    // Постоянные места (отмечены «напоминать всегда»): сброс - при смене участка или направления.
+    private var markedScope: String? = null
+    private val markedSpokenStretches = HashSet<String>()
+    private val markedPassedPlaces = HashSet<String>()
+    private val markedSeenAhead = HashSet<String>()
+
     private data class GpsDwell(val arrivalMs: Long, val departureMs: Long)
 
     /** Проба нужна: цепочка включена, пока место не пройдено. */
@@ -81,6 +87,10 @@ class BrakeTestAnnouncements {
         stopDetector = StopDetector(stopConfig, requirePositionProgress = true)
         lastMotionMs = null
         gpsDwell = null
+        markedScope = null
+        markedSpokenStretches.clear()
+        markedPassedPlaces.clear()
+        markedSeenAhead.clear()
         resetStretch()
     }
 
@@ -201,6 +211,59 @@ class BrakeTestAnnouncements {
             .distinctBy { it.km }
             .sortedBy { VoiceTriggers.brakeTestDistanceM(it, headKm, direction) }
             .toList()
+    }
+
+    /**
+     * Постоянные места пробы (отмечены «напоминать всегда», [isMarked]): при выходе на перегон с таким местом - фраза о
+     * месте на перегоне ([Event.Stretch] с [Reason.MARKED]), при проследовании места - «сейчас проба тормозов». Работает
+     * всю поездку, без привязки к отправлению; каждое место - один раз. Место, оставшееся позади к первому фиксу, не
+     * объявляется.
+     */
+    fun updateMarkedPlaces(
+        headKm: Double,
+        direction: Int,
+        moving: Boolean,
+        stations: List<SectionStation>,
+        tests: List<SectionBrakeTest>,
+        sectionId: String,
+        isMarked: (SectionBrakeTest) -> Boolean,
+    ): List<Event> {
+        if (direction == 0 || !headKm.isFinite()) return emptyList()
+        val scope = "$sectionId|$direction"
+        if (markedScope != scope) {
+            markedScope = scope
+            markedSpokenStretches.clear()
+            markedPassedPlaces.clear()
+            markedSeenAhead.clear()
+        }
+        val wanted = if (direction > 0) BrakeTestDirection.FORWARD else BrakeTestDirection.REVERSE
+        val marked = tests.filter { it.direction == wanted && isMarked(it) }
+        val ahead = marked.filter { (it.km - headKm) * direction > 1e-9 }
+        ahead.forEach { markedSeenAhead += "${it.km}" }
+
+        val events = ArrayList<Event>(2)
+        if (moving) {
+            // Перегон - от ближайшей оси станции позади до ближайшей впереди по ходу; объявляем первое место перегона.
+            val axes = stations.map { it.km }.filter { it.isFinite() }
+            val behind = axes.filter { (it - headKm) * direction <= 1e-9 }.maxByOrNull { (it - headKm) * direction }
+            val stretchEnd = axes.filter { (it - headKm) * direction > 1e-9 }.minByOrNull { (it - headKm) * direction }
+            if (behind != null && stretchEnd != null) {
+                // Объявляется только первое место перегона; второе ждёт своего перегона или «Через N метров».
+                val firstOnStretch = ahead.filter { (it.km - stretchEnd) * direction <= 1e-9 }
+                    .minByOrNull { (it.km - headKm) * direction }
+                if (firstOnStretch != null && "$behind|${firstOnStretch.km}" !in markedSpokenStretches) {
+                    markedSpokenStretches += "$behind|${firstOnStretch.km}"
+                    events += Event.Stretch(firstOnStretch, Reason.MARKED)
+                }
+            }
+            // «Сейчас» - только для мест, которые в этой поездке уже видели впереди.
+            marked.filter { "${it.km}" in markedSeenAhead && "${it.km}" !in markedPassedPlaces && (it.km - headKm) * direction <= 1e-9 }
+                .forEach { place ->
+                    markedPassedPlaces += "${place.km}"
+                    events += Event.AtPlace(place)
+                }
+        }
+        return events
     }
 
     /** Решение по записанным временам «Поезда», в том числе на стоянке и вне оси. */

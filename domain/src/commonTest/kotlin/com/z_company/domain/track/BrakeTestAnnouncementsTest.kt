@@ -78,6 +78,46 @@ class BrakeTestAnnouncementsTest {
         assertEquals(listOf(Event.AtPlace(place)), state.updatePosition(7.01, 1, true, stations, tests))
     }
 
+    // --- постоянные места («напоминать всегда»): перегон + «сейчас», без привязки к отправлению ---
+
+    @Test fun markedPlacesSpeakOnStretchEntryAndAtThePlace() {
+        val state = BrakeTestAnnouncements()
+        assertEquals(listOf(Event.Stretch(place, Reason.MARKED)), state.updateMarkedPlaces(5.2, 1, true, stations, tests, "s") { it == place })
+        assertEquals(emptyList(), state.updateMarkedPlaces(5.5, 1, true, stations, tests, "s") { it == place }, "на перегоне один раз")
+        assertEquals(listOf(Event.AtPlace(place)), state.updateMarkedPlaces(7.05, 1, true, stations, tests, "s") { it == place })
+        assertEquals(emptyList(), state.updateMarkedPlaces(7.2, 1, true, stations, tests, "s") { it == place }, "в месте один раз")
+    }
+
+    @Test fun markedPlacesWaitForMovementAndSilenceUnknownDirection() {
+        val state = BrakeTestAnnouncements()
+        assertEquals(emptyList(), state.updateMarkedPlaces(5.2, 1, false, stations, tests, "s") { it == place }, "на стоянке тишина")
+        assertEquals(listOf(Event.Stretch(place, Reason.MARKED)), state.updateMarkedPlaces(5.3, 1, true, stations, tests, "s") { it == place })
+        assertEquals(emptyList(), state.updateMarkedPlaces(5.4, 0, true, stations, tests, "s") { it == place })
+    }
+
+    @Test fun markedPlaceBehindTheFirstFixStaysSilent() {
+        val state = BrakeTestAnnouncements()
+        assertEquals(emptyList(), state.updateMarkedPlaces(7.2, 1, true, stations, tests, "s") { it == place })
+        assertEquals(emptyList(), state.updateMarkedPlaces(7.3, 1, true, stations, tests, "s") { it == place }, "место не видели впереди")
+    }
+
+    @Test fun markedStretchAnnouncesTheFirstPlaceAndPassesEachAtItsPlace() {
+        val state = BrakeTestAnnouncements()
+        assertEquals(listOf(Event.Stretch(place, Reason.MARKED)), state.updateMarkedPlaces(5.2, 1, true, stations, tests, "s") { true })
+        assertEquals(emptyList(), state.updateMarkedPlaces(5.4, 1, true, stations, tests, "s") { true }, "второе место перегона не объявляется на перегоне")
+        assertEquals(listOf(Event.AtPlace(place), Event.AtPlace(nextPlace)), state.updateMarkedPlaces(9.05, 1, true, stations, tests, "s") { true })
+    }
+
+    @Test fun markedPlacesFollowDirectionAndResetOnChange() {
+        val state = BrakeTestAnnouncements()
+        assertEquals(
+            listOf(Event.Stretch(reversePlace, Reason.MARKED)),
+            state.updateMarkedPlaces(4.8, -1, true, stations, tests, "s") { it == reversePlace },
+        )
+        // Смена направления сбрасывает состояние: место прямого направления объявится заново.
+        assertEquals(listOf(Event.Stretch(place, Reason.MARKED)), state.updateMarkedPlaces(5.2, 1, true, stations, tests, "s") { true })
+    }
+
     private fun BrakeTestAnnouncements.update(
         headKm: Double,
         direction: Int,

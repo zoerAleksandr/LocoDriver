@@ -202,6 +202,24 @@ object TrackWarnings {
     fun headInsideZone(r: ResolvedWarning, posKm: Double): Boolean = posKm >= r.fromKm - 1e-9 && posKm <= r.toKm + 1e-9
 
     /**
+     * Ограничения скорости, начинающиеся на перегоне впереди по ходу (для сводки при выходе на перегон): начало зоны -
+     * впереди головы [headKm] и не дальше оси следующей станции [stretchEndKm]. Уже действующие (голова внутри) и
+     * начавшиеся за перегоном не берутся. Список - по возрастанию расстояния до начала.
+     */
+    fun speedRestrictionsAheadOnStretch(
+        zones: List<ResolvedWarning>, headKm: Double, dir: Int, stretchEndKm: Double,
+    ): List<ResolvedWarning> {
+        if (!headKm.isFinite() || !stretchEndKm.isFinite() || dir == 0) return emptyList()
+        return zones.asSequence()
+            .filter { it.warning.type == WarningType.SPEED }
+            .map { it to if (dir >= 0) it.fromKm else it.toKm }
+            .filter { (_, start) -> (start - headKm) * dir > 1e-9 && (start - stretchEndKm) * dir <= 1e-9 }
+            .sortedBy { (_, start) -> (start - headKm) * dir }
+            .map { it.first }
+            .toList()
+    }
+
+    /**
      * Поезд находится на действующем ограничении скорости: зона пересекается с занятым им отрезком оси - от головы [headKm] до хвоста
      * на [lengthKm] позади по ходу ([dir] = +1 к росту км оси; длина не указана - только голова). Касание краями - ещё на ограничении.
      */

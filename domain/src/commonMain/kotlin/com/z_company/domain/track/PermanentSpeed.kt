@@ -140,6 +140,17 @@ fun permanentSpeedChangeAheadKm(change: PermanentSpeedChange, headKm: Double, di
 }
 
 /**
+ * Ближайшая смена постоянной скорости впереди головы - только о ней даётся предупреждение: когда впереди короткая
+ * промежуточная зона (80 → 60 на двести метров → 80), смена за ней не называется, пока голова не вошла в промежуточную
+ * зону и предыдущая смена не стала ближайшей пройденной.
+ */
+fun nearestPermanentSpeedChange(changes: List<PermanentSpeedChange>, headKm: Double, direction: Int): PermanentSpeedChange? {
+    if (!headKm.isFinite() || direction == 0) return null
+    return changes.filter { (it.axisKm - headKm) * direction > 1e-9 }
+        .minByOrNull { (it.axisKm - headKm) * direction }
+}
+
+/**
  * Изменения скорости всего состава в порядке движения. Координата относится к голове в момент смены.
  * Между проходами границ головой или хвостом набор скоростей под поездом постоянен.
  */

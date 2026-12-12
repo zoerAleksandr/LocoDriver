@@ -206,12 +206,39 @@ class PermanentSpeedChangeTest {
 
     @Test fun changeWarningNamesTheExactDistanceFromTheLocomotive() {
         // 1,5 км настройки раньше превращались в «через один километр».
-        assertEquals(WarnPhrases.constChangeM(1500, 80, 40).text, WarnPhrases.constChangeExact(1500, 80, 40).text)
-        assertEquals(WarnPhrases.constChange(2, 80, 40).text, WarnPhrases.constChangeExact(2000, 80, 40).text)
-        assertEquals(WarnPhrases.constChange(1, 60, 80).text, WarnPhrases.constChangeExact(1000, 60, 80).text)
-        assertEquals(WarnPhrases.constChangeM(950, 60, 80).text, WarnPhrases.constChangeExact(950, 60, 80).text)
+        assertEquals(WarnPhrases.constChangeM(1500, 40).text, WarnPhrases.constChangeExact(1500, 40).text)
+        assertEquals(WarnPhrases.constChange(2, 40).text, WarnPhrases.constChangeExact(2000, 40).text)
+        assertEquals(WarnPhrases.constChange(1, 80).text, WarnPhrases.constChangeExact(1000, 80).text)
+        assertEquals(WarnPhrases.constChangeM(950, 80).text, WarnPhrases.constChangeExact(950, 80).text)
+        assertEquals("Через тысячу пятьсот метров смена постоянной скорости на сорок километров в час",
+            WarnPhrases.constChangeExact(1500, 40).text)
         assertEquals(WarnPhrases.duExit(60, 80).keys.drop(2), WarnPhrases.constNewSpeed(80).keys)
         assertEquals("Постоянная скорость восемьдесят километров в час", WarnPhrases.constNewSpeed(80).text)
+    }
+
+    @Test fun onlyTheNearestChangeAheadIsAnnounced() {
+        // Правило владельца 12.12: 80 → 60 на двести метров → 80 - о втором 80 не говорить, пока не началось 60.
+        val changes = permanentSpeedChangesForTrain(
+            listOf(
+                PermanentSpeedRange("1", 0.0, 10.0, freight = 80),
+                PermanentSpeedRange("1", 10.0, 10.2, freight = 60),
+                PermanentSpeedRange("1", 10.2, 20.0, freight = 80),
+            ), "1", PermanentSpeedCategory.FREIGHT, 20.0, 1, 0.0,
+        )
+        assertEquals(10.0, nearestPermanentSpeedChange(changes, 8.5, 1)?.axisKm)
+        assertEquals(10.2, nearestPermanentSpeedChange(changes, 10.1, 1)?.axisKm)
+        assertNull(nearestPermanentSpeedChange(changes, 10.2, 1))
+        // Обратное направление: ближайшая смена - по ходу (в сторону убывания км), а не по минимуму оси.
+        val reverse = permanentSpeedChangesForTrain(
+            listOf(
+                PermanentSpeedRange("1", 0.0, 10.0, freight = 80),
+                PermanentSpeedRange("1", 10.0, 10.2, freight = 60),
+                PermanentSpeedRange("1", 10.2, 20.0, freight = 80),
+            ), "1", PermanentSpeedCategory.FREIGHT, 20.0, -1, 0.0,
+        )
+        assertEquals(10.2, nearestPermanentSpeedChange(reverse, 10.3, -1)?.axisKm)
+        assertEquals(10.0, nearestPermanentSpeedChange(reverse, 10.1, -1)?.axisKm)
+        assertNull(nearestPermanentSpeedChange(reverse, 10.0, -1))
     }
 
     @Test fun ownerCaseHeadBeyondDecreaseBoundaryAlreadyShowsNewSpeed() {

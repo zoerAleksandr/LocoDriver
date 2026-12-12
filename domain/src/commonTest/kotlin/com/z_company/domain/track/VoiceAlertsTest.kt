@@ -192,17 +192,56 @@ class VoiceAlertsTest {
     @Test fun stretchPhraseByReason() {
         val marks = listOf(KmMark(km = 76.0, kmAbs = 76.0, dir = 1, strict = true))
         val t = SectionBrakeTest(km = 76.4, direction = BrakeTestDirection.UNASSIGNED)
-        val initial = VoiceTriggers.brakeStretchPhrase(initial = true, test = t, kmMarks = marks)!!
+        val initial = VoiceTriggers.brakeStretchPhrase(BrakeTestAnnouncements.Reason.INITIAL, t, marks)!!
         assertTrue("после отправления с начальной станции" in initial.text)
         assertTrue("семьдесят шестом километре" in initial.text && "пятом пикете" in initial.text)
-        val dwell = VoiceTriggers.brakeStretchPhrase(initial = false, test = t, kmMarks = marks)!!
+        val dwell = VoiceTriggers.brakeStretchPhrase(BrakeTestAnnouncements.Reason.AFTER_DWELL, t, marks)!!
         assertTrue("сокращенного опробования" in dwell.text)
         assertTrue("семьдесят шестом километре" in dwell.text)
+        // Постоянное место («напоминать всегда») - без причины, просто место на перегоне.
+        val marked = VoiceTriggers.brakeStretchPhrase(BrakeTestAnnouncements.Reason.MARKED, t, marks)!!
+        assertEquals("Внимание. На этом перегоне место опробования тормозов на семьдесят шестом километре пятом пикете", marked.text)
         // Километр и пикет места из режимной карты приоритетнее отметок оси.
-        val fromPlace = VoiceTriggers.brakeStretchPhrase(initial = true, test = t.copy(railKm = 541, picket = 3), kmMarks = marks)!!
+        val fromPlace = VoiceTriggers.brakeStretchPhrase(BrakeTestAnnouncements.Reason.INITIAL, t.copy(railKm = 541, picket = 3), marks)!!
         assertTrue("пятьсот сорок первом километре" in fromPlace.text && "третьем пикете" in fromPlace.text)
-        assertNull(VoiceTriggers.brakeStretchPhrase(initial = true, test = t, kmMarks = emptyList()))
+        assertNull(VoiceTriggers.brakeStretchPhrase(BrakeTestAnnouncements.Reason.INITIAL, t, emptyList()))
     }
+
+    // --- сводка перегона с ДУ-61 при выходе на него ---
+    @Test fun duSummaryPhraseSingleLimit() {
+        val marks = listOf(KmMark(km = 87.0, kmAbs = 87.0, dir = 1, strict = true))
+        val zones = listOf(ResolvedWarning(speedWarning(87.4, 88.1, 60), 87.4, 88.1))
+        val phrase = VoiceTriggers.duSummaryPhrase(80, zones, 1, marks)!!
+        assertEquals(
+            "На этом перегоне постоянная скорость восемьдесят километров в час на восемьдесят седьмом километре " +
+                "пятом пикете ограничение скорости на шестьдесят километров в час",
+            phrase.text,
+        )
+    }
+
+    @Test fun duSummaryPhraseSeveralLimitsNameTheFirstWithSpeed() {
+        val marks = listOf(KmMark(km = 96.0, kmAbs = 96.0, dir = 1, strict = true))
+        val zones = listOf(
+            ResolvedWarning(speedWarning(103.0, 104.0, 40), 103.0, 104.0),
+            ResolvedWarning(speedWarning(96.05, 97.0, 40), 96.05, 97.0),
+            ResolvedWarning(speedWarning(99.0, 99.5, 25), 99.0, 99.5),
+        )
+        val phrase = VoiceTriggers.duSummaryPhrase(80, zones, 1, marks)!!
+        assertEquals(
+            "На этом перегоне постоянная скорость восемьдесят километров в час ещё будет три ограничения скорости " +
+                "первое на девяносто шестом километре первом пикете ограничение скорости на сорок километров в час",
+            phrase.text,
+        )
+        // Без постоянной скорости - «Внимание.» вместо неё; пустой список - фразы нет.
+        val alone = VoiceTriggers.duSummaryPhrase(null, listOf(zones[1]), 1, marks)!!
+        assertTrue(alone.text.startsWith("Внимание. на девяносто шестом километре"))
+        assertNull(VoiceTriggers.duSummaryPhrase(80, emptyList(), 1, marks))
+    }
+
+    private fun speedWarning(from: Double, to: Double, speedKmh: Int) = TrackWarning(
+        id = "w$from", sectionId = "s", startAbsKm = null, endAbsKm = null,
+        startRelKm = from, endRelKm = to, type = WarningType.SPEED, speedKmh = speedKmh, note = "", place = "",
+    )
 
     // --- свежесть фикса: по времени поступления, а не по времени GNSS ---
     @Test fun fixIsFreshByReceiptNotByGnssClock() {

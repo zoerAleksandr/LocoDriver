@@ -109,7 +109,7 @@ class ProfileVoiceRuntimeTest {
         fix(1.22, 1000, ranges = ranges)
         assertNull(next(1000))
         fix(1.35, 2000, ranges = ranges)
-        assertEquals(WarnPhrases.constChangeExact(1650, 80, 60).keys, next(2000)?.keys)
+        assertEquals(WarnPhrases.constChangeExact(1650, 60).keys, next(2000)?.keys)
         fix(3.02, 3000, ranges = ranges)
         assertEquals(WarnPhrases.constNewSpeed(60).keys, next(3000)?.keys)
     }

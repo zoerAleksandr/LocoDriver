@@ -173,6 +173,9 @@ object WarnPhrases {
     /** «Внимание. На этом перегоне нужна проба тормозов, после отправления с начальной станции на N километре, M пикете». */
     fun brakeDeparture(km: Int, pk: Int): WarnPhrase = brakePhrase("brake_depart_head", km, pk)
 
+    /** «Внимание. На этом перегоне место опробования тормозов на N километре, M пикете» (отмеченное постоянное место). */
+    fun brakePlace(km: Int, pk: Int): WarnPhrase = brakePhrase("brake_place_head", km, pk)
+
     private fun brakePhrase(head: String, km: Int, pk: Int): WarnPhrase =
         phrase(listOf("warn", head) + "na" + ordinalPrep(km) + "km_prep" + ordinalPrep(pk) + "picket_prep")
 
@@ -190,22 +193,20 @@ object WarnPhrases {
     /** «Сейчас проба тормозов» голосом Веры. */
     fun brakeAtPlace(): WarnPhrase = phrase(listOf("brake_at_place"))
 
-    /** «Через N километра изменение постоянной скорости. Было S1, станет S2 километров в час». */
-    fun constChange(distKm: Int, old: Int, new: Int): WarnPhrase =
-        phrase(listOf("const_change_head") + cardParts(distKm) + kilometerWordKey(distKm) + "const_change_mid" +
-            kmhKeys(old) + "const_change_tail" + kmhKeys(new))
+    /** «Через N километров смена постоянной скорости на S километров в час». */
+    fun constChange(distKm: Int, new: Int): WarnPhrase =
+        phrase(listOf("const_change_head") + cardParts(distKm) + kilometerWordKey(distKm) + "const_change_to" + kmhKeys(new))
 
-    /** «Через N метров изменение постоянной скорости…» (N < 1000). */
-    fun constChangeM(meters: Int, old: Int, new: Int): WarnPhrase =
-        phrase(apprKeys(meters) + "const_change_mid" +
-            kmhKeys(old) + "const_change_tail" + kmhKeys(new))
+    /** «Через N метров смена постоянной скорости на S километров в час» (N < 1000). */
+    fun constChangeM(meters: Int, new: Int): WarnPhrase =
+        phrase(apprKeys(meters) + "const_change_to" + kmhKeys(new))
 
     /**
      * Предупреждение о смене с точным расстоянием: целые километры - «Через два километра …», остальное (в том числе
      * полтора) - «Через тысячу пятьсот метров …»; раньше 1,5 км превращались в «через один километр».
      */
-    fun constChangeExact(meters: Int, old: Int, new: Int): WarnPhrase =
-        if (meters >= 1000 && meters % 1000 == 0) constChange(meters / 1000, old, new) else constChangeM(meters, old, new)
+    fun constChangeExact(meters: Int, new: Int): WarnPhrase =
+        if (meters >= 1000 && meters % 1000 == 0) constChange(meters / 1000, new) else constChangeM(meters, new)
 
     /** «Постоянная скорость N километров в час» - новая скорость уже действует для состава. */
     fun constNewSpeed(speed: Int): WarnPhrase = phrase(listOf("const_after_end") + kmhKeys(speed))
@@ -232,6 +233,36 @@ object WarnPhrases {
         require(kms.isNotEmpty()) { "пустой список километров" }
         val keys = ArrayList<String>(listOf("limit_list_head"))
         kms.forEach { keys += listOf("na") + ordinalPrep(it) + listOf("km_prep") }
+        return phrase(keys)
+    }
+
+    /**
+     * Сводка перегона с ДУ-61 при выходе на него. Одно ограничение: «На этом перегоне постоянная скорость S километров
+     * в час, на K километре P пикете ограничение скорости на V километров в час»; несколько: «…, ещё будет три
+     * ограничения скорости, первое на K километре P пикете, ограничение скорости на V километров в час». Постоянной
+     * скорости нет ([constSpeedKmh] == null) - «Внимание.» вместо неё; километр первого неизвестен ([km]/[pk] == null) -
+     * только количество, без места; скорость первого не задана - место без скорости. Числа 1-4 - цельными кусками
+     * (нормализация Яндекса схлопывает «ограничение/ограничения скорости» в один звук), 5+ - число + «ограничений».
+     */
+    fun duPeregon(constSpeedKmh: Int?, count: Int, km: Int?, pk: Int?, firstSpeedKmh: Int?): WarnPhrase {
+        require(count >= 1) { "нет ограничений" }
+        val keys = ArrayList<String>()
+        if (constSpeedKmh != null) keys += listOf("const_speed_head") + kmhKeys(constSpeedKmh) else keys += "warn"
+        val location = if (km != null && pk != null) {
+            val parts = ArrayList<String>(listOf("na") + ordinalPrep(km) + "km_prep" + ordinalPrep(pk) + "picket_prep")
+            if (firstSpeedKmh != null && firstSpeedKmh > 0) parts += listOf("du_speed_on") + kmhKeys(firstSpeedKmh)
+            parts
+        } else emptyList()
+        if (count == 1 && location.isNotEmpty()) {
+            keys += location
+        } else {
+            keys += "more_limits_head"
+            keys += when (count) {
+                in 1..4 -> listOf("limit_cnt_$count")
+                else -> cardParts(count) + "limit_5"
+            }
+            if (count > 1) keys += listOf("limit_first") + location
+        }
         return phrase(keys)
     }
 }

@@ -160,18 +160,47 @@ object VoiceTriggers {
     fun brakeTestDistanceM(t: SectionBrakeTest, fromKm: Double, dir: Int): Double = (t.km - fromKm) * dir * 1000.0
 
     /**
-     * Фраза на перегоне с местом пробы: «На этом перегоне нужна проба тормозов, после отправления с начальной станции на N
-     * километре, M пикете» ([initial]) или «…после сокращенного опробования…» (после стоянки сверх порога). Километр и пикет -
-     * из места пробы (шкала режимной карты), иначе по отметкам оси участка; отметок нет - фраза не строится.
+     * Фраза на перегоне с местом пробы: «На этом перегоне нужна проба тормозов, после отправления с начальной станции…»
+     * ([BrakeTestAnnouncements.Reason.INITIAL]), «…после сокращенного опробования…» (AFTER_DWELL) или «На этом перегоне
+     * место опробования тормозов…» (MARKED, постоянное место). Километр и пикет - из места пробы (шкала режимной карты),
+     * иначе по отметкам оси участка; отметок нет - фраза не строится.
      */
-    fun brakeStretchPhrase(initial: Boolean, test: SectionBrakeTest, kmMarks: List<KmMark>): WarnPhrase? {
+    fun brakeStretchPhrase(
+        reason: BrakeTestAnnouncements.Reason,
+        test: SectionBrakeTest,
+        kmMarks: List<KmMark>,
+    ): WarnPhrase? {
         val abs = KmMarks.toAbs(kmMarks, test.km) ?: return null
         val (km, pk) = TrackWarnings.split(abs)
         val railKm = test.railKm ?: km
         val railPk = test.picket ?: pk
-        return if (initial) WarnPhrases.brakeDeparture(railKm, railPk) else WarnPhrases.brakeShort(railKm, railPk)
+        return when (reason) {
+            BrakeTestAnnouncements.Reason.INITIAL -> WarnPhrases.brakeDeparture(railKm, railPk)
+            BrakeTestAnnouncements.Reason.AFTER_DWELL -> WarnPhrases.brakeShort(railKm, railPk)
+            BrakeTestAnnouncements.Reason.MARKED -> WarnPhrases.brakePlace(railKm, railPk)
+        }
     }
 
     /** Фраза подхода к месту опробования: «Через N метров место опробования тормозов» (N из настроек, округление — на вызывающем). */
     fun brakeApproachPhrase(meters: Int): WarnPhrase = WarnPhrases.brakeApproach(meters)
+
+    /**
+     * Сводка перегона после станции для фразы «На этом перегоне постоянная скорость…»: ограничения ДУ-61, начинающиеся
+     * на перегоне впереди, добавляются к скорости первого отрезка - «…на 87 километре 5 пикете ограничение скорости на
+     * 60» (одно) или «…ещё будет 3 ограничения скорости, первое на 96 километре 1 пикете…» (несколько). [limits] -
+     * по возрастанию расстояния ([TrackWarnings.speedRestrictionsAheadOnStretch]). Ограничений нет - обычная фраза
+     * скорости; постоянная скорость неизвестна - только ограничения с «Внимание.».
+     */
+    fun duSummaryPhrase(
+        constSpeedKmh: Int?,
+        limits: List<ResolvedWarning>,
+        direction: Int,
+        kmMarks: List<KmMark>,
+    ): WarnPhrase? {
+        if (limits.isEmpty()) return null
+        val first = limits.sortedBy { if (direction >= 0) it.fromKm else it.toKm }.first()
+        val startAxisKm = if (direction >= 0) first.fromKm else first.toKm
+        val place = KmMarks.toAbs(kmMarks, startAxisKm)?.let { TrackWarnings.split(it) }
+        return WarnPhrases.duPeregon(constSpeedKmh, limits.size, place?.first, place?.second, first.warning.speedKmh)
+    }
 }

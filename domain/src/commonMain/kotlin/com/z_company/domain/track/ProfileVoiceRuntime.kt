@@ -219,7 +219,7 @@ class ProfileVoiceRuntime {
                     is BrakeTestAnnouncements.Event.Stretch -> {
                         val location = event.test.locationOn(section)
                         val key = brakeKey
-                        VoiceTriggers.brakeStretchPhrase(event.reason == BrakeTestAnnouncements.Reason.INITIAL, event.test, marks)
+                        VoiceTriggers.brakeStretchPhrase(event.reason, event.test, marks)
                             ?.let { phrase ->
                                 queue.add(WarningSpeech(phrase, WarningSpeechPriority.ENTER, "brake-intro|$key",
                                     shouldPlay = { brakeKey == key && brakes.target == event.test },
@@ -258,26 +258,47 @@ class ProfileVoiceRuntime {
                 val passed = previous?.let { stationsCrossed(it, axisKm, direction, stations).lastOrNull() }
                 val station = stationSpeed.update(passed, restricted)
                 if (station is StationSpeedAnnouncement.Decision.Speak) {
-                    val future = futureSegmentSpeed(speedRanges, track, category, stations, station.station.km, direction, sectionLength)
-                    if (future != null && if (future.allFutureSegmentsSame) wholeSection.shouldAnnounce(section, direction)
-                        else spokenStations.add(station.station.km)) {
-                        val phrase = if (future.allFutureSegmentsSame) WarnPhrases.constSpeedWholeSection(future.speed)
-                            else WarnPhrases.constSpeed(future.speed)
-                        offer(phrase, if (station.afterExit) WarningSpeechPriority.AFTER_EXIT else WarningSpeechPriority.AHEAD)
+                    val priority = if (station.afterExit) WarningSpeechPriority.AFTER_EXIT else WarningSpeechPriority.AHEAD
+                    val stationKm = station.station.km
+                    // Stretch limits (DU-61) join the permanent-speed intro; without them - the plain speed phrase.
+                    val stretchEnd = stations.map { it.km }
+                        .filter { it.isFinite() && (it - stationKm) * direction > 1e-9 }
+                        .minByOrNull { (it - stationKm) * direction }
+                        ?: if (direction > 0) sectionLength else 0.0
+                    val limits = TrackWarnings.speedRestrictionsAheadOnStretch(warningZones, axisKm, direction, stretchEnd)
+                    if (limits.isNotEmpty()) {
+                        if (spokenStations.add(stationKm)) {
+                            val future = futureSegmentSpeed(speedRanges, track, category, stations, stationKm, direction, sectionLength)
+                            VoiceTriggers.duSummaryPhrase(future?.speed, limits, direction, marks)?.let { offer(it, priority) }
+                        }
+                    } else {
+                        val future = futureSegmentSpeed(speedRanges, track, category, stations, stationKm, direction, sectionLength)
+                        if (future != null && if (future.allFutureSegmentsSame) wholeSection.shouldAnnounce(section, direction)
+                            else spokenStations.add(stationKm)) {
+                            val phrase = if (future.allFutureSegmentsSame) WarnPhrases.constSpeedWholeSection(future.speed)
+                                else WarnPhrases.constSpeed(future.speed)
+                            offer(phrase, priority)
+                        }
                     }
                 }
             }
+            // Only the nearest change ahead is announced: a change behind a short intermediate zone
+            // (80 -> 60 for two hundred meters -> 80) is not named until the head enters that zone.
+            val nearest = nearestPermanentSpeedChange(changes, axisKm, direction)
             changes.forEach { changeAhead ->
-                val before = changeAhead.before ?: return@forEach
+                val key = "spd|${changeAhead.axisKm}"
+                if (changeAhead !== nearest) {
+                    repeats.remove(key)
+                    return@forEach
+                }
                 val after = changeAhead.after ?: return@forEach
                 val location = if (changeAhead.waitsForTail) changeAhead.axisKm - direction * lengthKm else changeAhead.axisKm
                 val meters = (location - axisKm) * direction * 1000
-                val key = "spd|${changeAhead.axisKm}"
                 if (meters <= 0) repeats.remove(key) else if (meters <= permanent.distanceM * 1.15 && current != null) {
                     validKeys += key
                     if (moving && previous != null && (axisKm - previous) * direction > 1e-9 &&
                         due(key, permanent, nowMs, meters))
-                        offer(WarnPhrases.constChangeExact(TrackWarnings.roundedMeters(meters), before, after), WarningSpeechPriority.AHEAD, key) {
+                        offer(WarnPhrases.constChangeExact(TrackWarnings.roundedMeters(meters), after), WarningSpeechPriority.AHEAD, key) {
                             key in currentValidKeys
                         }
                 } else repeats[key]?.second?.reset()
