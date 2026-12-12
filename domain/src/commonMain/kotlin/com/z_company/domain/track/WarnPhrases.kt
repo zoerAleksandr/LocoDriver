@@ -113,6 +113,10 @@ object WarnPhrases {
     private fun kmhKeys(speed: Int): List<String> =
         if (speed in 1..250) listOf("kmh_$speed") else cardParts(speed) + "kmh"
 
+    /** «ограничение скорости на N километров в час» одним куском (1–250) - «на» не обрывается перед числом. */
+    private fun duOnKeys(speed: Int): List<String> =
+        if (speed in 1..250) listOf("du_on_$speed") else listOf("du_speed_on") + kmhKeys(speed)
+
     private fun phrase(keys: List<String>): WarnPhrase {
         val missing = keys.firstOrNull { it !in WarnFragmentTexts.TEXTS }
         if (missing != null) throw IllegalStateException("нет фрагмента $missing")
@@ -133,7 +137,7 @@ object WarnPhrases {
         when (kind) {
             Kind.PANTOGRAPH -> keys += "du_pantograph"
             Kind.POWER_OFF -> keys += "du_power_off"
-            Kind.SPEED -> { keys += "du_speed_on"; keys += kmhKeys(speed ?: 0) }
+            Kind.SPEED -> keys += duOnKeys(speed ?: 0)
             Kind.OTHER -> throw IllegalArgumentException("OTHER не озвучивается фрагментами")
         }
         return phrase(keys)
@@ -241,8 +245,9 @@ object WarnPhrases {
      * в час, на K километре P пикете ограничение скорости на V километров в час»; несколько: «…, ещё будет три
      * ограничения скорости, первое на K километре P пикете, ограничение скорости на V километров в час». Постоянной
      * скорости нет ([constSpeedKmh] == null) - «Внимание.» вместо неё; километр первого неизвестен ([km]/[pk] == null) -
-     * только количество, без места; скорость первого не задана - место без скорости. Числа 1-4 - цельными кусками
-     * (нормализация Яндекса схлопывает «ограничение/ограничения скорости» в один звук), 5+ - число + «ограничений».
+     * только количество, без места; скорость первого не задана - место без скорости. «Ещё будет N ограничения скорости»
+     * (1-10) и «ограничение скорости на N километров в час» - цельными кусками (у livetts у каждого куска своя
+     * интонация, мелкие склейки звучат чужим тоном и обрывом; 11+ - сборка «ещё будет» + число + «ограничений»).
      */
     fun duPeregon(constSpeedKmh: Int?, count: Int, km: Int?, pk: Int?, firstSpeedKmh: Int?): WarnPhrase {
         require(count >= 1) { "нет ограничений" }
@@ -250,16 +255,15 @@ object WarnPhrases {
         if (constSpeedKmh != null) keys += listOf("const_speed_head") + kmhKeys(constSpeedKmh) else keys += "warn"
         val location = if (km != null && pk != null) {
             val parts = ArrayList<String>(listOf("na") + ordinalPrep(km) + "km_prep" + ordinalPrep(pk) + "picket_prep")
-            if (firstSpeedKmh != null && firstSpeedKmh > 0) parts += listOf("du_speed_on") + kmhKeys(firstSpeedKmh)
+            if (firstSpeedKmh != null && firstSpeedKmh > 0) parts += duOnKeys(firstSpeedKmh)
             parts
         } else emptyList()
         if (count == 1 && location.isNotEmpty()) {
             keys += location
         } else {
-            keys += "more_limits_head"
             keys += when (count) {
-                in 1..4 -> listOf("limit_cnt_$count")
-                else -> cardParts(count) + "limit_5"
+                in 1..10 -> listOf("more_cnt_$count")
+                else -> listOf("more_limits_head") + cardParts(count) + "limit_5"
             }
             if (count > 1) keys += listOf("limit_first") + location
         }
