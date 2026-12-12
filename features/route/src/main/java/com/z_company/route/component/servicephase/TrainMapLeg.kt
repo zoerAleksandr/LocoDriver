@@ -229,7 +229,7 @@ internal fun rememberMapLeg(
     sectionChoice: List<SectionChoice>? = null,
     sectionsAtPosition: suspend () -> List<Pair<SectionChoice, SectionProfile>> = { emptyList() },
     chooseSection: (String) -> Unit = {},
-    /** Участок, который карта показывает без плеча (для отметки в окне выбора); null — плеча нет и участок не выбран или показывается плечо. */
+    /** Участок, который карта показывает сейчас (для отметки в окне выбора); null — участок ещё не показан. */
     shownSectionId: String? = null,
 ): MapLeg? {
     val ctx = leg ?: return null
@@ -519,7 +519,7 @@ internal fun rememberMapLeg(
             // Участки перегона — первая группа списка: на перегоне их несколько, и без плеча карта сама не выбирает.
             sections = sectionOptions,
             onPickSection = { pickerOpen = false; pickSection(it) },
-            selectedSectionId = shownSectionId.takeIf { phase == null },
+            selectedSectionId = shownSectionId,
         )
     }
 
@@ -750,6 +750,13 @@ internal fun sectionsCount(n: Int): String = "$n " + when {
     n % 10 == 1 && n % 100 != 11 -> "участок"
     n % 10 in 2..4 && n % 100 !in 12..14 -> "участка"
     else -> "участков"
+}
+
+/** «1 плечо», «2 плеча», «5 плеч». */
+internal fun legsCount(n: Int): String = "$n " + when {
+    n % 10 == 1 && n % 100 != 11 -> "плечо"
+    n % 10 in 2..4 && n % 100 !in 12..14 -> "плеча"
+    else -> "плеч"
 }
 
 /**

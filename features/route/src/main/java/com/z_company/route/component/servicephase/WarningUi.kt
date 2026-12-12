@@ -365,8 +365,10 @@ internal fun LegRow(title: String?, onSelectLeg: () -> Unit, modifier: Modifier 
  * ([onChangeRoute], над списком).
  *
  * Участки перегона ([sections], первая группа списка): на перегоне их несколько, а плеча нет — карта сама не выбирает
- * (§6.9, «Выбор участка на карте»). Вариант с плечом пользователя — строка плеча с названием участка под ним, без плеча —
- * строка участка; выбираются через [onPickSection]. Показанный сейчас участок — [selectedSectionId].
+ * (§6.9, «Выбор участка на карте»). Каждый участок — одна строка, чтобы все участки перегона были видны без долгой
+ * прокрутки; по нему идут плечи пользователя — строка раскрывается нажатием, и под ней появляются эти плечи (выбираются
+ * через [onPickSection] вместе с участком) и строка «без плеча» (только профиль). Участок без таких плеч выбирается самой
+ * строкой. Показанный сейчас участок (и его плечо) подсвечен и раскрыт ([selectedId], [selectedSectionId]).
  */
 @Composable
 internal fun LegPickerDialog(
@@ -388,6 +390,8 @@ internal fun LegPickerDialog(
     val listedLegs = sections.mapNotNull { it.leg?.id }.toSet()
     val otherPhases = phases.filterNot { it.id in listedLegs }
     val hasSections = sections.isNotEmpty()
+    // Раскрытые участки первой группы: показанный — сразу, чтобы было видно его плечо; остальные закрывает сам пользователь.
+    var expanded by remember { mutableStateOf(selectedSectionId?.let(::setOf) ?: emptySet()) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         WarningPanel(widthFraction = 0.9f, fill = false) {
             Text(title, style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
@@ -424,9 +428,39 @@ internal fun LegPickerDialog(
             LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (hasSections && onPickSection != null) {
                     item(key = "sections-title") { PickerGroupTitle("Участки на этом перегоне") }
-                    items(sections, key = { "section:${it.section.id}:${it.leg?.id.orEmpty()}" }) { option ->
-                        SectionOptionRow(option, selected = if (option.leg != null) option.leg.id == selectedId else option.section.id == selectedSectionId) {
-                            onPickSection(option); onDismiss()
+                    // Участок - строка; по нему идут плечи пользователя - строка раскрывается, и под ней эти плечи и «без плеча».
+                    sections.groupBy { it.section.id }.forEach { (sectionId, options) ->
+                        val onlySection = options.singleOrNull()?.takeIf { it.leg == null }
+                        val open = onlySection == null && sectionId in expanded
+                        item(key = "section:$sectionId") {
+                            SectionRow(
+                                name = options.first().section.name, legs = if (onlySection != null) null else options.size,
+                                // Участок с плечами подсвечен как показанный, только когда показан без плеча: с плечом подсвечено плечо.
+                                selected = sectionId == selectedSectionId && (onlySection != null || selectedId == null),
+                                expanded = open,
+                            ) {
+                                if (onlySection != null) {
+                                    onPickSection(onlySection); onDismiss()
+                                } else expanded = if (open) expanded - sectionId else expanded + sectionId
+                            }
+                        }
+                        if (onlySection == null && open) {
+                            item(key = "section-only:$sectionId") {
+                                SectionLegRow(
+                                    name = "Без плеча — только профиль участка", leg = null, selected = sectionId == selectedSectionId && selectedId == null,
+                                ) {
+                                    onPickSection(options.first().copy(leg = null)); onDismiss()
+                                }
+                            }
+                            items(options, key = { "section-leg:$sectionId:${it.leg?.id.orEmpty()}" }) { option ->
+                                SectionLegRow(
+                                    name = option.leg?.let { "${it.departureStation} — ${it.arrivalStation}" }.orEmpty(),
+                                    leg = option.leg,
+                                    selected = option.leg?.id == selectedId && sectionId == selectedSectionId,
+                                ) {
+                                    onPickSection(option); onDismiss()
+                                }
+                            }
                         }
                     }
                 }
@@ -490,30 +524,56 @@ private fun PickerGroupTitle(text: String) {
     )
 }
 
-/** Строка участка перегона в окне выбора: с плечом — «От — До» и участок под ним; без плеча — участок и пояснение. */
+/**
+ * Строка участка перегона. [legs] — сколько плеч пользователя идут по нему: null — таких нет, строка выбирает сам участок
+ * (покажется профиль без маршрута на карте); иначе строка раскрывает эти плечи ([expanded] — раскрыт).
+ */
 @Composable
-private fun SectionOptionRow(option: SectionOption, selected: Boolean, onClick: () -> Unit) {
-    val leg = option.leg
+private fun SectionRow(name: String, legs: Int?, selected: Boolean, expanded: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().background(if (selected) Pst.accentSoft else Pst.surface, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        PstIcon(if (leg != null) PstIcons.Shoulder else PstIcons.SpeedChart, 18.dp, Pst.accent)
+        PstIcon(PstIcons.SpeedChart, 18.dp, Pst.accent)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
-                leg?.let { "${it.departureStation} — ${it.arrivalStation}" } ?: option.section.name,
+                name,
                 style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                if (leg != null) option.section.name else "Профиль участка без плеча — без маршрута на карте",
+                if (legs == null) "Профиль участка без плеча — без маршрута на карте" else "${legsCount(legs)} по участку",
                 style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted,
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
-        if (leg != null) Text("${leg.distance} км", style = Pst.mono.copy(fontSize = 12.sp), color = Pst.textMuted)
+        if (legs != null) PstIcon(if (expanded) PstIcons.ChevronUp else PstIcons.ChevronDown, 18.dp, Pst.textFaint)
+    }
+}
+
+/**
+ * Строка под раскрытым участком: плечо пользователя ([leg]) — «От — До» и расстояние, как строка списка плеч; выбор
+ * показывает его на этом участке. [leg] null — строка «без плеча»: [name], только профиль участка.
+ */
+@Composable
+private fun SectionLegRow(name: String, leg: com.z_company.domain.entities.setting.ServicePhase?, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp)
+            .background(if (selected) Pst.accentSoft else Pst.surface, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PstIcon(if (leg != null) PstIcons.Shoulder else PstIcons.SpeedChart, 18.dp, if (leg != null) Pst.accent else Pst.textMuted)
+        Text(
+            name,
+            style = Pst.sans.copy(fontSize = 15.sp, fontWeight = if (leg != null) FontWeight.SemiBold else FontWeight.Normal),
+            color = if (leg != null) Pst.text else Pst.textMuted,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        leg?.let { Text("${it.distance} км", style = Pst.mono.copy(fontSize = 12.sp), color = Pst.textMuted) }
     }
 }
 

@@ -111,6 +111,29 @@ class SectionChoiceTest {
         assertEquals(listOf(DETOUR, ALONG), ask.candidates.map { it.match.sectionId })
     }
 
+    @Test fun byTheOldFixTheChosenSectionIsNotTakenAndSeveralSectionsAreNotOffered() {
+        // Карта только открылась, живого положения ещё нет - точка осталась на перегоне, где участок когда-то выбрали.
+        val near = listOf(located(DETOUR, 3.0), located(ALONG, 5.0))
+        assertNull(factChoiceForFix(near, preferredId = ALONG, currentId = null, oldFix = true))
+        // По живому фиксу выбранный участок показывается.
+        assertEquals(ALONG, (factChoiceForFix(near, ALONG, null, oldFix = false) as FactChoice.Show).section.match.sectionId)
+    }
+
+    @Test fun byTheOldFixTheCurrentOrTheOnlySectionIsStillShown() {
+        val both = listOf(located(DETOUR, 3.0), located(ALONG, 5.0))
+        assertEquals(DETOUR, (factChoiceForFix(both, ALONG, DETOUR, oldFix = true) as FactChoice.Show).section.match.sectionId)
+        assertEquals(DETOUR, (factChoiceForFix(listOf(located(DETOUR, 3.0)), ALONG, null, oldFix = true) as FactChoice.Show).section.match.sectionId)
+    }
+
+    @Test fun sectionsOfTheStretchAreListedByName() {
+        val sections = listOf(
+            "s-c" to "Лужская — СПбСМ (через Кобралово и Купчинскую)",
+            "s-a" to "Лужская — Будогощь",
+            "s-b" to "лужская — Волховстрой",
+        )
+        assertEquals(listOf("s-a", "s-b", "s-c"), sectionsByName(sections) { it.second }.map { it.first })
+    }
+
     private fun choice(s: SectionProfile) = SectionChoice(s.id, s.name)
 
     private fun located(id: String, distanceM: Double): LocatedSection {

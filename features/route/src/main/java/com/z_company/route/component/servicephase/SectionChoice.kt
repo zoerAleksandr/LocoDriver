@@ -37,6 +37,17 @@ internal fun factSectionChoice(near: List<LocatedSection>, preferredId: String?,
     return FactChoice.Ask(candidates)
 }
 
+/**
+ * Какой участок показать «по факту», когда карта только открылась. По точке из прошлой сессии ([oldFix]; живого положения
+ * ещё нет) выбранный участок не подставляется, а несколько разных участков не предлагаются - null: поезд мог уехать
+ * с перегона, где осталась точка, и список предлагал бы участки не того места. Решит первый живой фикс. Текущий и
+ * единственный участок однозначны и по старой точке.
+ */
+internal fun factChoiceForFix(near: List<LocatedSection>, preferredId: String?, currentId: String?, oldFix: Boolean): FactChoice? {
+    val choice = factSectionChoice(near, if (oldFix) null else preferredId, currentId)
+    return if (oldFix && choice is FactChoice.Ask) null else choice
+}
+
 /** Участки перегона: с общей осью под поездом (с ближайшим); без профиля в список не идут, если рядом есть участки с профилем. */
 internal fun sectionsAtStretch(near: List<LocatedSection>): List<LocatedSection> {
     val reference = near.minByOrNull { it.match.distanceM } ?: return emptyList()
@@ -44,6 +55,13 @@ internal fun sectionsAtStretch(near: List<LocatedSection>): List<LocatedSection>
     val shared = listOf(reference) + near.filter { it !== reference && reference.hasCommonAxisNearTrain(it) }
     return shared.filter { it.hasProfile }.ifEmpty { shared }
 }
+
+/**
+ * Участки перегона по названию - порядок списка выбора. У них общая ось, и «ближайший» меняется от фикса к фиксу
+ * на сантиметры: по расстоянию список перетыкался бы между открытиями окна.
+ */
+internal fun <T> sectionsByName(sections: List<T>, name: (T) -> String): List<T> =
+    sections.sortedWith(compareBy({ name(it).lowercase() }, { name(it) }))
 
 /**
  * Вариант показа на перегоне: участок и - если определённое плечо пользователя идёт по нему (обе крайние станции по названию,

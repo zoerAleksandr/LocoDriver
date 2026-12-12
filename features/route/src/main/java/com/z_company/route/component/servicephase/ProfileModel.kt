@@ -640,6 +640,8 @@ internal class ProfileModel(
     /** На перегоне несколько участков, плеча нет, и ни один не выбран заранее: предложить выбрать; null - выбирать не о чём. */
     var sectionChoice by mutableStateOf<List<SectionChoice>?>(null)
         private set
+    /** Последний фикс ([lastFix]) поступил только что; false - точка восстановлена из прошлой сессии (SCREEN_SPECS §6.9, «Выбор участка на карте»). */
+    private var lastFixLive = false
 
     /** Просмотр трека: участок «по факту» подбирается сам, как раньше, - выбрать на этом экране нечем. */
     var askSectionChoice: Boolean = true
@@ -2273,6 +2275,8 @@ internal class ProfileModel(
             }
         }
         lastFix = fix
+        // Живой фикс (поступил только что) или точка, восстановленная из прошлой сессии: по прошлой участок на перегоне не выбирается.
+        lastFixLive = fix != null && receivedAtMs != 0L
         hasFix = fix != null
         if (fix == null) {
             if (trackPositionSection != null || position != null) {
@@ -3009,9 +3013,13 @@ internal class ProfileModel(
         val legSection = if (chosenSectionHoldsLeg && preferredSectionId in legIds) preferredSectionId else legSectionId
         var asked: List<LocatedSection>? = null
         // Без плеча (нет ни поезда с плечом, ни самого поезда) участок на перегоне с разными участками карта не выбирает сама.
+        val asking = askSectionChoice && names.size < 2
+        // По точке из прошлой сессии выбранный участок не подставляется и выбор не предлагается - решит первый живой фикс.
+        val byOldFix = asking && !lastFixLive
+        if (byOldFix && factChoiceForFix(near, preferredSectionId, autoId, oldFix = true) == null) return
         val chosen = pickNearSection(near, legIds, legSection, autoId, selectedBranchSectionId,
             keepCurrentTrack = inventoryManual?.let { it.first == autoId } == true,
-            preferredId = preferredSectionId, ask = askSectionChoice && names.size < 2, onAsk = { asked = it })
+            preferredId = preferredSectionId.takeUnless { byOldFix }, ask = asking, onAsk = { asked = it })
         if (asked != null) {
             sectionChoice = asked.map { a -> SectionChoice(a.match.sectionId, available.firstOrNull { it.id == a.match.sectionId }?.name.orEmpty()) }
             if (autoId != null) { autoId = null; motionReversed = null; resetMotion() }
@@ -3036,14 +3044,16 @@ internal class ProfileModel(
         refreshTrackChoice()
     }
 
-    /** Участки перегона, где находится поезд (с общей осью под ним), ближе - первым: для списка выбора на карте. */
+    /** Участки перегона, где находится поезд (с общей осью под ним), для списка выбора на карте. */
     suspend fun sectionsAtPosition(): List<Pair<SectionChoice, SectionProfile>> {
         val fix = lastFix ?: return emptyList()
         val available = sections
         val (near, _) = withContext(Dispatchers.Default) { nearSections(fix, available, emptyList()) }
-        return sectionsAtStretch(near).mapNotNull { located ->
+        val atStretch = sectionsAtStretch(near).mapNotNull { located ->
             available.firstOrNull { it.id == located.match.sectionId }?.let { SectionChoice(it.id, it.name) to it }
         }
+        // По названию: у участков перегона общая ось, и «ближайший» меняется от фикса к фиксу на сантиметры.
+        return sectionsByName(atStretch) { it.first.name }
     }
 
     private fun currentId(): String? = manualId ?: autoId

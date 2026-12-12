@@ -73,6 +73,14 @@ class MapLegBlockTest {
         assertEquals("21 участок", sectionsCount(21))
     }
 
+    @Test fun legCountIsWrittenInRussian() {
+        assertEquals("1 плечо", legsCount(1))
+        assertEquals("2 плеча", legsCount(2))
+        assertEquals("6 плеч", legsCount(6))
+        assertEquals("12 плеч", legsCount(12))
+        assertEquals("21 плечо", legsCount(21))
+    }
+
     @Test fun withoutLegTheBlockInvitesToChooseIt() {
         assertSame(MapLegBlock.Invite, mapLeg(noLeg = true).block(covered = false))
         assertSame(MapLegBlock.Invite, mapLeg(noLeg = true).block(covered = true))
