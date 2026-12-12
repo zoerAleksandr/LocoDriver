@@ -203,6 +203,26 @@ struct TrainTrackProfile: Identifiable, Sendable {
         var trackDirectionRules: [TrackDirectionRule] = []
     }
 
+    /// One actual graph traversal; positions always remain tied to the published owner.
+    struct CompositeSegment: Sendable {
+        let owner: TrainTrackProfile
+        let ownerStartKm: Double
+        let ownerEndKm: Double
+        let startKm: Double
+
+        var ownerReversed: Bool { ownerEndKm < ownerStartKm }
+        var ownerRange: ClosedRange<Double> { min(ownerStartKm, ownerEndKm)...max(ownerStartKm, ownerEndKm) }
+        var endKm: Double { startKm + abs(ownerEndKm - ownerStartKm) }
+
+        func shoulderKm(at ownerKm: Double) -> Double {
+            startKm + (ownerReversed ? ownerStartKm - ownerKm : ownerKm - ownerStartKm)
+        }
+
+        func ownerKm(at shoulderKm: Double) -> Double {
+            ownerStartKm + (ownerReversed ? startKm - shoulderKm : shoulderKm - startKm)
+        }
+    }
+
     let id: String
     let section: String
     let lengthKm: Double
@@ -213,6 +233,9 @@ struct TrainTrackProfile: Identifiable, Sendable {
     var isPreview = false
     var isLocalImport = false
     var server: ServerMetadata? = nil
+    var isCompositePreview = false
+    var compositeSegments: [CompositeSegment] = []
+    var compositeGPSAxis: ProfileGPSAxis? = nil
 
     func sectionTitle(reversed: Bool) -> String {
         guard reversed else { return section }

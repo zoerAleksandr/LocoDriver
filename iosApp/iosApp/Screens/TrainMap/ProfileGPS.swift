@@ -2,64 +2,6 @@ import Combine
 import CoreLocation
 import Foundation
 
-/// A display-only match to a section's survey axis, not a track or speed lock.
-struct ProfileGPSAxis: Sendable {
-    struct Point: Decodable, Sendable {
-        let km: Double
-        let lat: Double
-        let lon: Double
-    }
-
-    let points: [Point]
-
-    init?(points: [Point], length: Double) {
-        guard (2...20_000).contains(points.count),
-              points.allSatisfy({
-                  $0.km.isFinite && (0...length).contains($0.km) &&
-                  $0.lat.isFinite && (-85...85).contains($0.lat) &&
-                  $0.lon.isFinite && (-180...180).contains($0.lon)
-              }),
-              zip(points, points.dropFirst()).allSatisfy({ $0.km < $1.km })
-        else { return nil }
-        self.points = points
-    }
-
-    func position(latitude: Double, longitude: Double, accuracy: Double) -> Double? {
-        guard (-85...85).contains(latitude), (-180...180).contains(longitude),
-              accuracy.isFinite, (0...25).contains(accuracy) else { return nil }
-        let mPerDegree = 111_195.0
-        let xScale = mPerDegree * cos(latitude * .pi / 180)
-        let radius = max(12, min(30, accuracy + 8))
-        var candidates: [(km: Double, offset: Double)] = []
-        for (index, (a, b)) in zip(points, points.dropFirst()).enumerated() {
-            let axisDistance = (b.km - a.km) * 1000
-            guard axisDistance <= 250 else { continue } // Never join across a survey gap.
-            let ax = (a.lon - longitude) * xScale, ay = (a.lat - latitude) * mPerDegree
-            let bx = (b.lon - longitude) * xScale, by = (b.lat - latitude) * mPerDegree
-            guard min(ax,bx) <= radius, max(ax,bx) >= -radius,
-                  min(ay,by) <= radius, max(ay,by) >= -radius else { continue }
-            let dx = bx - ax, dy = by - ay
-            let chord = hypot(dx, dy)
-            guard chord >= 0.2, (0.50...1.50).contains(chord / axisDistance) else { continue }
-            let t = -(ax * dx + ay * dy) / (chord * chord)
-            // In a bend, small coordinate offsets can project just beyond an internal vertex.
-            // Never extrapolate past either end of the published axis.
-            let before = index > 0 ? 2 / chord : 0.000001
-            let after = index + 2 < points.count ? 2 / chord : 0.000001
-            guard (-before...(1 + after)).contains(t) else { continue }
-            let bounded = min(1, max(0, t))
-            let offset = hypot(ax + bounded * dx, ay + bounded * dy)
-            if offset <= radius { candidates.append((a.km + bounded * (b.km - a.km), offset)) }
-        }
-        guard let best = candidates.min(by: { $0.offset < $1.offset }),
-              !candidates.contains(where: {
-                  abs($0.km - best.km) > max(0.06, 0.004 * accuracy) &&
-                  $0.offset - best.offset <= max(8, accuracy)
-              }) else { return nil }
-        return best.km
-    }
-}
-
 /// Speed is a GPS estimate independent of path matching; a stale/invalid fix is never zero.
 enum ProfileGPSSpeed {
     static func kmh(metersPerSecond: Double, accuracy: Double, fixAge: TimeInterval) -> Int? {

@@ -28,6 +28,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import com.z_company.domain.autorecord.AutoTrainWriter
+import com.z_company.domain.autorecord.StopEvent
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,6 +52,7 @@ class TrainScreenIosViewModel(
     private val routeUseCase: RouteUseCase,
     private val settingsUseCase: SettingsUseCase,
     private val sharedPrefs: SharedPreferencesRepositories,
+    private val autoRecorder: IosTrainAutoRecordSource,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val saveMutex = Mutex()
@@ -69,6 +72,8 @@ class TrainScreenIosViewModel(
     )
 
     private var started = false
+    private val autoEditorOwner = Any()
+    private var autoEditorActive = true
     private var basicId = ""
     private var isNewTrain = true
     private var train: Train? = null
@@ -126,25 +131,52 @@ class TrainScreenIosViewModel(
                 } else {
                     isNewTrain = false
                     train = data.withoutZeroParams()
-                    stations = data.stations.map {
-                        StationForm(
-                            id = it.stationId,
-                            name = it.stationName,
-                            arrival = it.timeArrival,
-                            departure = it.timeDeparture,
-                            track = it.trackNumber,
-                            isFinal = it.isFinalStation,
-                            isPassing = it.isPassingStation,
-                            segTrack = it.segmentTrackNumber,
-                            segNotes = it.segmentNotes,
-                        )
-                    }.toMutableList()
+                    stations = data.stations.map { it.toStationForm() }.toMutableList()
                     phase = data.servicePhase
                 }
             }
             isLoading = false
             publish()
+            train?.takeUnless { isNewTrain }?.let {
+                autoRecorder.registerEditor(it.trainId, autoEditorOwner, ::onAutoRecordEvent, ::onMapShoulder)
+            }
         }
+    }
+
+    private fun Station.toStationForm() = StationForm(
+        id = stationId, name = stationName, arrival = timeArrival, departure = timeDeparture,
+        track = trackNumber, isFinal = isFinalStation, isPassing = isPassingStation,
+        segTrack = segmentTrackNumber, segNotes = segmentNotes,
+    )
+
+    // Keep auto-arrivals in the same form snapshot as manually edited times. Saving a stale
+    // form after the map closes must not overwrite events written while it was open.
+    private suspend fun onAutoRecordEvent(event: StopEvent, name: String?): Boolean = saveMutex.withLock {
+        if (!autoEditorActive) return@withLock false
+        val current = buildTrain() ?: return@withLock false
+        val updated = AutoTrainWriter.apply(current, event, name) ?: return@withLock true
+        val previous = stations
+        stations = updated.stations.map { it.toStationForm() }.toMutableList()
+        publish()
+        val saved = trainUseCase.updateTrain(updated).first { it !is ResultState.Loading } is ResultState.Success
+        if (!saved) {
+            // Do not discard edits made since the write was submitted.
+            if (buildTrain() == updated) {
+                stations = previous
+                publish()
+            }
+            error("Automatic station write failed")
+        }
+        true
+    }
+
+    private suspend fun onMapShoulder(selected: ServicePhase): Boolean = saveMutex.withLock {
+        if (!autoEditorActive || train == null) return@withLock false
+        settings = settingsUseCase.getUserSetting()
+        applyPhase(selected)
+        val current = buildTrain() ?: return@withLock false
+        check(trainUseCase.updateTrain(current).first { it !is ResultState.Loading } is ResultState.Success)
+        true
     }
 
     private val zero = Regex("0+([.,]0+)?")
@@ -682,9 +714,9 @@ class TrainScreenIosViewModel(
     }
 
     private suspend fun persist() {
-        val t = buildTrain() ?: return
-        if (isNewTrain && isTrainEmpty(t)) return
         saveMutex.withLock {
+            val t = buildTrain() ?: return@withLock
+            if (isNewTrain && isTrainEmpty(t)) return@withLock
             trainUseCase.saveTrain(t).collect { result ->
                 if (result is ResultState.Error) {
                     saveError = "Ошибка: ${result.entity.message ?: result.entity.throwable?.message ?: ""}"
@@ -704,6 +736,8 @@ class TrainScreenIosViewModel(
 
     /** Финальное сохранение при уходе с экрана (аналог `onCleared`). */
     fun dispose() {
+        autoEditorActive = false
+        train?.trainId?.let { autoRecorder.unregisterEditor(it, autoEditorOwner) }
         autoSaveJob?.cancel()
         val t = buildTrain()
         if (t != null && !(isNewTrain && isTrainEmpty(t))) {

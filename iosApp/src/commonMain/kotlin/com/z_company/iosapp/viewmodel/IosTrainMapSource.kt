@@ -7,10 +7,17 @@ import com.z_company.domain.brake.BrakeCertificateData
 import com.z_company.domain.brake.storage.BrakeCertificateRepository
 import com.z_company.domain.brake.storage.BrakeCertificateUseCase
 import com.z_company.domain.entities.route.Train
+import com.z_company.domain.entities.setting.ServicePhase
+import com.z_company.domain.entities.setting.ServicePhaseStation
+import com.z_company.domain.entities.setting.ServicePhaseStationSource
 import com.z_company.domain.entities.route.UtilsForEntities.findCurrentRoute
 import com.z_company.domain.track.SpeedProfile
 import com.z_company.domain.track.SpeedScale
 import com.z_company.domain.track.TrackRepository
+import com.z_company.domain.track.TrackAnalysis
+import com.z_company.domain.track.StationTimes
+import com.z_company.domain.track.TrainStopMark
+import com.z_company.domain.track.TrackPoint
 import com.z_company.domain.track.TrainLeg
 import com.z_company.domain.track.SectionPicker
 import com.z_company.domain.use_cases.StationDirectoryUseCase
@@ -32,7 +39,7 @@ data class IosTrainMapSelection(
 
 data class IosTrainMapTrain(val id: String, val label: String)
 
-data class IosTrainProfileContext(val routeId: String?, val category: String, val trainNumber: String?, val leg: TrainLeg? = null)
+data class IosTrainProfileContext(val routeId: String?, val category: String, val trainNumber: String?, val leg: TrainLeg? = null, val phaseId: String? = null)
 
 data class IosTrainMapCoordinate(val latitude: Double, val longitude: Double)
 
@@ -52,6 +59,7 @@ class IosTrainMapSource(
     private val tracks: TrackRepository,
     private val trainLookup: TrainUseCase,
     private val stationDirectory: StationDirectoryUseCase,
+    private val autoRecorder: IosTrainAutoRecordSource,
     private val certificates: () -> BrakeCertificateRepository,
 ) {
     @OptIn(kotlin.time.ExperimentalTime::class)
@@ -93,7 +101,7 @@ class IosTrainMapSource(
             } else null
         }
         val byNumber = profileCategoryFromNumber(train.number)
-        if (byNumber != null) return@withContext IosTrainProfileContext(routeId, byNumber, train.number, leg)
+        if (byNumber != null) return@withContext IosTrainProfileContext(routeId, byNumber, train.number, leg, train.servicePhase?.id)
 
         val certificate = if (routeId == null) null else runCatching {
             val repository = certificates()
@@ -102,13 +110,84 @@ class IosTrainMapSource(
             }
             found?.let { BrakeCertificateUseCase(repository).decode(it) }
         }.getOrNull()
-        IosTrainProfileContext(routeId, inferProfilePermanentSpeedCategory(train.number, certificate), train.number, leg)
+        IosTrainProfileContext(routeId, inferProfilePermanentSpeedCategory(train.number, certificate), train.number, leg, train.servicePhase?.id)
+    }
+
+    @Throws(Exception::class)
+    suspend fun availableMapShoulders(): List<ServicePhase> =
+        withContext(Dispatchers.Default) { stationDirectory.resolve(settings.getUserSetting().servicePhases) }
+
+    @Throws(Exception::class)
+    suspend fun selectMapShoulder(trainId: String, phaseId: String): Boolean = withContext(Dispatchers.Default) {
+        if (trainId.isBlank()) return@withContext false
+        val phase = settings.getUserSetting().servicePhases.firstOrNull { it.id == phaseId } ?: return@withContext false
+        autoRecorder.selectShoulder(trainId, phase)
+    }
+
+    @Throws(Exception::class)
+    suspend fun saveMapShoulder(
+        phaseId: String?,
+        from: IosMapStationChoice,
+        to: IosMapStationChoice,
+        via: List<IosMapStationChoice>,
+        distanceKm: Int,
+    ): ServicePhase? = withContext(Dispatchers.Default) {
+        if (distanceKm !in 0..10_000 || SectionPicker.sameStation(from.name, to.name) || via.size > 20) return@withContext null
+        val current = settings.getUserSetting()
+        val old = current.servicePhases.firstOrNull { it.id == phaseId }
+        if (phaseId != null && old == null) return@withContext null
+        val next = (old ?: ServicePhase(departureStation = from.name, arrivalStation = to.name, distance = 0))
+            .copy(departureStation = from.name, departurePoint = from.point, arrivalStation = to.name,
+                arrivalPoint = to.point, distance = distanceKm, measuredSignature = null,
+                intermediateStations = via.map { station ->
+                    ServicePhaseStation(
+                        name = station.name, latitude = station.point.latitude, longitude = station.point.longitude,
+                        esr = station.point.esr, osmId = station.point.osmId, source = ServicePhaseStationSource.OSM,
+                    )
+                },
+            )
+        val list = if (old == null) current.servicePhases + next
+            else current.servicePhases.map { if (it.id == next.id) next else it }
+        val saved = settings.saveLocalEdit(current.copy(servicePhases = list)).first { it !is ResultState.Loading }
+        if (saved !is ResultState.Success) null
+        else {
+            stationDirectory.rememberPhase(next)
+            next
+        }
+    }
+
+    /** Android uses the current fix first, then recent speed samples of this exact train. */
+    @Throws(Exception::class)
+    suspend fun mapEstimateSpeed(trainId: String, liveKmh: Double?, nowMs: Long): Double? = withContext(Dispatchers.Default) {
+        val recentTracks = tracks.tracksForTrain(trainId).filter {
+            it.endedAt >= nowMs - TrainMapRoute.Eta.WINDOW_MS
+        }
+        val points = recentTracks.flatMap { tracks.points(it.trackId) }.filter { it.timeMs <= nowMs }
+        TrainMapRoute.etaSpeedKmh(liveKmh, points, nowMs)
+    }
+
+    @Throws(Exception::class)
+    suspend fun mapStopsForTrain(trainId: String): List<TrainStopMark> = withContext(Dispatchers.Default) {
+        if (trainId.isBlank()) return@withContext emptyList()
+        val train = (trainLookup.getTrainById(trainId).first { it !is ResultState.Loading } as? ResultState.Success)?.data
+            ?.takeIf { it.trainId == trainId } ?: return@withContext emptyList()
+        val stations = train.stations.map { StationTimes(it.stationName, it.timeArrival, it.timeDeparture, it.isPassingStation) }
+        val points = tracks.tracksForTrain(trainId).map { tracks.points(it.trackId).sortedBy(TrackPoint::timeMs) }
+        TrackAnalysis.stopMarks(points.flatten().sortedBy(TrackPoint::timeMs),
+            points.flatMap(TrackAnalysis::detectDwells), stations)
+    }
+
+    @Throws(Exception::class)
+    suspend fun mapTrackPoint(trainId: String, latitude: Double, longitude: Double): TrackPoint? = withContext(Dispatchers.Default) {
+        tracks.tracksForTrain(trainId).mapNotNull {
+            TrackAnalysis.nearestOnTrack(tracks.points(it.trackId).sortedBy(TrackPoint::timeMs), latitude, longitude, 100.0, 60.0)
+        }.minByOrNull { TrackAnalysis.distanceM(latitude, longitude, it.latitude, it.longitude) }
     }
 
     /** Сохраняет границы локальных записей; экран не рисует вымышленную линию между сеансами. */
     @Throws(Exception::class)
     suspend fun tracksForTrain(trainId: String): List<IosTrainMapTrack> = withContext(Dispatchers.Default) {
-        if (trainId.isBlank()) return@withContext emptyList()
+        // Empty id is the existing local-only standalone track key.
         val train = routes.getListRoutes().asSequence().flatMap { it.trains.asSequence() }
             .firstOrNull { it.trainId == trainId }
         val scale = if (SpeedScale.isPassengerTrain(train)) SpeedProfile.PASSENGER else SpeedProfile.FREIGHT

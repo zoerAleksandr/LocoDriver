@@ -25,9 +25,14 @@ extension TrainTrackProfile {
         let direction: SpeedDirection
         let activeFrom: Date?
         let activeUntil: Date?
+        // The entire visible extent can inform the journal, but a slice edge
+        // inside a larger zone is not a real entrance to announce ahead.
+        let hasLowerEntry: Bool
+        let hasUpperEntry: Bool
 
         init(sectionID: String, sectionVersion: Int, track: String, fromKm: Double, toKm: Double,
-             speedKmh: Int, direction: SpeedDirection, activeFrom: Date? = nil, activeUntil: Date? = nil) {
+             speedKmh: Int, direction: SpeedDirection, activeFrom: Date? = nil, activeUntil: Date? = nil,
+             hasLowerEntry: Bool = true, hasUpperEntry: Bool = true) {
             self.sectionID = sectionID
             self.sectionVersion = sectionVersion
             self.track = track
@@ -37,6 +42,8 @@ extension TrainTrackProfile {
             self.direction = direction
             self.activeFrom = activeFrom
             self.activeUntil = activeUntil
+            self.hasLowerEntry = hasLowerEntry
+            self.hasUpperEntry = hasUpperEntry
         }
     }
 
@@ -125,6 +132,7 @@ extension TrainTrackProfile {
             guard limit.sectionID.caseInsensitiveCompare(id) == .orderedSame,
                   limit.sectionVersion == server.version, limit.track == track,
                   limit.direction.applies(reversed: reversed),
+                  (reversed ? limit.hasUpperEntry : limit.hasLowerEntry),
                   (1...250).contains(limit.speedKmh),
                   certifiedSpeedKmh.map({ limit.speedKmh < $0 }) ?? true,
                   limit.fromKm.isFinite, limit.toKm.isFinite,

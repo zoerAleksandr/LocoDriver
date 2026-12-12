@@ -148,6 +148,10 @@ object IosViewModelHelper : KoinComponent {
 
     /** Карта §6.9: выбор поезда и локальные координаты без запуска записи. */
     fun getTrainMapSource(): IosTrainMapSource = get()
+    fun getTrainAutoRecordSource(): com.z_company.iosapp.viewmodel.IosTrainAutoRecordSource = get()
+    fun getBrakeCertificateSource(): com.z_company.iosapp.viewmodel.IosBrakeCertificateSource = get()
+    fun createBrakeHoldingSource(): com.z_company.iosapp.viewmodel.IosBrakeHoldingSource = get()
+
 
     /** Опубликованные участки: только метаданные каталога для текущей сессии. */
     fun getAdvisorCatalogSource(): com.z_company.iosapp.viewmodel.IosAdvisorCatalogSource = get()

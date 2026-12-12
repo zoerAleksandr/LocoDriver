@@ -26,7 +26,6 @@ struct HomeView: View {
     private var unitPreferences = HomeRouteOpeningPreferences()
     @State private var openSwipeId: String? = nil
     @State private var routeToDelete: HomeDeleteRequest? = nil
-    @State private var pendingTool: HomeTool? = nil
     @State private var isReorderMode = false
 
     var body: some View {
@@ -151,13 +150,6 @@ struct HomeView: View {
             Button("Отлично!") { vm.resetSyncState() }
         } message: {
             Text("Данные успешно синхронизированы.")
-        }
-        .alert(item: $pendingTool) { tool in
-            Alert(
-                title: Text(tool.title),
-                message: Text("Этот инструмент пока не подключён в версии для iPhone."),
-                dismissButton: .default(Text("Понятно"))
-            )
         }
     }
 
@@ -407,7 +399,8 @@ struct HomeView: View {
         case .pdf: router.present(.pdfContent)
         case .search: router.showSearch()
         case .map: router.showTrainMap()
-        case .brakeCertificate, .brakeHolding: pendingTool = tool
+        case .brakeCertificate: router.show(.brakeCertificate(routeID: nil, trainID: nil))
+        case .brakeHolding: router.show(.brakeHolding(routeID: nil, trainID: nil))
         }
     }
 
@@ -527,9 +520,6 @@ private enum HomeTool: String, CaseIterable, Identifiable {
         }
     }
 
-    var isPlaceholder: Bool {
-        self == .brakeCertificate || self == .brakeHolding
-    }
 }
 
 private struct HomeToolRow: View {
@@ -565,12 +555,6 @@ private struct HomeToolRow: View {
                     .font(.body.weight(.medium))
                     .foregroundColor(DSColor.text)
                 Spacer(minLength: DSSpacing.sm)
-                if tool.isPlaceholder {
-                    Text("Скоро")
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(DSColor.textMuted)
-                        .accessibilityHidden(true)
-                }
                 Image(systemName: "chevron.forward")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(DSColor.textFaint)
@@ -592,7 +576,6 @@ private struct HomeToolRow: View {
         .buttonStyle(DSPressableStyle())
         .disabled(!isEnabled)
         .accessibilityLabel(Text(tool.title))
-        .accessibilityHint(Text(tool.isPlaceholder ? "Инструмент пока не подключён" : ""))
         .accessibilityIdentifier("home.tool.\(tool.id)")
     }
 }

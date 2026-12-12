@@ -22,6 +22,7 @@ class ProfileVoiceRuntime {
     private var brakeKey: String? = null
     private var brakeOrigin: Double? = null
     private var currentValidKeys = emptySet<String>()
+    private var currentEnteredWarningKeys = emptySet<String>()
     private var currentGeneration = 0
 
     fun settings(enabled: Boolean, leadMeters: Int, repeatSeconds: Int, repeatSteps: List<Int>): VoiceCategorySettings =
@@ -82,6 +83,7 @@ class ProfileVoiceRuntime {
         previousHead = null
         movingSince = null
         currentValidKeys = emptySet()
+        currentEnteredWarningKeys = emptySet()
         repeats.clear()
         queue.clear()
         passes.reset()
@@ -143,16 +145,19 @@ class ProfileVoiceRuntime {
         val lengthKm = trainLengthMeters.takeIf { it > 0 }?.div(1000.0)
         val generation = currentGeneration
         val validKeys = mutableSetOf<String>()
-        val active = warningZones.associateBy { "du61|${it.warning.id}" }
+        val active = if (du61.enabled) warningZones.associateBy { "du61|${it.warning.id}" } else emptyMap()
+        currentEnteredWarningKeys = active.filterValues { TrackWarnings.headInsideZone(it, axisKm) }.keys
         val mayReplay = moving && VoiceTriggers.readyToReplay(movingSince, nowMs)
         if (mayReplay) {
             interrupted.toList().forEach { old ->
                 val key = old.key
                 when {
                     old.priority == WarningSpeechPriority.AHEAD && key != null -> repeats[key]?.second?.reset()
-                    old.priority == WarningSpeechPriority.ENTER && key in active ->
-                        active[key]?.takeIf { TrackWarnings.headInsideZone(it, axisKm) }?.let {
-                            offer(it.warning.spokenEnterPhrase(), old.priority, key)
+                    old.priority == WarningSpeechPriority.ENTER && key?.startsWith("du61|") == true ->
+                        active[key]?.let { zone ->
+                            offer(zone.warning.spokenEnterPhrase(), old.priority, key) {
+                                key in currentEnteredWarningKeys
+                            }
                         }
                     else -> queue.add(old)
                 }
@@ -163,7 +168,9 @@ class ProfileVoiceRuntime {
         events?.passages?.forEach { (warning, event) ->
             val key = "du61|${warning.id}"
             when (event) {
-                WarningEvent.ENTER -> offer(warning.spokenEnterPhrase(), WarningSpeechPriority.ENTER, key)
+                WarningEvent.ENTER -> offer(warning.spokenEnterPhrase(), WarningSpeechPriority.ENTER, key) {
+                    key in currentEnteredWarningKeys
+                }
                 WarningEvent.EXIT -> if (lengthKm != null) warning.spokenExitPhrase()?.let {
                     offer(it, WarningSpeechPriority.EXIT, key)
                 }

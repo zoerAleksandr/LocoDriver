@@ -298,8 +298,6 @@ object SectionPicker {
 
 /** Локальное сопоставление названий станции и вариантов с сокращением/номером. */
 object StationNameMatcher {
-    private val wordSeparator = Regex("[^\\p{L}\\p{N}]+")
-
     fun sameStation(a: String, b: String): Boolean {
         val left = words(a)
         val right = words(b)
@@ -313,9 +311,21 @@ object StationNameMatcher {
 
     private fun norm(s: String) = s.lowercase().replace('ё', 'е').filter { it.isLetterOrDigit() }
 
-    private fun words(s: String): List<String> = s.lowercase().replace('ё', 'е')
-        .split(wordSeparator)
-        .filter { it.isNotEmpty() }
+    // Kotlin/Native cannot initialize the grouped Unicode regex classes used by JVM.
+    private fun words(s: String): List<String> {
+        val normalized = s.lowercase().replace('ё', 'е')
+        return buildList {
+            var start = 0
+            for (i in normalized.indices) {
+                val ch = normalized[i]
+                if (ch.isLetterOrDigit() || ch.category == CharCategory.LETTER_NUMBER ||
+                    ch.category == CharCategory.OTHER_NUMBER) continue
+                if (start < i) add(normalized.substring(start, i))
+                start = i + 1
+            }
+            if (start < normalized.length) add(normalized.substring(start))
+        }
+    }
 
     private fun hasStationPrefix(short: List<String>, full: List<String>): Boolean {
         if (short.isEmpty() || full.size <= short.size || full.take(short.size) != short) return false

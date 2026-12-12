@@ -183,6 +183,28 @@ struct FormTrainView: View {
                     phaseCard(s)
                     summaries(s)
                     controlsRow(s)
+                    if let trainId {
+                        HStack(alignment: .top, spacing: 10) {
+                            TrainMapAutoRecordControl(trainID: trainId)
+                            Menu {
+                                Button {
+                                    vm.flush()
+                                    AppRouter.shared.show(.brakeCertificate(routeID: routeId, trainID: trainId))
+                                } label: { Label("Справка ВУ-45", systemImage: "doc.text") }
+                                Button {
+                                    vm.flush()
+                                    AppRouter.shared.show(.brakeHolding(routeID: routeId, trainID: trainId))
+                                } label: { Label("Закрепление поезда", systemImage: "wrench.and.screwdriver") }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.title3)
+                                    .frame(minWidth: 44, minHeight: 40)
+                            }
+                            .accessibilityLabel("Инструменты поезда")
+                            .accessibilityIdentifier("train.tools")
+                        }
+                        .padding(.top, 8)
+                    }
 
                     DSGroupHeader(title: "МАРШРУТ") { routeButtons(s) }
                     TrainStationListView(
@@ -384,7 +406,7 @@ struct FormTrainView: View {
     // MARK: Секундомер и GO
 
     private func controlsRow(_ s: TrainScreenState) -> some View {
-        // Слот «Автозапись» слева — только Android (§6.2 п.6а); секундомер по центру, GO справа.
+        // Секундомер по центру, GO справа; автозапись отдельной строкой для VoiceOver и крупных шрифтов.
         ZStack {
             TrainStopwatchChip(vm: vm)
             HStack {

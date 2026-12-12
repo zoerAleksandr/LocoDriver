@@ -151,8 +151,11 @@ val iosUseCaseModule = module {
 
     // ── UseCases ──────────────────────────────────────────────────────────
     single { RouteUseCase(get()) }
+    single { com.z_company.iosapp.viewmodel.IosTrainAutoRecordSource(get(), get(), get(), get(), get(), get()) }
+    single { com.z_company.iosapp.viewmodel.IosBrakeCertificateSource(get(), get(), get(), get(), get()) }
+    factory { com.z_company.iosapp.viewmodel.IosBrakeHoldingSource(get(), get(), get(), get()) }
     single { com.z_company.iosapp.viewmodel.IosTrainMapSource(
-        get(), get(), get(), get(), stationDirectory = get(), certificates = { get<BrakeCertificateRepository>() },
+        get(), get(), get(), get(), stationDirectory = get(), autoRecorder = get(), certificates = { get<BrakeCertificateRepository>() },
     ) }
     single { LocomotiveUseCase(get()) }
     single { SettingsUseCase(get()) }
@@ -262,6 +265,7 @@ val iosUseCaseModule = module {
             routeUseCase = get(),
             settingsUseCase = get(),
             sharedPrefs = get(),
+            autoRecorder = get(),
         )
     }
     single { PassengerFormIosViewModel(get()) }

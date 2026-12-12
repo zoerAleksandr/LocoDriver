@@ -29,6 +29,9 @@ struct iOSApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .onReceive(AuthSession.shared.$isAuthorized) {
+                    TrainMapAutoRecorder.shared.authenticationChanged($0)
+                }
                 .onOpenURL { url in
                     // Возврат из авторизации VK ID (§18.2): vk54740437://… —
                     // отдаём ссылку SDK, дальше — флоу шторки VK.

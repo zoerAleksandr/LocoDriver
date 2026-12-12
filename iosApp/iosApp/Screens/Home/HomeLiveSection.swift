@@ -18,6 +18,11 @@ struct HomeLiveSection: View {
         case "current":
             VStack(alignment: .leading, spacing: 0) {
                 sectionHeader("Текущий маршрут")
+                if !isReorderMode {
+                    TrainMapAutoRecordControl(trainID: nil)
+                        .padding(.horizontal, DSMetrics.screenPadX)
+                        .padding(.bottom, 8)
+                }
                 HomeCurrentTiles(
                     live: live,
                     isReorderMode: $isReorderMode,

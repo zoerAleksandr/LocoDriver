@@ -18,17 +18,61 @@ struct TrainMapView: View {
     @State private var cameraCommand: TrainMapCameraCommand?
     @StateObject private var locationFinder = TrainMapLocationFinder()
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var basemapRevision = 0
     @State private var basemapOffline = false
     @State private var showProfile = false
     @State private var selectedProfileContext: ProfileContext?
     @StateObject private var profileInstruments = ProfileInstruments()
 
+    @StateObject private var planner = TrainMapPlanner()
+    @ObservedObject private var autoRecord = TrainMapAutoRecorder.shared
+    @ObservedObject private var auth = AuthSession.shared
+    @State private var planningRevision = 0
+    @State private var showShoulders = false
+    @State private var showVariants = false
+    @State private var previewVariant: IosMapRailVariant?
+    @State private var showTargets = false
+    @State private var choosingOnMap = false
+    @State private var goalDraft: TrainMapGoal?
+    @State private var showGoalEditor = false
+    @State private var shoulders: [ServicePhase] = []
+    @State private var shoulderBusy = false
+    @State private var planningMessage: String?
+    @State private var planSpeed: Double?
+
+    private var selectedTrainID: String? { selectedID ?? trainId }
+    private var currentFix: TrainMapLocationFix? {
+        [locationFinder.fix, autoRecord.latestFix].compactMap { $0 }.max { $0.timestamp < $1.timestamp }
+    }
+    private var planStops: [TrainMapStop] { profileContext?.leg?.stops ?? [] }
+    private var planningID: String {
+        [selectedTrainID ?? "", profileContext?.leg.map(TrainMapPlanner.signature) ?? "",
+         String(planningRevision), auth.isAuthorized ? "in" : "out"].joined(separator: "/")
+    }
+
+    private var planPins: [TrainMapPlanningPin] {
+        var pins = planStops.map { TrainMapPlanningPin(name: $0.name, latitude: $0.latitude, longitude: $0.longitude) }
+        if tracks.trainID == selectedTrainID {
+            pins += tracks.stops.map { stop in
+                let arrive = stop.arrivalMs.map { "Приб. " + clockText($0.int64Value) }
+                let depart = stop.departureMs.map { "Отпр. " + clockText($0.int64Value) }
+                return .init(name: stop.name ?? "Остановка", latitude: stop.latitude, longitude: stop.longitude,
+                             details: [arrive, depart].compactMap { $0 }.joined(separator: " · "))
+            }
+        }
+        if let goal = planner.goal, goal.show {
+            pins.append(.init(name: goal.name ?? "Точка на пути", latitude: goal.latitude, longitude: goal.longitude, isGoal: true))
+        }
+        return pins
+    }
+
     private struct Tracks {
         var trainID: String?
         var lines: [IosTrainMapTrack] = []
         var failed = false
         var loaded = false
+        var stops: [TrainStopMark] = []
     }
 
     private struct ProfileContext {
@@ -37,6 +81,7 @@ struct TrainMapView: View {
         let category: TrainTrackProfile.PermanentSpeedCategory
         let trainNumber: String?
         let leg: TrainLeg?
+        let phaseID: String?
     }
 
     private var profileContext: ProfileContext? {
@@ -47,6 +92,7 @@ struct TrainMapView: View {
     private struct Request: Equatable {
         var trainID: String?
         var revision: Int
+        var standalone: Bool
     }
 
     private var displayedLines: [IosTrainMapTrack] {
@@ -67,11 +113,43 @@ struct TrainMapView: View {
                 lines: displayedLines,
                 presentedID: tracks.trainID == selectedID ? selectedID : nil,
                 cameraCommand: cameraCommand,
-                userLocation: locationFinder.fix,
+                userLocation: currentFix,
+                plannedLine: (previewVariant ?? planner.selectedVariant)?.points ?? [],
+                plannedPins: planPins,
+                choosingTarget: choosingOnMap && previewVariant == nil,
+                onMapTap: { latitude, longitude in
+                    guard choosingOnMap else {
+                        if previewVariant == nil { trackPoint(at: latitude, longitude: longitude) }
+                        return
+                    }
+                    if let target = planner.target(latitude: latitude, longitude: longitude, stops: planStops, fix: currentFix) {
+                        choosingOnMap = false
+                        editGoal(.init(target: target))
+                    } else { planningMessage = "Выберите точку впереди на линии плеча. Для расчёта нужна свежая геопозиция на этом пути." }
+                },
                 onBasemapLoaded: { basemapOffline = $0 }
             )
             .id(basemapRevision)
             .overlay(alignment: .trailing) { mapControls.padding(.trailing, 12) }
+            .overlay(alignment: .top) {
+                if choosingOnMap {
+                    Button { choosingOnMap = false } label: { Label("Коснитесь пути • Отмена", systemImage: "xmark.circle") }
+                        .buttonStyle(.borderedProminent).padding(10)
+                } else if let previewVariant {
+                    VStack(spacing: 5) {
+                        Text("Предпросмотр · " + kilometers(previewVariant.lengthKm * 1000)).font(.caption.weight(.semibold))
+                        HStack {
+                            Button("Отмена") { self.previewVariant = nil; cameraCommand = .init(action: .fit) }.buttonStyle(.bordered)
+                            Button("Выбрать") {
+                                planner.choose(previewVariant)
+                                self.previewVariant = nil
+                                refreshPlanning()
+                            }.buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)).padding(8)
+                }
+            }
             footer
         }
         .background(DSColor.bg)
@@ -79,9 +157,10 @@ struct TrainMapView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .onChange(of: locationFinder.fix) { fix in
-            if let fix { cameraCommand = .init(action: .locate(fix)) }
+            if !locationFinder.live, let fix { cameraCommand = .init(action: .locate(fix)) }
         }
         .onDisappear { locationFinder.cancel() }
+        .onChange(of: scenePhase) { phase in if phase != .active { locationFinder.cancel() } }
         .alert(item: $locationFinder.issue) { issue in
             if issue == .denied {
                 return Alert(title: Text("Геопозиция недоступна"), message: Text(issue.message),
@@ -93,8 +172,49 @@ struct TrainMapView: View {
             return Alert(title: Text("Геопозиция недоступна"), message: Text(issue.message),
                          dismissButton: .cancel(Text("Закрыть")))
         }
+        .task(id: planningID) {
+            choosingOnMap = false
+            previewVariant = nil
+            guard !isUITest else { return }
+            await planner.reset(leg: profileContext?.leg, trainID: selectedTrainID)
+            refreshPlanning()
+        }
+        .task(id: selectedTrainID) {
+            guard !isUITest else { return }
+            planSpeed = nil
+            while !Task.isCancelled {
+                let timestamp = Date()
+                if let id = selectedTrainID {
+                    let live = livePlanSpeed.map { KotlinDouble(value: $0) }
+                    let speed = try? await IosViewModelHelper.shared.getTrainMapSource().mapEstimateSpeed(
+                        trainId: id, liveKmh: live, nowMs: Int64(timestamp.timeIntervalSince1970 * 1000)
+                    )
+                    guard !Task.isCancelled, id == selectedTrainID else { return }
+                    planSpeed = speed?.doubleValue
+                }
+                refreshPlanning()
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
+        .onChange(of: currentFix) { _ in refreshPlanning() }
+        .onChange(of: autoRecord.trackRevision) { _ in
+            trackRevision += 1
+        }
+        .sheet(isPresented: $showShoulders) { shouldersSheet }
+        .sheet(isPresented: $showVariants) { variantsSheet }
+        .sheet(isPresented: $showTargets) { targetsSheet }
+        .sheet(isPresented: $showGoalEditor) {
+            if let goalDraft {
+                TrainMapGoalEditor(goal: goalDraft) { planner.save($0); refreshPlanning() }
+            }
+        }
+        .alert("Карта", isPresented: Binding(get: { planningMessage != nil }, set: { if !$0 { planningMessage = nil } })) {
+            Button("Закрыть", role: .cancel) { planningMessage = nil }
+        } message: { Text(planningMessage ?? "") }
         .task(id: selectionRevision) { await loadSelection(revision: selectionRevision) }
-        .task(id: Request(trainID: selectedID, revision: trackRevision)) { await loadTracks(selectedID) }
+        .task(id: Request(trainID: selectedID, revision: trackRevision, standalone: showsStandaloneTrack)) {
+            await loadTracks(selectedID, standalone: showsStandaloneTrack)
+        }
         .task(id: selectedID ?? trainId) { await loadProfileContext(selectedID ?? trainId) }
         .navigationDestination(isPresented: $showProfile) {
             TrackProfileView(
@@ -109,7 +229,8 @@ struct TrainMapView: View {
                 trainNumber: profileContext?.trainNumber,
                 trainLeg: profileContext?.leg,
                 awaitingTrainContext: selectionIsLoading || ((selectedID ?? trainId) != nil && profileContext == nil),
-                hasMapRoute: homeRouteID != nil
+                hasMapRoute: homeRouteID != nil,
+                loadGraphPath: isUITest ? nil : fetchGraphPath
             )
         }
     }
@@ -133,6 +254,10 @@ struct TrainMapView: View {
         case "login_required": return .loginRequired
         default: return .unavailable
         }
+    }
+
+    private func fetchGraphPath(_ leg: TrainLeg) async throws -> [EdgeTraversal]? {
+        try await IosViewModelHelper.shared.getAdvisorCatalogSource().graphPath(from: leg.from, to: leg.to)
     }
 
     private func fetchServerProfile(_ entry: ProfileCatalogItem) async throws -> TrainTrackProfile {
@@ -161,7 +286,7 @@ struct TrainMapView: View {
 
     private var mapControls: some View {
         VStack(spacing: 8) {
-            if !displayedLines.isEmpty {
+            if !displayedLines.isEmpty || planner.selectedVariant != nil {
                 mapControl("Показать весь трек", icon: "arrow.up.left.and.arrow.down.right", id: "trainMap.fit") {
                     cameraCommand = .init(action: .fit)
                 }
@@ -234,7 +359,9 @@ struct TrainMapView: View {
     }
 
     private var footer: some View {
-        VStack(spacing: 11) {
+        VStack(spacing: 8) {
+            if selectedTrainID != nil && !isUITest { planningPanel }
+            TrainMapAutoRecordControl(trainID: selectedTrainID).disabled(isUITest)
             if selectionIsLoading || trackIsLoading {
                 ProgressView("Загрузка трека")
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -287,6 +414,253 @@ struct TrainMapView: View {
         .background(DSColor.bg)
     }
 
+    private var livePlanSpeed: Double? {
+        guard let fix = currentFix, abs(fix.timestamp.timeIntervalSinceNow) <= 20 else { return nil }
+        return fix.id == autoRecord.latestFix?.id ? (autoRecord.speedKmh ?? fix.speedKmh) : fix.speedKmh
+    }
+
+    private func refreshPlanning() {
+        let live = livePlanSpeed.flatMap { $0 >= 10 ? $0 : nil }
+        planner.refresh(stops: planStops, fix: currentFix, speed: live ?? planSpeed, time: Date())
+    }
+
+    private func editGoal(_ value: TrainMapGoal) {
+        goalDraft = value
+        // Allow a previously open target list to complete its sheet dismissal.
+        if showTargets {
+            showTargets = false
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                showGoalEditor = true
+            }
+        } else { showGoalEditor = true }
+    }
+
+    private var planningPanel: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Button { showShoulders = true } label: {
+                    Label(profileContext?.leg.map { "\($0.from) — \($0.to)" } ?? "Выбрать плечо", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        .lineLimit(1)
+                }
+                .accessibilityIdentifier("trainMap.plan.shoulder")
+                Spacer(minLength: 0)
+                if !planner.variants.isEmpty {
+                    Button { showVariants = true } label: {
+                        Label("Варианты", systemImage: "arrow.triangle.branch")
+                            .labelStyle(.iconOnly)
+                    }
+                    .accessibilityIdentifier("trainMap.plan.variants")
+                }
+                Button { showTargets = true } label: { Label("Цель", systemImage: "scope") }
+                    .disabled(planStops.isEmpty)
+                    .accessibilityIdentifier("trainMap.plan.goal")
+            }
+            .buttonStyle(.bordered)
+            if planner.loading { ProgressView("Прокладываем плечо…").font(.caption) }
+            else if let issue = planner.issue {
+                HStack {
+                    Text(issue).font(.caption).foregroundStyle(.secondary)
+                    if planner.variants.isEmpty, planStops.count >= 2 { Button("Повторить") { planningRevision += 1 }.font(.caption) }
+                }
+            }
+            if planner.usingCachedRoute {
+                HStack {
+                    Label("Сохранённый путь • офлайн", systemImage: "icloud.slash")
+                    Button("Обновить") { planningRevision += 1 }
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+            if planner.selectedVariant != nil {
+                Button {
+                    if locationFinder.live { locationFinder.cancel() }
+                    else { locationFinder.locate(continuously: true) }
+                } label: {
+                    Label(locationFinder.live ? "Остановить обновление ETA" : "Обновлять ETA по GPS",
+                          systemImage: locationFinder.live ? "location.fill" : "location")
+                }.font(.caption).buttonStyle(.plain)
+            }
+            if let eta = planner.eta {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(eta.nextStop + " · " + kilometers(eta.nextMeters) + timeSuffix(eta.nextMs))
+                    if eta.terminalMeters > eta.nextMeters + 10 {
+                        Text("До конечной · " + kilometers(eta.terminalMeters) + timeSuffix(eta.terminalMs))
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("trainMap.plan.eta")
+            }
+            if let goal = planner.goal, goal.show {
+                Button { editGoal(goal) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text((goal.name ?? "Цель") + " · к " + goal.planned.formatted(date: .omitted, time: .shortened))
+                            .fontWeight(.semibold)
+                        if let result = planner.evaluation {
+                            Text(goalStatus(result))
+                        }
+                        Text("Оценка без ограничений ДУ‑61").foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.caption)
+                .buttonStyle(.plain)
+                .padding(8)
+                .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding(.bottom, 3)
+    }
+
+    private func kilometers(_ value: Double) -> String {
+        (value / 1000).formatted(.number.precision(.fractionLength(1))) + " км"
+    }
+
+    private func timeSuffix(_ ms: KotlinLong?) -> String {
+        guard let ms else { return "" }
+        return " · около " + clockText(ms.int64Value)
+    }
+
+    private func clockText(_ ms: Int64) -> String {
+        Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .omitted, time: .shortened)
+    }
+
+    private func trackPoint(at latitude: Double, longitude: Double) {
+        guard !displayedLines.isEmpty, !isUITest, selectedTrainID != nil || showsStandaloneTrack else { return }
+        let selection = selectedTrainID
+        Task { @MainActor in
+            guard let point = try? await IosViewModelHelper.shared.getTrainMapSource().mapTrackPoint(
+                trainId: selection ?? "", latitude: latitude, longitude: longitude
+            ), selection == selectedTrainID else { return }
+            let speed = point.speedKmh.map { $0.doubleValue.formatted(.number.precision(.fractionLength(0))) + " км/ч" }
+            planningMessage = (["Записано в " + clockText(point.timeMs), speed].compactMap { $0 }).joined(separator: " · ")
+        }
+    }
+
+    private func goalStatus(_ result: IosMapGoalResult) -> String {
+        if result.status == "offRail" { return "Положение вне выбранной линии" }
+        if result.status == "noFix" { return "Нет свежего положения" }
+        if result.status == "noLine" { return "Сначала проложите путь" }
+        var values: [String] = []
+        if let distance = result.distanceM { values.append(kilometers(distance.doubleValue)) }
+        if let expected = result.expectedMs { values.append("Оценка" + timeSuffix(expected)) }
+        if result.status == "OVERDUE" { values.append("Плановое время прошло") }
+        else if let needed = result.requiredKmh { values.append("По времени: " + needed.doubleValue.formatted(.number.precision(.fractionLength(0))) + " км/ч в среднем") }
+        return values.joined(separator: " · ")
+    }
+
+    private struct ShoulderDraft: Identifiable {
+        let phase: ServicePhase?
+        var id: String { phase?.id ?? "new" }
+    }
+    @State private var shoulderDraft: ShoulderDraft?
+
+    private var shouldersSheet: some View {
+        NavigationStack {
+            List {
+                if shoulderBusy { ProgressView() }
+                else if shoulders.isEmpty {
+                    Text("Нет сохранённых плеч.").foregroundStyle(.secondary)
+                }
+                ForEach(shoulders, id: \.id) { phase in
+                    HStack {
+                        Button(phase.departureStation + " — " + phase.arrivalStation) { selectShoulder(phase) }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button { shoulderDraft = .init(phase: phase) } label: {
+                            Image(systemName: "pencil").accessibilityLabel("Редактировать плечо")
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(shoulderBusy)
+                }
+                Button { shoulderDraft = .init(phase: nil) } label: { Label("Новое плечо", systemImage: "plus") }
+
+            }
+            .navigationTitle("Плечо поезда").navigationBarTitleDisplayMode(.inline)
+            .sheet(item: $shoulderDraft) { draft in
+                TrainMapShoulderEditor(phase: draft.phase) { phase in
+                    Task {
+                        shoulders = (try? await IosViewModelHelper.shared.getTrainMapSource().availableMapShoulders()) ?? shoulders
+                        if let editedID = draft.phase?.id, profileContext?.phaseID == editedID {
+                            await loadProfileContext(selectedTrainID)
+                            planningRevision += 1
+                        }
+                    }
+                }
+            }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { showShoulders = false } } }
+            .task {
+                shoulderBusy = true
+                defer { shoulderBusy = false }
+                shoulders = (try? await IosViewModelHelper.shared.getTrainMapSource().availableMapShoulders()) ?? []
+            }
+        }
+    }
+
+    private func selectShoulder(_ phase: ServicePhase) {
+        guard let id = selectedTrainID else { return }
+        shoulderBusy = true
+        Task { @MainActor in
+            let saved = try? await IosViewModelHelper.shared.getTrainMapSource().selectMapShoulder(trainId: id, phaseId: phase.id)
+            defer { shoulderBusy = false }
+            guard id == selectedTrainID else { return }
+            if saved == true {
+                await loadProfileContext(id)
+                showShoulders = false
+            } else { planningMessage = "Не удалось сохранить плечо в поезд."; showShoulders = false }
+        }
+    }
+
+    private var variantsSheet: some View {
+        NavigationStack {
+            List {
+                ForEach(Array(planner.variants.enumerated()), id: \.element.id) { index, variant in
+                    Button {
+                        previewVariant = variant
+                        cameraCommand = .init(action: .fit)
+                        showVariants = false
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Вариант \(index + 1) · " + kilometers(variant.lengthKm * 1000))
+                            if !variant.via.isEmpty {
+                                Text(variant.via.joined(separator: " → ")).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Варианты пути").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { showVariants = false } } }
+        }
+    }
+
+    private var targetsSheet: some View {
+        NavigationStack {
+            List {
+                if let goal = planner.goal {
+                    Section("Текущая цель") {
+                        Button(goal.name ?? "Точка на пути") { editGoal(goal) }
+                        Button("Снять цель", role: .destructive) { planner.save(nil); showTargets = false }
+                    }
+                }
+                Section("Станции плеча") {
+                    ForEach(Array(planner.targets(stops: planStops, fix: currentFix).enumerated()), id: \.offset) { _, stop in
+                        Button {
+                            editGoal(.init(target: stop.target))
+                        } label: {
+                            HStack {
+                                Text(stop.target.name ?? "Станция")
+                                Spacer()
+                                if let meters = stop.distanceM { Text(kilometers(meters.doubleValue)).foregroundStyle(.secondary) }
+                            }
+                        }
+                    }
+                    Button("Указать точку на карте") { showTargets = false; choosingOnMap = true }
+                        .disabled(planner.selectedVariant == nil)
+                }
+            }
+            .navigationTitle("Цель").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { showTargets = false } } }
+        }
+    }
+
     private func status(_ text: String, symbol: String) -> some View {
         Label(text, systemImage: symbol)
             .font(.subheadline)
@@ -319,7 +693,7 @@ struct TrainMapView: View {
             return
         }
         do {
-            let selection = try await IosViewModelHelper.shared.getTrainMapSource().homeSelection(recordingTrainId: nil)
+            let selection = try await IosViewModelHelper.shared.getTrainMapSource().homeSelection(recordingTrainId: autoRecord.recordingTrainID)
             guard !Task.isCancelled else { return }
             homeRouteID = selection.routeId
             trains = selection.trains
@@ -337,19 +711,23 @@ struct TrainMapView: View {
         if isUITest {
             let category: TrainTrackProfile.PermanentSpeedCategory =
                 id == "fixture-1" || id == "fixture-2" ? .passenger : .freight
-            context = .init(trainID: id, routeID: nil, category: category, trainNumber: nil, leg: nil)
+            context = .init(trainID: id, routeID: nil, category: category, trainNumber: nil, leg: nil, phaseID: nil)
         } else {
             let data = try? await IosViewModelHelper.shared.getTrainMapSource().profileContext(trainId: id)
             let category = data.flatMap { TrainTrackProfile.PermanentSpeedCategory(rawValue: $0.category) } ?? .freight
-            context = .init(trainID: id, routeID: data?.routeId, category: category, trainNumber: data?.trainNumber, leg: data?.leg)
+            context = .init(trainID: id, routeID: data?.routeId, category: category, trainNumber: data?.trainNumber, leg: data?.leg, phaseID: data?.phaseId)
         }
         guard !Task.isCancelled, id == (selectedID ?? trainId) else { return }
         selectedProfileContext = context
     }
 
-    @MainActor private func loadTracks(_ id: String?) async {
+    private var showsStandaloneTrack: Bool {
+        !selectionIsLoading && selectedTrainID == nil && homeRouteID == nil && !selectionFailed
+    }
+
+    @MainActor private func loadTracks(_ id: String?, standalone: Bool) async {
         tracks = Tracks(trainID: id)
-        guard let id else { return }
+        guard id != nil || standalone else { return }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-trainMapUITest") {
             let shift = id == "fixture-2" ? 0.006 : 0.0
@@ -364,9 +742,12 @@ struct TrainMapView: View {
         }
         #endif
         do {
-            let lines = try await IosViewModelHelper.shared.getTrainMapSource().tracksForTrain(trainId: id)
+            let source = IosViewModelHelper.shared.getTrainMapSource()
+            let lines = try await source.tracksForTrain(trainId: id ?? "")
             guard !Task.isCancelled, selectedID == id else { return }
-            tracks = Tracks(trainID: id, lines: lines, loaded: true)
+            let stops = lines.isEmpty || id == nil ? [] : ((try? await source.mapStopsForTrain(trainId: id ?? "")) ?? [])
+            guard !Task.isCancelled, selectedID == id else { return }
+            tracks = Tracks(trainID: id, lines: lines, loaded: true, stops: stops)
         } catch {
             guard !Task.isCancelled, selectedID == id else { return }
             tracks = Tracks(trainID: id, failed: true, loaded: true)

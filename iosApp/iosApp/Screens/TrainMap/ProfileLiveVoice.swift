@@ -99,7 +99,8 @@ final class ProfileLiveVoice: NSObject, ObservableObject, @preconcurrency AVSpee
 
     func accept(_ fix: ProfileGPSMonitor.VoiceFix, scope next: Scope, profile: TrainTrackProfile,
                 localWarnings: [ProfileLocalDU61Store.Entry], journal: [TrainTrackProfile.TemporarySpeedLimit]?,
-                work: ProfileVoiceTrainContext?) {
+                work: ProfileVoiceTrainContext?,
+                composite: (coverage: CompositeDU61Voice, warnings: [TrainTrackProfile.TemporarySpeedLimit])? = nil) {
         if scope != next {
             reset()
             scope = next
@@ -112,6 +113,15 @@ final class ProfileLiveVoice: NSObject, ObservableObject, @preconcurrency AVSpee
         }
         if let prior = lastInput {
             guard fix.timestamp > prior.timestamp else { return }
+            if let composite {
+                let elapsed = fix.timestamp.timeIntervalSince(prior.timestamp)
+                let plausible = max(prior.speedKmh, fix.speedKmh) / 3.6 * elapsed + 20
+                if elapsed > Double(rules.fixTimeoutMs()) / 1000 ||
+                    abs(fix.axisKm - prior.axisKm) * 1000 > plausible ||
+                    !composite.coverage.continuous(from: prior.axisKm, to: fix.axisKm, reversed: next.direction < 0) {
+                    loseFix()
+                }
+            }
         }
         let signedAxis = fix.axisKm * Double(next.direction)
         if let anchor = directionAnchor, fix.speedKmh >= 5 {
@@ -133,7 +143,7 @@ final class ProfileLiveVoice: NSObject, ObservableObject, @preconcurrency AVSpee
         watchdog = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(timeout) * 1_000_000)
             guard !Task.isCancelled, let self else { return }
-            let allowFinish = self.rules.finishAcrossGap(speedKmh: fix.speedKmh)
+            let allowFinish = composite == nil && self.rules.finishAcrossGap(speedKmh: fix.speedKmh)
             ProfileVoiceDiagnostics.record("GPS", "fix_timeout; finish_playing=\(allowFinish)")
             self.rules.suspendFix(allowFinish: allowFinish)
             self.lastInput = nil
@@ -152,7 +162,16 @@ final class ProfileLiveVoice: NSObject, ObservableObject, @preconcurrency AVSpee
         case .freight: .freight
         case .freightEmpty: .freightEmpty
         }
-        let warnings = compileWarnings(profile: profile, scope: next, local: localWarnings, journal: journal, now: Date())
+        let warnings: [ComposeApp.ResolvedWarning]
+        if let composite {
+            warnings = composite.warnings.compactMap { item in
+                rules.warning(key: "compound|\(item.track)|\(item.fromKm)|\(item.toKm)|\(item.speedKmh)",
+                              section: next.section, fromKm: item.fromKm, toKm: item.toKm, kind: "speed",
+                              speed: Int32(clamping: item.speedKmh), note: "")
+            }
+        } else {
+            warnings = compileWarnings(profile: profile, scope: next, local: localWarnings, journal: journal, now: Date())
+        }
         #if DEBUG
         let lead = Double(next.preferences[.du61].leadMeters)
         let aheadDistances = warnings.map {
@@ -182,12 +201,19 @@ final class ProfileLiveVoice: NSObject, ObservableObject, @preconcurrency AVSpee
                 direction: direction > 0 ? .forward : .reverse, railKm: object.railKm.map { KotlinInt(value: Int32(clamping: $0)) },
                 picket: object.picket.map { KotlinInt(value: Int32(clamping: $0)) }, stoppingDistances: [], sourceLocation: nil)
         }
+        var preferences = next.preferences
+        if composite != nil {
+            preferences[.crossings].enabled = false
+            preferences[.brakeTests].enabled = false
+            preferences[.permanentSpeed].enabled = false
+        }
         let moving = rules.fix(
             section: next.section, axisKm: fix.axisKm, sectionLength: profile.lengthKm, direction: direction,
-            speedKmh: speed, receivedMs: fix.receivedMs, nowMs: now, trainLengthMeters: Int32(clamping: next.length ?? 0),
-            du61: configuration(next.preferences[.du61]), crossings: configuration(next.preferences[.crossings]),
-            brake: configuration(next.preferences[.brakeTests]), permanent: configuration(next.preferences[.permanentSpeed]),
-            warningZones: warnings, crossingPositions: crossingPositions(profile, scope: next, at: fix.axisKm),
+            speedKmh: speed, receivedMs: fix.receivedMs, nowMs: now,
+            trainLengthMeters: composite == nil ? Int32(clamping: next.length ?? 0) : 0,
+            du61: configuration(preferences[.du61]), crossings: configuration(preferences[.crossings]),
+            brake: configuration(preferences[.brakeTests]), permanent: configuration(preferences[.permanentSpeed]),
+            warningZones: warnings, crossingPositions: composite == nil ? crossingPositions(profile, scope: next, at: fix.axisKm) : [],
             speedRanges: speedRows, track: next.track ?? "", category: category, stations: stations, marks: marks,
             brakeTests: brakes, recordedStations: work?.stations ?? [],
             workStartedMs: work?.workStartedMs ?? 0, wallClockMs: wall,

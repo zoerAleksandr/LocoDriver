@@ -13,6 +13,14 @@ struct TrainMapCameraCommand {
     let action: Action
 }
 
+struct TrainMapPlanningPin: Equatable {
+    let name: String
+    let latitude: Double
+    let longitude: Double
+    var isGoal = false
+    var details: String? = nil
+}
+
 /// Railway styles used by Android, with an on-device canvas if neither responds.
 /// Switching styles never discards the selected train or its locally loaded track.
 struct TrainTrackMap: UIViewRepresentable {
@@ -20,6 +28,10 @@ struct TrainTrackMap: UIViewRepresentable {
     let presentedID: String?
     let cameraCommand: TrainMapCameraCommand?
     let userLocation: TrainMapLocationFix?
+    var plannedLine: [IosTrainMapCoordinate] = []
+    var plannedPins: [TrainMapPlanningPin] = []
+    var choosingTarget = false
+    var onMapTap: ((Double, Double) -> Void)? = nil
     let onBasemapLoaded: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -33,7 +45,8 @@ struct TrainTrackMap: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.update(lines: lines, id: presentedID,
-                                   cameraCommand: cameraCommand, userLocation: userLocation)
+                                   cameraCommand: cameraCommand, userLocation: userLocation, plannedLine: plannedLine,
+                                   plannedPins: plannedPins, choosingTarget: choosingTarget, onMapTap: onMapTap)
     }
 
     static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
@@ -57,6 +70,20 @@ struct TrainTrackMap: UIViewRepresentable {
         private var userLocation: TrainMapLocationFix?
         private var locationPin: MLNPointAnnotation?
         private var pins: [MLNPointAnnotation] = []
+        private var planPins: [MLNPointAnnotation] = []
+        private var plannedLine: [IosTrainMapCoordinate] = []
+        private var plannedPins: [TrainMapPlanningPin] = []
+        private var choosingTarget = false
+        private var onMapTap: ((Double, Double) -> Void)?
+        private weak var targetTap: UITapGestureRecognizer?
+        private let planSourceID = "locodriver-planned-leg"
+
+        @objc private func handleTargetTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended, let map else { return }
+            let point = map.convert(gesture.location(in: map), toCoordinateFrom: map)
+            onMapTap?(point.latitude, point.longitude)
+        }
+
         private let routeSourceID = "locodriver-local-track"
         private let outlineLayerID = "locodriver-local-track-outline"
         private let colorLayerID = "locodriver-local-track-color"
@@ -118,6 +145,10 @@ struct TrainTrackMap: UIViewRepresentable {
             } else {
                 view.setCenter(startCoordinate, zoomLevel: 11, animated: false)
             }
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleTargetTap(_:)))
+            tap.isEnabled = onMapTap != nil
+            view.addGestureRecognizer(tap)
+            targetTap = tap
             map = view
             container.addSubview(view)
             previous?.delegate = nil
@@ -132,7 +163,15 @@ struct TrainTrackMap: UIViewRepresentable {
         }
 
         func update(lines: [IosTrainMapTrack], id: String?, cameraCommand: TrainMapCameraCommand?,
-                    userLocation: TrainMapLocationFix?) {
+                    userLocation: TrainMapLocationFix?, plannedLine: [IosTrainMapCoordinate],
+                    plannedPins: [TrainMapPlanningPin], choosingTarget: Bool,
+                    onMapTap: ((Double, Double) -> Void)?) {
+            let planChanged = self.plannedLine != plannedLine || self.plannedPins != plannedPins
+            self.plannedLine = plannedLine
+            self.plannedPins = plannedPins
+            self.choosingTarget = choosingTarget
+            self.onMapTap = onMapTap
+            targetTap?.isEnabled = onMapTap != nil
             let changed = self.lines != lines || trainID != id
             let locationChanged = self.userLocation != userLocation
             if let id {
@@ -144,13 +183,14 @@ struct TrainTrackMap: UIViewRepresentable {
             self.userLocation = userLocation
             guard let map else { return }
             if loaded {
+                if planChanged { renderPlan(in: map) }
                 if changed { render(in: map) }
                 if locationChanged { renderUserLocation(in: map) }
             }
             if let cameraCommand, cameraCommand.id != handledCameraID {
                 handledCameraID = cameraCommand.id
                 apply(cameraCommand.action, in: map)
-            } else if changed && loaded && !manualCamera {
+            } else if (changed || planChanged) && loaded && !manualCamera {
                 fit(map, animated: true)
             }
         }
@@ -187,6 +227,7 @@ struct TrainTrackMap: UIViewRepresentable {
             timeout?.cancel()
             timeout = nil
             loaded = true
+            renderPlan(in: mapView)
             render(in: mapView)
             renderUserLocation(in: mapView)
             if !manualCamera { fit(mapView, animated: false) }
@@ -248,6 +289,35 @@ struct TrainTrackMap: UIViewRepresentable {
             map.addAnnotations(pins)
         }
 
+        private func renderPlan(in map: MLNMapView) {
+            guard let style = map.style else { return }
+            let coordinates = plannedLine.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+            let plannedFeatures: [MLNPolylineFeature] = coordinates.count < 2 ? [] : [
+                MLNPolylineFeature(coordinates: coordinates, count: UInt(coordinates.count))
+            ]
+            let shape = MLNShapeCollectionFeature(shapes: plannedFeatures)
+            if let source = style.source(withIdentifier: planSourceID) as? MLNShapeSource {
+                source.shape = shape
+            } else {
+                let source = MLNShapeSource(identifier: planSourceID, shape: shape, options: nil)
+                style.addSource(source)
+                let layer = trackLayer(id: planSourceID + "-color", source: source, width: 5)
+                layer.lineColor = NSExpression(forConstantValue: UIColor.systemIndigo)
+                layer.lineDashPattern = NSExpression(forConstantValue: [2, 1])
+                if let above = style.layer(withIdentifier: outlineLayerID) { style.insertLayer(layer, below: above) }
+                else { style.addLayer(layer) }
+            }
+            map.removeAnnotations(planPins)
+            planPins = plannedPins.map {
+                let pin = MLNPointAnnotation()
+                pin.coordinate = .init(latitude: $0.latitude, longitude: $0.longitude)
+                pin.title = $0.isGoal ? "Цель: " + $0.name : $0.name
+                pin.subtitle = $0.details
+                return pin
+            }
+            map.addAnnotations(planPins)
+        }
+
         private func trackLayer(id: String, source: MLNShapeSource, width: Double) -> MLNLineStyleLayer {
             let layer = MLNLineStyleLayer(identifier: id, source: source)
             layer.lineWidth = NSExpression(forConstantValue: width)
@@ -259,8 +329,8 @@ struct TrainTrackMap: UIViewRepresentable {
         private func fit(_ map: MLNMapView, animated: Bool) {
             var south = Double.infinity, north = -Double.infinity
             var west = Double.infinity, east = -Double.infinity
-            for line in lines {
-                for point in line.coordinates {
+            for points in lines.map(\.coordinates) + [plannedLine] + [plannedPins.map { .init(latitude: $0.latitude, longitude: $0.longitude) }] {
+                for point in points {
                     south = min(south, point.latitude)
                     north = max(north, point.latitude)
                     west = min(west, point.longitude)
@@ -285,7 +355,7 @@ struct TrainTrackMap: UIViewRepresentable {
 
         func mapView(_ mapView: MLNMapView, annotationCanShowCallout annotation: any MLNAnnotation) -> Bool {
             if let locationPin, locationPin === annotation { return true }
-            return pins.contains { $0 === annotation }
+            return pins.contains { $0 === annotation } || planPins.contains { $0 === annotation }
         }
 
         func mapView(_ mapView: MLNMapView, viewFor annotation: any MLNAnnotation) -> MLNAnnotationView? {

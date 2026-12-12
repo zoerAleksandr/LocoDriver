@@ -7,6 +7,8 @@ struct TrainMapLocationFix: Equatable {
     let latitude: Double
     let longitude: Double
     let accuracy: Double
+    var speedKmh: Double? = nil
+    var timestamp: Date = .now
 
     var coordinate: CLLocationCoordinate2D { .init(latitude: latitude, longitude: longitude) }
     var zoom: Double {
@@ -19,7 +21,7 @@ struct TrainMapLocationFix: Equatable {
     }
 }
 
-/// A single GPS fix after the user taps the map control; never starts background tracking.
+/// Explicit map location request or foreground-only updates for ETA.
 @MainActor
 final class TrainMapLocationFinder: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
     enum Issue: String, Identifiable {
@@ -35,6 +37,7 @@ final class TrainMapLocationFinder: NSObject, ObservableObject, @preconcurrency 
     }
 
     @Published private(set) var busy = false
+    @Published private(set) var live = false
     @Published private(set) var fix: TrainMapLocationFix?
     @Published var issue: Issue?
     private var manager: CLLocationManager?
@@ -42,8 +45,8 @@ final class TrainMapLocationFinder: NSObject, ObservableObject, @preconcurrency 
     private var requestedFix = false
     private var timeout: Task<Void, Never>?
 
-    func locate() {
-        guard !busy else { return }
+    func locate(continuously: Bool = false) {
+        guard !busy, !live else { return }
         issue = nil
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
@@ -54,9 +57,11 @@ final class TrainMapLocationFinder: NSObject, ObservableObject, @preconcurrency 
         }
         #endif
         busy = true
+        live = continuously
         let service = CLLocationManager()
         manager = service
         service.desiredAccuracy = kCLLocationAccuracyBest
+        service.distanceFilter = continuously ? 5 : kCLDistanceFilterNone
         service.delegate = self
         checkAuthorization(service)
     }
@@ -68,6 +73,7 @@ final class TrainMapLocationFinder: NSObject, ObservableObject, @preconcurrency 
         manager?.stopUpdatingLocation()
         manager = nil
         busy = false
+        live = false
         requestedAuthorization = false
         requestedFix = false
     }
@@ -87,7 +93,8 @@ final class TrainMapLocationFinder: NSObject, ObservableObject, @preconcurrency 
                 guard !Task.isCancelled, let self, let service, self.manager === service else { return }
                 self.finish(.unavailable)
             }
-            service.requestLocation()
+            if live { service.startUpdatingLocation() }
+            else { service.requestLocation() }
         case .denied: finish(.denied)
         case .restricted: finish(.restricted)
         @unknown default: finish(.unavailable)
@@ -108,17 +115,19 @@ final class TrainMapLocationFinder: NSObject, ObservableObject, @preconcurrency 
         guard let location = locations.reversed().first(where: {
             CLLocationCoordinate2DIsValid($0.coordinate) && $0.horizontalAccuracy >= 0 &&
                 abs($0.timestamp.timeIntervalSinceNow) <= 30
-        }) else { finish(.unavailable); return }
-        cancel()
+        }) else { if !live { finish(.unavailable) }; return }
+        if live { timeout?.cancel(); timeout = nil; busy = false }
+        else { cancel() }
         fix = .init(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
-                    accuracy: location.horizontalAccuracy)
+                    accuracy: location.horizontalAccuracy,
+                    speedKmh: location.speed >= 0 && location.speedAccuracy >= 0 && location.speedAccuracy <= 2.5 ? location.speed * 3.6 : nil, timestamp: location.timestamp)
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
         guard self.manager === manager else { return }
         if (error as? CLError)?.code == .denied {
             finish(manager.authorizationStatus == .restricted ? .restricted : .denied)
-        } else {
+        } else if !live || (error as? CLError)?.code != .locationUnknown {
             finish(.unavailable)
         }
     }

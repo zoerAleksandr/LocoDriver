@@ -241,6 +241,7 @@ struct TrackProfileView: View {
     var trainLeg: TrainLeg? = nil
     var awaitingTrainContext = false
     var hasMapRoute = false
+    var loadGraphPath: ((TrainLeg) async throws -> [EdgeTraversal]?)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var showEmptyLength = false
     @State private var selectedID: String?
@@ -419,6 +420,8 @@ struct TrackProfileView: View {
                 let exactID = IosProfileLeg.shared.exactId(summaries: summaries, leg: leg)
                 let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 var best: LoadedProfile?
+                var loadedByID: [String: TrainTrackProfile] = [:]
+                var protectedReadBlocked = false
                 var lastError: Error?
                 var successes = 0
                 var failures = 0
@@ -430,6 +433,7 @@ struct TrackProfileView: View {
                         let (profile, session) = try await readServerSection(item)
                         guard !Task.isCancelled, restoreRequest == request else { return }
                         successes += 1
+                        loadedByID[profile.id] = profile
                         guard let fit = legFit(for: profile, item: item, leg: leg), fit.endRank > 0 else { continue }
                         if IosProfileLeg.shared.preferred(candidate: fit, current: best?.fit) {
                             best = .init(profile: profile, session: session, fit: fit, automaticLeg: true)
@@ -437,11 +441,45 @@ struct TrackProfileView: View {
                         if fit.complete || item.id == exactID { break }
                     } catch let hint as ServerProfileHint {
                         lastError = hint
-                        if hint == .later || hint == .signIn || hint == .hardware { break }
+                        if hint == .later || hint == .signIn || hint == .hardware {
+                            protectedReadBlocked = true
+                            break
+                        }
                         failures += 1
                     } catch {
                         lastError = error
                         failures += 1
+                    }
+                }
+                if best?.fit?.complete != true, !protectedReadBlocked, let loadGraphPath {
+                    do {
+                        if let edges = try await loadGraphPath(leg) {
+                            let ownerIDs = Array(Set(edges.map { $0.edge.sectionId })).sorted()
+                            let byUUID = Dictionary(items.compactMap { item in
+                                UUID(uuidString: item.id).map { ($0, item) }
+                            }, uniquingKeysWith: { first, _ in first })
+                            if (2...8).contains(ownerIDs.count) {
+                                for ownerID in ownerIDs where loadedByID[ownerID] == nil {
+                                    guard !Task.isCancelled, restoreRequest == request else { return }
+                                    guard let id = UUID(uuidString: ownerID), let owner = byUUID[id] else { break }
+                                    // The protected iOS service admits one request at a time.
+                                    let (profile, _) = try await readServerSection(owner)
+                                    loadedByID[ownerID] = profile
+                                }
+                                let owners = ownerIDs.compactMap { loadedByID[$0] }
+                                if ownerIDs.count == owners.count {
+                                    let composite = await Task.detached(priority: .userInitiated) {
+                                        CompositeTrackProfile.make(edges: edges, profiles: owners, leg: leg)
+                                    }.value
+                                    if let composite, let session = request.catalog.session {
+                                        best = .init(profile: composite, session: session, fit: nil, automaticLeg: true)
+                                    }
+                                }
+                            }
+                        }
+                    } catch {
+                        guard !Task.isCancelled, restoreRequest == request else { return }
+                        if best == nil { lastError = error }
                     }
                 }
                 guard !Task.isCancelled, restoreRequest == request, await currentSession() == request.catalog.session,
@@ -469,11 +507,22 @@ struct TrackProfileView: View {
         return .init(account: serverProfile.session.account, section: sectionID)
     }
 
+    private func profileViewKey(_ profile: TrainTrackProfile) -> String {
+        let account = serverProfile?.session.account.uuidString ?? ""
+        let leg = serverProfile?.automaticLeg == true ? (trainLeg?.key ?? "") : ""
+        let owners = profile.compositeSegments.map { segment in
+            "\(segment.owner.id):\(segment.owner.server?.version ?? -1):\(segment.owner.server?.axisHash ?? ""):" +
+            "\(segment.ownerStartKm):\(segment.ownerEndKm)"
+        }.joined(separator: "/")
+        return [profile.id, account, leg, owners].joined(separator: "|")
+    }
+
     private var profileContent: some View {
         Group {
             if let profile {
                 ProfileExplorer(profile: profile, trainID: trainID, trainName: trainName,
                                 routeID: routeID, initialSpeedCategory: initialSpeedCategory,
+                                compositeAccount: hidesProtectedProfile ? nil : serverProfile?.session.account,
                                 instruments: instruments, trainNumber: trainNumber, noteScope: authorizedNoteScope,
                                 legTitle: automaticLegFit.flatMap { _ in trainLeg.map { ($0.from, $0.to) } },
                                 legBounds: automaticLegFit.flatMap { fit in
@@ -482,7 +531,7 @@ struct TrackProfileView: View {
                                 legReversed: automaticLegFit?.reversed == true,
                                 legMismatch: trainLeg != nil && serverProfile?.fit?.matches == false,
                                 goBack: { dismiss() }) { showSections = true }
-                    .id(profile.id + (serverProfile?.session.account.uuidString ?? "") + (serverProfile?.automaticLeg == true ? (trainLeg?.key ?? "") : ""))
+                    .id(profileViewKey(profile))
             } else {
                 VStack(spacing: 8) {
                     HStack { profileBackButton { dismiss() }; Spacer() }
@@ -533,6 +582,13 @@ struct TrackProfileView: View {
         ProfileSectionPicker(profiles: profiles, selectedID: hidesProtectedProfile ? nil : profile?.id,
                              catalog: displayedCatalog,
                              retry: { catalogRevision += 1 },
+                             selectAutomatic: trainLeg != nil && loadServer != nil && auth.isAuthorized &&
+                                 serverProfile?.automaticLeg != true ? {
+                                     completedRestore = nil
+                                     serverProfile = nil
+                                     selectedID = nil
+                                     showSections = false
+                                 } : nil,
                              loadServer: sectionLoader,
                              onServer: { _ in showSections = false }) { id in
             serverProfile = nil
@@ -592,6 +648,7 @@ private struct ProfileSectionPicker: View {
     let selectedID: String?
     let catalog: ProfileCatalogState?
     let retry: () -> Void
+    let selectAutomatic: (() -> Void)?
     let loadServer: ((ProfileCatalogItem) async throws -> TrainTrackProfile)?
     let onServer: (TrainTrackProfile) -> Void
     let onSelect: (String) -> Void
@@ -632,6 +689,14 @@ private struct ProfileSectionPicker: View {
     var body: some View {
         NavigationStack {
             List {
+                if let selectAutomatic {
+                    Section {
+                        Button(action: selectAutomatic) {
+                            Label("Подбирать по плечу", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        }
+                        .accessibilityIdentifier("profile.automaticLeg")
+                    }
+                }
                 if !filtered.isEmpty {
                     Section("Участки") {
                         ForEach(filtered) { item in
@@ -754,12 +819,15 @@ private struct ProfileExplorer: View {
     let initialSpeedCategory: TrainTrackProfile.PermanentSpeedCategory
     let trainNumber: String?
     let noteScope: ProfileNoteStore.Scope?
+    let compositeAccount: UUID?
     let legTitle: (String, String)?
     let legInitialReversed: Bool
     let legMismatch: Bool
     private let noteStore = ProfileNoteStore()
     private let routingSignals: [IosProfileRoutingSignal]
     private let routingDirections: [IosProfileRoutingDirection]
+    private let compositeVoiceCoverage: CompositeDU61Voice?
+    private let compositeRouting: [String: (signals: [IosProfileRoutingSignal], directions: [IosProfileRoutingDirection])]
     @ObservedObject var instruments: ProfileInstruments
     let goBack: () -> Void
     let chooseSection: () -> Void
@@ -779,6 +847,9 @@ private struct ProfileExplorer: View {
         case editor(ProfileDU61Draft.Place, editing: UUID?)
     }
     @State private var warningPath: [WarningDestination] = []
+    @State private var warningOwnerID: String?
+    @State private var compositeLocalContext: WarningContext?
+    @State private var compositeLocalEntries: [String: [ProfileLocalDU61Store.Entry]] = [:]
     @State private var localWarningReadScope: ProfileLocalDU61Store.Scope?
     @State private var localWarningEntries: [ProfileLocalDU61Store.Entry] = []
     @State private var localWarningError = false
@@ -795,6 +866,7 @@ private struct ProfileExplorer: View {
     @State private var didCenterGPS = false
     @State private var showNextObject = false
     @State private var speedTrack: String?
+    @State private var compositeTrackOverrides: [String: String] = [:]
     @State private var speedCategory: TrainTrackProfile.PermanentSpeedCategory?
 
     // No saved train/account is inferred when opening a profile from Home.
@@ -816,7 +888,7 @@ private struct ProfileExplorer: View {
 
     init(profile: TrainTrackProfile, trainID: String?, trainName: String?,
          routeID: String?, initialSpeedCategory: TrainTrackProfile.PermanentSpeedCategory,
-         instruments: ProfileInstruments, trainNumber: String? = nil, noteScope: ProfileNoteStore.Scope? = nil,
+         compositeAccount: UUID? = nil, instruments: ProfileInstruments, trainNumber: String? = nil, noteScope: ProfileNoteStore.Scope? = nil,
          legTitle: (String, String)? = nil, legBounds: ClosedRange<Double>? = nil,
          legReversed: Bool = false, legMismatch: Bool = false, goBack: @escaping () -> Void,
          chooseSection: @escaping () -> Void) {
@@ -828,16 +900,19 @@ private struct ProfileExplorer: View {
         self.instruments = instruments
         self.trainNumber = trainNumber
         self.noteScope = noteScope
+        self.compositeAccount = compositeAccount
         self.legTitle = legTitle
         self.legInitialReversed = legReversed
         self.legMismatch = legMismatch
-        self.routingSignals = profile.objects.compactMap { object in
-            guard object.kind == .signal, let track = object.track, let facing = object.direction, (-1...1).contains(facing) else { return nil }
-            return IosProfileRoutingSignal(km: object.km, track: track, facing: Int32(facing))
+        let routing = Self.routing(for: profile)
+        self.routingSignals = routing.signals
+        self.routingDirections = routing.directions
+        var byOwner: [String: (signals: [IosProfileRoutingSignal], directions: [IosProfileRoutingDirection])] = [:]
+        for segment in profile.compositeSegments where byOwner[segment.owner.id] == nil {
+            byOwner[segment.owner.id] = Self.routing(for: segment.owner)
         }
-        self.routingDirections = (profile.server?.trackDirectionRules ?? []).map {
-            IosProfileRoutingDirection(fromKm: $0.fromKm, toKm: $0.toKm, evenAxisDir: Int32($0.evenAxisDir))
-        }
+        self.compositeRouting = byOwner
+        self.compositeVoiceCoverage = profile.isCompositePreview ? CompositeDU61Voice(profile: profile) : nil
         self.goBack = goBack
         self.chooseSection = chooseSection
         var initialViewport = ProfileViewport(length: profile.lengthKm, bounds: legBounds, reversed: legReversed)
@@ -858,6 +933,18 @@ private struct ProfileExplorer: View {
         previewTrain = nil
         #endif
         _viewport = State(initialValue: initialViewport)
+    }
+
+    private static func routing(for profile: TrainTrackProfile) -> (signals: [IosProfileRoutingSignal], directions: [IosProfileRoutingDirection]) {
+        let signals = profile.objects.compactMap { object -> IosProfileRoutingSignal? in
+            guard object.kind == .signal, let track = object.track, let facing = object.direction,
+                  (-1...1).contains(facing) else { return nil }
+            return .init(km: object.km, track: track, facing: Int32(facing))
+        }
+        let directions = (profile.server?.trackDirectionRules ?? []).map {
+            IosProfileRoutingDirection(fromKm: $0.fromKm, toKm: $0.toKm, evenAxisDir: Int32($0.evenAxisDir))
+        }
+        return (signals, directions)
     }
 
     private var profile: TrainTrackProfile {
@@ -1036,6 +1123,9 @@ private struct ProfileExplorer: View {
         .onChange(of: knownLength) { _ in liveVoice.reset() }
         .onChange(of: trainID) { _ in speedCategory = nil; liveVoice.reset() }
         .onAppear { updateGPS(scenePhase) }
+        .onChange(of: compositeAccount) { _ in
+            if sourceProfile.isCompositePreview { liveVoice.reset(); updateGPS(scenePhase) }
+        }
         .onChange(of: scenePhase) { phase in
             if phase != .active { liveVoice.reset() }
             updateGPS(phase)
@@ -1066,6 +1156,7 @@ private struct ProfileExplorer: View {
         .task(id: noteSyncRequest) { await syncNotes(noteSyncRequest) }
         .task(id: warningContext) { await refreshWarnings(warningContext) }
         .task(id: localWarningScope) { reloadLocalWarnings(localWarningScope) }
+        .task(id: warningContext) { await reloadCompositeLocalWarnings(warningContext) }
         .onAppear { reloadNotes() }
         .onChange(of: noteScope) { scope in
             liveVoice.reset()
@@ -1076,7 +1167,7 @@ private struct ProfileExplorer: View {
             }
         }
         .sheet(item: $toolSheet) { item in toolContent(item) }
-        .fullScreenCover(isPresented: $showVoiceSettings) { ProfileVoicePanel() }
+        .fullScreenCover(isPresented: $showVoiceSettings) { ProfileVoicePanel(du61Only: sourceProfile.isCompositePreview) }
     }
 
     private struct VoiceTrainScope: Equatable {
@@ -1124,7 +1215,7 @@ private struct ProfileExplorer: View {
 
     private func receiveVoiceFix(_ fix: ProfileGPSMonitor.VoiceFix?) {
         guard scenePhase == .active, !showVoiceSettings, auth.isAuthorized, !sourceProfile.isPreview,
-              previewTrain == nil, let account = noteScope?.account, let metadata = sourceProfile.server else {
+              previewTrain == nil else {
             liveVoice.reset()
             return
         }
@@ -1135,6 +1226,11 @@ private struct ProfileExplorer: View {
             return
         }
         guard let fix else { recordVoiceGPSWait(); liveVoice.loseFix(); return }
+        if sourceProfile.isCompositePreview {
+            receiveCompositeVoiceFix(fix, preferences: preferences)
+            return
+        }
+        guard let account = noteScope?.account, let metadata = sourceProfile.server else { liveVoice.reset(); return }
         // Use the same Android resolver as the chart, but at the live fix.
         // A base-track display fallback alone must not trigger a track-specific alert.
         let track = speedTrack(at: fix.axisKm, allowBaseFallback: false)
@@ -1145,6 +1241,26 @@ private struct ProfileExplorer: View {
             certifiedSpeed: work?.certifiedSpeedKmh?.intValue)
         liveVoice.accept(fix, scope: scope, profile: sourceProfile, localWarnings: visibleLocalWarnings,
                          journal: confirmedWarnings, work: work)
+    }
+
+    private func receiveCompositeVoiceFix(_ fix: ProfileGPSMonitor.VoiceFix, preferences: ProfileVoicePreferences) {
+        let settings = preferences[.du61]
+        let reversed = viewport.reversed
+        guard followsTrain, toolSheet == nil, settings.enabled, let context = warningContext,
+              let account = context.account, let coverage = compositeVoiceCoverage,
+              coverage.hasTrack(at: fix.axisKm, reversed: reversed) else {
+            liveVoice.loseFix()
+            return
+        }
+        let warnings = coverage.warnings((confirmedWarnings ?? []) + compositeLocalLimits,
+            at: fix.axisKm, reversed: reversed, leadMeters: settings.leadMeters, now: .now)
+        // Keep one identity for this trip and shoulder, even when the owner/track label changes at a station.
+        let scope = ProfileLiveVoice.Scope(section: sourceProfile.id, version: 0, axisHash: nil,
+            account: account, route: context.routeID, train: context.trainID, track: nil,
+            direction: reversed ? -1 : 1, category: initialSpeedCategory, length: nil,
+            preferences: preferences, certifiedSpeed: nil)
+        liveVoice.accept(fix, scope: scope, profile: sourceProfile, localWarnings: [],
+                         journal: confirmedWarnings, work: nil, composite: (coverage, warnings))
     }
 
     private func updateInstrumentScope(_ scope: ProfileInstruments.RailScope) {
@@ -1162,10 +1278,11 @@ private struct ProfileExplorer: View {
 
     private func updateGPS(_ phase: ScenePhase) {
         // Only while the profile is open and foreground; no upload, no background GPS.
-        if phase == .active && !sourceProfile.isPreview && previewTrain == nil {
-            gps.start(axis: sourceProfile.server?.gpsAxis)
+        if phase == .active && !sourceProfile.isPreview && previewTrain == nil &&
+            (!sourceProfile.isCompositePreview || compositeAccount != nil) {
+            gps.start(axis: sourceProfile.compositeGPSAxis ?? sourceProfile.server?.gpsAxis)
         } else {
-            gps.stop()
+            gps.stop(clearPosition: sourceProfile.isCompositePreview && compositeAccount == nil)
             instruments.loseRailMatch(for: railScope)
         }
     }
@@ -1200,6 +1317,7 @@ private struct ProfileExplorer: View {
 
     private func stopFollowingTrain() {
         followsTrain = false
+        if sourceProfile.isCompositePreview { liveVoice.loseFix() }
     }
 
     private func resumeFollowingTrain() {
@@ -1246,10 +1364,12 @@ private struct ProfileExplorer: View {
             }
             .padding(middleInsets)
             HStack(spacing: ProfileChrome.spacing) {
-                distanceToggle
-                clockToggle
+                if !profile.isCompositePreview {
+                    distanceToggle
+                    clockToggle
+                }
                 detail
-                trainTools.fixedSize(horizontal: true, vertical: false)
+                if !profile.isCompositePreview { trainTools.fixedSize(horizontal: true, vertical: false) }
             }
             .padding(.horizontal, toolbarInset)
         }
@@ -1265,17 +1385,20 @@ private struct ProfileExplorer: View {
             HStack(alignment: .center, spacing: ProfileChrome.spacing) {
                 speedField("Фактическая")
                 Divider().frame(height: 58)
-                profileSpeedSigns
+                if profile.isCompositePreview { compositeWarningSummary }
+                else { profileSpeedSigns }
             }
             .padding(6)
             .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 12))
             detail
-            HStack(spacing: ProfileChrome.spacing) {
-                distanceToggle
-                clockToggle
-                trainTools
+            if !profile.isCompositePreview {
+                HStack(spacing: ProfileChrome.spacing) {
+                    distanceToggle
+                    clockToggle
+                    trainTools
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -1303,7 +1426,13 @@ private struct ProfileExplorer: View {
     }
 
     @ViewBuilder private var mismatchBanner: some View {
-        if legMismatch {
+        if profile.isCompositePreview {
+            Text("Составное плечо · км от начала плеча")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("profile.compositePreview")
+        } else if legMismatch {
             Text("Этот участок не совпадает с плечом поезда. Его можно оставить или сменить.")
                 .font(.caption.weight(.medium))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1367,7 +1496,8 @@ private struct ProfileExplorer: View {
         VStack(spacing: 6) {
             speedField("Фактическая")
             Divider()
-            profileSpeedSigns
+            if profile.isCompositePreview { compositeWarningSummary }
+            else { profileSpeedSigns }
         }
         .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1379,6 +1509,7 @@ private struct ProfileExplorer: View {
         let trainID: String
         let sectionID: String
         let revision: Int
+        let account: UUID?
     }
 
     private struct WarningSnapshot {
@@ -1388,8 +1519,13 @@ private struct ProfileExplorer: View {
 
     private var warningContext: WarningContext? {
         guard scenePhase == .active, auth.isAuthorized,
-              let routeID, let trainID, let version = profile.server?.version else { return nil }
-        return .init(routeID: routeID, trainID: trainID, sectionID: profile.id, revision: version)
+              let routeID, let trainID else { return nil }
+        if profile.isCompositePreview {
+            guard let compositeAccount, !profile.compositeSegments.isEmpty else { return nil }
+            return .init(routeID: routeID, trainID: trainID, sectionID: profile.id, revision: 0, account: compositeAccount)
+        }
+        guard let version = profile.server?.version else { return nil }
+        return .init(routeID: routeID, trainID: trainID, sectionID: profile.id, revision: version, account: noteScope?.account)
     }
 
     private var confirmedWarnings: [TrainTrackProfile.TemporarySpeedLimit]? {
@@ -1398,8 +1534,74 @@ private struct ProfileExplorer: View {
     }
 
     private var localWarningScope: ProfileLocalDU61Store.Scope? {
-        guard #available(iOS 17.0, *), auth.isAuthorized, scenePhase == .active, let noteScope else { return nil }
+        guard #available(iOS 17.0, *), auth.isAuthorized, scenePhase == .active else { return nil }
+        if profile.isCompositePreview {
+            guard let context = warningContext, let owner = warningOwner, let account = context.account,
+                  let id = UUID(uuidString: owner.id) else { return nil }
+            return .init(scope: .init(account: account, section: id),
+                         routeID: context.routeID, trainID: context.trainID, reversed: warningOwnerReversed)
+        }
+        guard let noteScope else { return nil }
         return .init(scope: noteScope, routeID: routeID, trainID: trainID, reversed: viewport.reversed)
+    }
+
+    private var warningOwner: TrainTrackProfile? {
+        guard profile.isCompositePreview else { return profile }
+        return profile.compositeSegments.first { $0.owner.id == warningOwnerID }?.owner
+    }
+
+    private var warningOwnerReversed: Bool {
+        guard profile.isCompositePreview,
+              let segment = profile.compositeSegments.first(where: { $0.owner.id == warningOwnerID })
+        else { return viewport.reversed }
+        return viewport.reversed != segment.ownerReversed
+    }
+
+    private var compositeWarningOwners: [TrainTrackProfile] {
+        var seen = Set<String>()
+        return profile.compositeSegments.compactMap { seen.insert($0.owner.id).inserted ? $0.owner : nil }
+    }
+
+    @MainActor private func reloadCompositeLocalWarnings(_ context: WarningContext?) async {
+        guard profile.isCompositePreview else { return }
+        guard #available(iOS 17.0, *), let context, let account = context.account,
+              let token = try? await IosViewModelHelper.shared.getAuthSessionHolder().currentToken(),
+              let identity = IOSProtectedProfileClient.Identity(accessToken: token),
+              UUID(uuidString: identity.userID) == account, !Task.isCancelled,
+              context == warningContext else {
+            if !Task.isCancelled, context == warningContext {
+                compositeLocalContext = nil
+                compositeLocalEntries = [:]
+            }
+            return
+        }
+        compositeLocalEntries = Dictionary(uniqueKeysWithValues: compositeWarningOwners.compactMap { owner in
+            guard let id = UUID(uuidString: owner.id),
+                  let scope = ProfileLocalDU61Store.Scope(scope: .init(account: account, section: id),
+                      routeID: context.routeID, trainID: context.trainID, reversed: false),
+                  let entries = try? localWarningStore.read(scope) else { return nil }
+            return (owner.id, entries)
+        })
+        compositeLocalContext = context
+    }
+
+    private var compositeLocalLimits: [TrainTrackProfile.TemporarySpeedLimit] {
+        guard compositeLocalContext != nil, compositeLocalContext == warningContext else { return [] }
+        return compositeWarningOwners.flatMap { owner in
+            (compositeLocalEntries[owner.id] ?? []).flatMap { entry -> [TrainTrackProfile.TemporarySpeedLimit] in
+                guard entry.kind == .speed, entry.isCurrent(for: owner), let speed = entry.speed,
+                      (1...200).contains(speed) else { return [] }
+                if let track = entry.track {
+                    guard ProfileDU61Draft.pathsOnBase(profile: owner, from: entry.fromAxis, to: entry.toAxis)
+                        .contains(track) else { return [] }
+                } else {
+                    guard owner.server?.permanentSpeedTrackRanges.isEmpty == true else { return [] }
+                }
+                let limit = TrainTrackProfile.TemporarySpeedLimit(sectionID: owner.id, sectionVersion: entry.version,
+                    track: entry.track ?? "", fromKm: entry.fromAxis, toKm: entry.toAxis, speedKmh: speed, direction: .both)
+                return ProfileCompositeWarningProjection.projectCompositeLimit(limit, profile: profile, allowUnnumberedLocal: entry.track == nil)
+            }
+        }
     }
 
     private var visibleLocalWarnings: [ProfileLocalDU61Store.Entry] {
@@ -1423,6 +1625,9 @@ private struct ProfileExplorer: View {
     }
 
     private var plottedSpeedWarnings: [ProfileWarningZone] {
+        if profile.isCompositePreview {
+            return compositeApplicableWarnings.map { .init(fromKm: $0.fromKm, toKm: $0.toKm, speed: $0.speedKmh) }
+        }
         let track = chosenSpeedTrack
         let assigned = referenceLimits.filter { $0.track == track && $0.direction.applies(reversed: viewport.reversed) }
             .map { ProfileWarningZone(fromKm: $0.fromKm, toKm: $0.toKm, speed: $0.speedKmh) }
@@ -1456,12 +1661,13 @@ private struct ProfileExplorer: View {
 
     @MainActor private func saveLocalWarning(_ entry: ProfileLocalDU61Store.Entry, scope: ProfileLocalDU61Store.Scope,
                                              editing: Bool) async -> Bool {
-        guard await isCurrentWarningAccount(scope), entry.isCurrent(for: profile) else { return false }
+        guard await isCurrentWarningAccount(scope), let owner = warningOwner, entry.isCurrent(for: owner) else { return false }
         do {
             localWarningEntries = try editing ? localWarningStore.replace(entry, in: scope)
                 : localWarningStore.add(entry, to: scope)
             localWarningReadScope = scope
             localWarningError = false
+            if profile.isCompositePreview { await reloadCompositeLocalWarnings(warningContext) }
             return true
         } catch { return false }
     }
@@ -1472,6 +1678,7 @@ private struct ProfileExplorer: View {
             localWarningEntries = try localWarningStore.remove(id, from: scope)
             localWarningReadScope = scope
             localWarningError = false
+            if profile.isCompositePreview { await reloadCompositeLocalWarnings(warningContext) }
         } catch { localWarningError = true }
     }
 
@@ -1482,7 +1689,10 @@ private struct ProfileExplorer: View {
             do {
                 let found = try await ProfileDU61Journal.shared.load(routeID: context.routeID, trainID: context.trainID,
                                                                     profile: profile) {
-                    try await IosViewModelHelper.shared.getAuthSessionHolder().currentToken()
+                    guard let token = try await IosViewModelHelper.shared.getAuthSessionHolder().currentToken(),
+                          let identity = IOSProtectedProfileClient.Identity(accessToken: token),
+                          context.account.map({ UUID(uuidString: identity.userID) == $0 }) ?? true else { return nil }
+                    return token
                 }
                 guard !Task.isCancelled, warningContext == context else { return }
                 warningSnapshot = .init(context: context, limits: found)
@@ -1495,6 +1705,10 @@ private struct ProfileExplorer: View {
     }
 
     private var availableSpeedTracks: [String] {
+        if profile.isCompositePreview, let segment = compositeSegment(at: speedReferenceKm) {
+            return segment.owner.manualSpeedTracks(at: compositeTrackPoint(segment, speedReferenceKm))
+                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        }
         let labels = profile.server?.permanentSpeedTrackRanges.flatMap(\.labels) ?? []
         return Set(labels).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
@@ -1503,7 +1717,149 @@ private struct ProfileExplorer: View {
         speedCategory ?? initialSpeedCategory
     }
 
-    private var chosenSpeedTrack: String? { speedTrack(at: speedReferenceKm, allowBaseFallback: true) }
+    private var chosenSpeedTrack: String? {
+        if profile.isCompositePreview {
+            return compositeSegment(at: speedReferenceKm).flatMap {
+                compositeTrack($0, atOwnerKm: compositeTrackPoint($0, speedReferenceKm))
+            }
+        }
+        return speedTrack(at: speedReferenceKm, allowBaseFallback: true)
+    }
+
+    private var manualTrackSelection: String? {
+        guard profile.isCompositePreview else { return speedTrack }
+        return compositeSegment(at: speedReferenceKm).flatMap { compositeTrackOverrides[$0.owner.id] }
+    }
+
+    private func selectTrack(_ label: String?) {
+        if profile.isCompositePreview {
+            if let segment = compositeSegment(at: speedReferenceKm) {
+                compositeTrackOverrides[segment.owner.id] = label
+            }
+        } else {
+            speedTrack = label
+            if let label, let number = Int(label), number > 0 { pathNumber = number }
+        }
+    }
+
+    private func compositeSegment(at km: Double) -> TrainTrackProfile.CompositeSegment? {
+        let segments = profile.compositeSegments
+        let point = viewport.reversed && km > 0 ? km.nextDown : km
+        return segments.first { $0.startKm <= point && point < $0.endKm }
+            ?? (point == segments.last?.endKm ? segments.last : nil)
+    }
+
+    private func compositeTrackPoint(_ segment: TrainTrackProfile.CompositeSegment, _ km: Double) -> Double {
+        // Use the range entered in travel direction at an exact boundary.
+        let point = segment.ownerKm(at: km)
+        let reversed = viewport.reversed != segment.ownerReversed
+        return max(0, min(segment.owner.lengthKm.nextDown, reversed ? point.nextDown : point))
+    }
+
+    private func compositeTrack(_ segment: TrainTrackProfile.CompositeSegment, atOwnerKm point: Double,
+                                useManualSelection: Bool = true) -> String? {
+        let owner = segment.owner
+        let labels = owner.manualSpeedTracks(at: point)
+        guard !labels.isEmpty, let server = owner.server,
+              let range = server.permanentSpeedTrackRanges.first(where: { $0.fromKm <= point && point < $0.toKm })
+        else { return nil }
+        if useManualSelection, let manual = compositeTrackOverrides[owner.id], labels.contains(manual) { return manual }
+        let rules = server.trackSelectionRanges.first {
+            $0.fromKm <= point && point < $0.toKm && Set($0.labels) == Set(labels)
+        }
+        guard let routing = compositeRouting[owner.id] else { return nil }
+        return IosProfileTrackResolver.shared.select(
+            axisKm: point, fromKm: range.fromKm, toKm: range.toKm, labels: labels,
+            baseTrack: nil, forwardDefaults: rules?.forwardDefaults ?? [:], reverseDefaults: rules?.reverseDefaults ?? [:],
+            signals: routing.signals, directions: routing.directions, trainNumber: trainNumber,
+            reversed: viewport.reversed != segment.ownerReversed, manual: nil
+        )
+    }
+
+    private var compositeApplicableWarnings: [TrainTrackProfile.TemporarySpeedLimit] {
+        let limits = (confirmedWarnings ?? []) + compositeLocalLimits
+        let now = Date()
+        return limits.filter { compositeWarningApplies($0, at: now) }
+    }
+
+    private func compositeWarningApplies(_ limit: TrainTrackProfile.TemporarySpeedLimit, at now: Date) -> Bool {
+        guard limit.direction.applies(reversed: viewport.reversed),
+              limit.activeFrom.map({ $0 <= now }) ?? true, limit.activeUntil.map({ now < $0 }) ?? true,
+              !profile.gaps.contains(where: { $0.lowerBound < limit.toKm && limit.fromKm < $0.upperBound })
+        else { return false }
+        let overlapping = profile.compositeSegments.filter {
+            $0.startKm + 0.000001 < limit.toKm && limit.fromKm + 0.000001 < $0.endKm
+        }
+        return !overlapping.isEmpty && overlapping.allSatisfy { compositeWarning(limit, matchesTrackOn: $0) }
+    }
+
+    private func compositeWarning(_ limit: TrainTrackProfile.TemporarySpeedLimit,
+                                  matchesTrackOn segment: TrainTrackProfile.CompositeSegment) -> Bool {
+        let a = segment.ownerKm(at: max(segment.startKm, limit.fromKm))
+        let b = segment.ownerKm(at: min(segment.endKm, limit.toKm))
+        let low = min(a, b), high = max(a, b)
+        guard let metadata = segment.owner.server, low < high else { return false }
+        if limit.track.isEmpty {
+            return ProfileCompositeWarningProjection.hasConfirmedTrack("", from: low, to: high,
+                profile: segment.owner, allowUnnumberedLocal: true)
+        }
+        var cuts: Set<Double> = [low, high]
+        func add(_ a: Double, _ b: Double) {
+            if low < a && a < high { cuts.insert(a) }
+            if low < b && b < high { cuts.insert(b) }
+        }
+        for item in metadata.trackSelectionRanges { add(item.fromKm, item.toKm) }
+        for item in metadata.permanentSpeedTrackRanges { add(item.fromKm, item.toKm) }
+        for item in metadata.trackDirectionRules { add(item.fromKm, item.toKm) }
+        let boundaries = cuts.sorted()
+        return zip(boundaries, boundaries.dropFirst()).allSatisfy {
+            compositeTrack(segment, atOwnerKm: ($0.0 + $0.1) / 2) == limit.track
+        }
+    }
+
+    private var compositeWarningSummary: some View {
+        let position = cursorKm ?? gps.state.position
+        let direction = viewport.reversed ? -1.0 : 1.0
+        let zones = position == nil ? [] : compositeApplicableWarnings
+        let occupied = position.flatMap { km in
+            zones.filter {
+                viewport.reversed ? $0.fromKm < km && km <= $0.toKm : $0.fromKm <= km && km < $0.toKm
+            }.map(\.speedKmh).min()
+        }
+        let upcoming = position.flatMap { km in
+            zones.compactMap { limit -> TrainTrackProfile.UpcomingSpeed? in
+                guard viewport.reversed ? limit.hasUpperEntry : limit.hasLowerEntry else { return nil }
+                let entry = viewport.reversed ? limit.toKm : limit.fromKm
+                let distance = direction * (entry - km)
+                guard distance > 0.000001 else { return nil }
+                return .init(axisKm: entry, distanceKm: distance, speedKmh: limit.speedKmh, isTemporary: true)
+            }.min { ($0.distanceKm, $0.speedKmh ?? Int.max) < ($1.distanceKm, $1.speedKmh ?? Int.max) }
+        }
+        return VStack(spacing: 4) {
+            Text("ДУ‑61 · справочно").font(.caption.weight(.semibold))
+            if occupied != nil || upcoming != nil {
+                HStack(spacing: 5) {
+                    if let occupied { speedSign(occupied, size: 39, isTemporary: true) }
+                    if let upcoming {
+                        if occupied != nil {
+                            Image(systemName: "arrow.right").font(.caption2).accessibilityHidden(true)
+                        }
+                        speedSign(upcoming.speedKmh, size: 39, isTemporary: true)
+                            .accessibilityIdentifier("profile.speed.upcoming")
+                    }
+                }
+            }
+            if let upcoming {
+                Text("Через " + upcoming.remainingDistanceLabel)
+                    .font(.caption2.weight(.semibold)).accessibilityIdentifier("profile.speed.distance")
+            } else if occupied == nil {
+                Text(position == nil ? "Нет позиции" : confirmedWarnings == nil ? "Журнал недоступен" : "Нет подтверждённых зон")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+    }
 
     private func speedTrack(at axisKm: Double, allowBaseFallback: Bool) -> String? {
         // At a boundary, use the span entered in the selected direction.
@@ -1820,7 +2176,9 @@ private struct ProfileExplorer: View {
                             Circle().fill(isOld ? DSColor.surface : markerColor)
                                 .overlay(Circle().strokeBorder(isOld ? markerColor : DSColor.surface, lineWidth: 2))
                                 .frame(width: 14, height: 14).position(head)
-                                .allowsHitTesting(false).accessibilityHidden(true)
+                                .allowsHitTesting(false)
+                                .accessibilityLabel(isOld ? "Последняя позиция по GPS" : "Позиция по GPS")
+                                .accessibilityIdentifier("profile.gps.marker")
                         }
                     }
                     if let displayedTrain {
@@ -2103,70 +2461,71 @@ private struct ProfileExplorer: View {
         }
     }
 
-    private var upperTools: some View {
+    @ViewBuilder private var upperTools: some View {
         HStack(spacing: ProfileChrome.spacing) {
-            if !availableSpeedTracks.isEmpty {
-                Menu {
-                    if speedTrack != nil {
-                        Button { speedTrack = nil } label: { Label("Автоматически", systemImage: "arrow.trianglehead.clockwise") }
-                    }
-                    ForEach(availableSpeedTracks, id: \.self) { track in
-                        Button {
-                            speedTrack = track
-                            if let number = Int(track), number > 0 { pathNumber = number }
-                        } label: {
-                            if chosenSpeedTrack == track { Label("Путь \(track)", systemImage: "checkmark") }
-                            else { Text("Путь \(track)") }
+                if !availableSpeedTracks.isEmpty {
+                    Menu {
+                        if manualTrackSelection != nil {
+                            Button { selectTrack(nil) } label: { Label("Автоматически", systemImage: "arrow.trianglehead.clockwise") }
                         }
+                        ForEach(availableSpeedTracks, id: \.self) { track in
+                            Button {
+                                selectTrack(track)
+                            } label: {
+                                if chosenSpeedTrack == track { Label("Путь \(track)", systemImage: "checkmark") }
+                                else { Text("Путь \(track)") }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(chosenSpeedTrack.map { "\($0) путь" } ?? "Путь").lineLimit(1)
+                            Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DSColor.accent)
+                        .padding(.horizontal, 8)
+                        .profileTile()
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(chosenSpeedTrack.map { "Путь \($0)" } ?? "Выбрать путь")
+                    .accessibilityIdentifier("profile.path")
+                } else if profile.isPreview {
+                    Menu {
+                        Picker("Путь", selection: $pathNumber) {
+                            Text("1 путь").tag(1)
+                            Text("2 путь").tag(2)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(pathNumber)")
+                            Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DSColor.accent)
+                        .profileTile(width: ProfileChrome.height)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(pathNumber) путь")
+                    .accessibilityIdentifier("profile.path")
+                }
+                Button {
+                    warningPath.removeAll()
+                    warningOwnerID = compositeSegment(at: speedReferenceKm)?.owner.id ?? compositeWarningOwners.first?.id
+                    toolSheet = .warnings
+                    if sourceProfile.isCompositePreview { liveVoice.loseFix() }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(chosenSpeedTrack.map { "\($0) путь" } ?? "Путь").lineLimit(1)
-                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DSColor.accent)
-                    .padding(.horizontal, 8)
-                    .profileTile()
+                    Text("ДУ‑61")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DSColor.accent)
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 8)
+                        .profileTile()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(chosenSpeedTrack.map { "Путь \($0)" } ?? "Выбрать путь")
-                .accessibilityIdentifier("profile.path")
-            } else if profile.isPreview {
-                Menu {
-                    Picker("Путь", selection: $pathNumber) {
-                        Text("1 путь").tag(1)
-                        Text("2 путь").tag(2)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("\(pathNumber)")
-                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DSColor.accent)
-                    .profileTile(width: ProfileChrome.height)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(pathNumber) путь")
-                .accessibilityIdentifier("profile.path")
-            }
-            Button {
-                warningPath.removeAll()
-                toolSheet = .warnings
-            } label: {
-                Text("ДУ‑61")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DSColor.accent)
-                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 8)
-                    .profileTile()
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("profile.warnings")
-            toolButton("Настройка голоса",
-                       icon: ProfileVoicePreferences.decode(voicePreferences).enabled ? "speaker.wave.2" : "speaker.slash",
-                       id: "profile.voice") { showVoiceSettings = true }
+                .accessibilityIdentifier("profile.warnings")
+                toolButton("Настройка голоса",
+                           icon: ProfileVoicePreferences.decode(voicePreferences).enabled ? "speaker.wave.2" : "speaker.slash",
+                           id: "profile.voice") { showVoiceSettings = true }
         }
     }
 
@@ -2270,6 +2629,7 @@ private struct ProfileExplorer: View {
         toolButton("Сменить направление", icon: "arrow.left.arrow.right", id: "profile.direction",
                    active: viewport.reversed) {
             speedTrack = nil
+            compositeTrackOverrides.removeAll()
             viewport.reverse()
             if followsTrain, let position = gps.state.position { moveToGPS(position) }
         }
@@ -2285,10 +2645,19 @@ private struct ProfileExplorer: View {
     }
 
     private var warningsSheet: some View {
-        let options = ProfileDU61Draft.Place.options(profile: profile, reversed: viewport.reversed)
-        let hasMileage = ProfileMileageInput(profile: profile).usesRailwayMileage
+        let owner = warningOwner
+        let options = owner.map { ProfileDU61Draft.Place.options(profile: $0, reversed: warningOwnerReversed) } ?? []
+        let hasMileage = owner.map { ProfileMileageInput(profile: $0).usesRailwayMileage } ?? false
         return NavigationStack(path: $warningPath) {
             List {
+                if profile.isCompositePreview {
+                    Picker("Участок для добавления и правки", selection: $warningOwnerID) {
+                        ForEach(compositeWarningOwners) { item in
+                            Text(item.section).tag(Optional(item.id))
+                        }
+                    }
+                    .accessibilityIdentifier("profile.du61.owner")
+                }
                 if localWarningScope != nil, hasMileage, !options.isEmpty {
                     NavigationLink(value: WarningDestination.choosePlace(editing: nil)) {
                         Label("Добавить предупреждение", systemImage: "plus.circle.fill")
@@ -2326,7 +2695,7 @@ private struct ProfileExplorer: View {
                                 Text("\(du61Picket(warning.begin)) — \(du61Picket(warning.end))")
                                     .font(.caption).foregroundStyle(.secondary)
                                 if !warning.note.isEmpty { Text(warning.note).font(.footnote) }
-                                if !warning.isCurrent(for: profile) {
+                                if owner.map({ warning.isCurrent(for: $0) }) != true {
                                     Text("Профиль обновился. Уточните место предупреждения.")
                                         .font(.footnote).foregroundStyle(DSColor.warning)
                                 }
@@ -2379,8 +2748,10 @@ private struct ProfileExplorer: View {
                     .navigationBarTitleDisplayMode(.inline)
                 case let .editor(place, editing):
                     let existing = editing.flatMap { id in visibleLocalWarnings.first { $0.id == id } }
-                    if let scope = localWarningScope, editing == nil || existing != nil {
-                        ProfileDU61Editor(profile: profile, place: place, defaultTrack: chosenSpeedTrack,
+                    if let scope = localWarningScope, let owner, editing == nil || existing != nil {
+                        let suggestedTrack = !profile.isCompositePreview ? chosenSpeedTrack
+                            : compositeSegment(at: speedReferenceKm)?.owner.id == owner.id ? chosenSpeedTrack : nil
+                        ProfileDU61Editor(profile: owner, place: place, defaultTrack: suggestedTrack,
                                           existing: existing, onSaved: { warningPath.removeAll() }) {
                             await saveLocalWarning($0, scope: scope, editing: editing != nil)
                         }
@@ -2394,8 +2765,9 @@ private struct ProfileExplorer: View {
     }
 
     private func warningDestination(for warning: ProfileLocalDU61Store.Entry) -> WarningDestination {
-        let forward = ProfileDU61Draft.Place.options(profile: profile, reversed: false)
-        let reverse = ProfileDU61Draft.Place.options(profile: profile, reversed: true)
+        guard let owner = warningOwner else { return .choosePlace(editing: warning.id) }
+        let forward = ProfileDU61Draft.Place.options(profile: owner, reversed: false)
+        let reverse = ProfileDU61Draft.Place.options(profile: owner, reversed: true)
         let matches = (forward + reverse).filter { $0.name == warning.place }
         let narrowed = matches.filter { $0.span.contains(warning.fromAxis) && $0.span.contains(warning.toAxis) }
         let unique = Set(narrowed.map(\.span)).count == 1 ? narrowed.first : nil
@@ -2470,6 +2842,7 @@ private struct ProfileExplorer: View {
         if measuring {
             measurement.add(value)
         } else {
+            if sourceProfile.isCompositePreview { stopFollowingTrain() }
             cursorKm = value
             if let note = sectionNotes.min(by: { abs($0.km - value) < abs($1.km - value) }),
                abs(note.km - value) < max(0.04, viewport.span * 0.013) {

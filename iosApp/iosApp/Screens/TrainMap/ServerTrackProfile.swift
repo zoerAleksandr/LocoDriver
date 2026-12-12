@@ -1,4 +1,5 @@
 import Foundation
+import ComposeApp
 
 /// Converts the verified, decrypted SectionResponse from the Android-compatible catalog API.
 /// Keep the transport separate: possession of a catalog entry does not authorize details.
@@ -64,9 +65,13 @@ enum ServerTrackProfile {
         guard length.isFinite, (0.001...2_000).contains(length), !name.isEmpty else { throw Failure.invalidPayload }
         let base = try heightSeries(wire.elements, length: length)
         var variants: [String: TrainTrackProfile.HeightSeries] = [:]
-        for (key, value) in (wire.profileVariants ?? [:]) {
-            guard variants.count < 64 else { throw Failure.invalidPayload }
-            variants[key] = try heightSeries(value.elements, length: length)
+        // Old optional variants can extend past a newer published base axis.
+        // Never clip or reuse their grades on an incompatible axis. A valid
+        // base profile must remain available when just an alternative is bad.
+        for (key, value) in (wire.profileVariants ?? [:]).sorted(by: { $0.key < $1.key }).prefix(64) {
+            if let series = try? heightSeries(value.elements, length: length) {
+                variants[key] = series
+            }
         }
         let stations = wire.stations.prefix(5_000)
             .filter { $0.km.isFinite && (0...length).contains($0.km) && !$0.name.isEmpty }
@@ -117,6 +122,37 @@ enum ServerTrackProfile {
         }
         return .init(id: id.uuidString.lowercased(), section: String(name.prefix(256)), lengthKm: length,
                      runs: base.runs, gaps: base.gaps, stations: stations, objects: objects, server: server)
+    }
+
+    static func compositePreview(_ source: SectionProfile) throws -> TrainTrackProfile {
+        let length = source.lengthKm
+        let series = try heightSeries(source.elements.map {
+            .init(startKm: $0.startKm, endKm: $0.endKm, gradePermille: $0.gradePermille, noData: $0.noData)
+        }, length: length)
+        var objects: [TrainTrackProfile.TrackObject] = []
+        func add(_ km: Double, _ name: String, _ kind: TrainTrackProfile.TrackObject.Kind, _ track: String?, _ direction: Int?) {
+            guard (0...length).contains(km) else { return }
+            objects.append(.init(id: objects.count, kind: kind, km: km,
+                                 name: name.isEmpty ? kind.title : name, track: track, direction: direction))
+        }
+        for item in source.signals {
+            add(item.km, item.label, .signal, item.track == .even ? "E" : "O", Int(item.facing))
+        }
+        for item in source.crossings {
+            add(item.km, item.label, .crossing, item.track == .even ? "E" : item.track == .odd ? "O" : nil, nil)
+        }
+        for item in source.brakeTests {
+            add(item.km, item.label, .brakeTest, nil,
+                item.direction == .forward ? 1 : item.direction == .reverse ? -1 : nil)
+        }
+        // Station at a surveyed seam may be within tolerance on both owners. Prefer a single label at each point.
+        var seenStationPositions = Set<Double>()
+        let stations = source.stations.compactMap { item -> TrainTrackProfile.Station? in
+            guard (0...length).contains(item.km), seenStationPositions.insert(item.km).inserted else { return nil }
+            return .init(name: item.name, km: item.km)
+        }
+        return .init(id: source.id, section: source.name, lengthKm: length, runs: series.runs, gaps: series.gaps,
+                     stations: stations, objects: objects.sorted { $0.km < $1.km }, isCompositePreview: true)
     }
 
     private static func trackSelectionIsValid(_ data: TrackSelectionWire, length: Double) -> Bool {

@@ -135,6 +135,8 @@ enum AppRoute: Hashable {
     case dataPrivacy
     case trackHistory
     case trainMap(trainId: String?)
+    case brakeCertificate(routeID: String?, trainID: String?)
+    case brakeHolding(routeID: String?, trainID: String?)
     // §19 Покупки (только через гейт — AppRouter.showPurchases)
     case purchases
 
@@ -164,6 +166,8 @@ enum AppRoute: Hashable {
         case .dataPrivacy: return "Данные и конфиденциальность"
         case .trackHistory: return "Мои треки"
         case .trainMap: return "Карта"
+        case .brakeCertificate: return "Справка ВУ-45"
+        case .brakeHolding: return "Закрепление поезда"
         case .purchases: return "Машинист Pro"
         }
     }
@@ -193,6 +197,8 @@ enum AppRoute: Hashable {
         case .dataPrivacy: return "§17.7"
         case .trackHistory: return "§17.8"
         case .trainMap: return "§6.9"
+        case .brakeCertificate: return "§26"
+        case .brakeHolding: return "§27"
         case .purchases: return "§19"
         }
     }

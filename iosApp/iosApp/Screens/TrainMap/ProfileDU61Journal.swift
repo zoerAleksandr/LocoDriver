@@ -1,5 +1,5 @@
-import Foundation
 import CryptoKit
+import Foundation
 
 /// Read-only bridge to the existing signed-in train journal. This is a manual
 /// profile reference, not a live train-position or operational speed source.
@@ -45,17 +45,28 @@ actor ProfileDU61Journal {
     private struct Scope {
         let routeID: UUID
         let trainID: String
-        let sectionID: UUID
-        let sectionVersion: Int
+        let owners: [UUID: TrainTrackProfile]
 
         init(routeID: String, trainID: String, profile: TrainTrackProfile) throws {
-            guard let route = UUID(uuidString: routeID), let section = UUID(uuidString: profile.id),
-                  !trainID.isEmpty, trainID.utf8.count <= 100,
-                  let version = profile.server?.version, version >= 0 else { throw Failure.invalidScope }
+            guard let route = UUID(uuidString: routeID), !trainID.isEmpty, trainID.utf8.count <= 100 else {
+                throw Failure.invalidScope
+            }
+            let candidates = profile.compositeSegments.isEmpty ? [profile] : profile.compositeSegments.map(\.owner)
+            guard (1...192).contains(candidates.count) else { throw Failure.invalidScope }
+            var owners: [UUID: TrainTrackProfile] = [:]
+            for owner in candidates {
+                guard let id = UUID(uuidString: owner.id), let metadata = owner.server, metadata.version >= 0 else {
+                    throw Failure.invalidScope
+                }
+                if let prior = owners[id]?.server, prior.version != metadata.version || prior.axisHash != metadata.axisHash {
+                    throw Failure.invalidScope
+                }
+                owners[id] = owner
+            }
+            guard owners.count <= 8 else { throw Failure.invalidScope }
             self.routeID = route
             self.trainID = trainID
-            self.sectionID = section
-            self.sectionVersion = version
+            self.owners = owners
         }
     }
 
@@ -109,10 +120,15 @@ actor ProfileDU61Journal {
             for row in page.passes {
                 // Refuse to use data from an API that ignored the route filter.
                 guard row.routeId == scope.routeID else { throw Failure.incomplete }
-                guard row.trainId == scope.trainID, UUID(uuidString: row.sectionId) == scope.sectionID else { continue }
+                guard row.trainId == scope.trainID, let sectionID = UUID(uuidString: row.sectionId),
+                      let owner = scope.owners[sectionID] else { continue }
                 guard warningIDs.insert(row.warningId).inserted else { throw Failure.incomplete }
-                if let limit = Self.project(row, scope: scope, profile: profile) {
-                    results.append(limit)
+                if let limit = Self.project(row, profile: owner) {
+                    if profile.compositeSegments.isEmpty {
+                        results.append(limit)
+                    } else {
+                        results.append(contentsOf: ProfileCompositeWarningProjection.projectCompositeLimit(limit, profile: profile))
+                    }
                 }
             }
             guard let next = page.nextCursor else { return results }
@@ -157,7 +173,7 @@ actor ProfileDU61Journal {
         return try JSONDecoder().decode(Page.self, from: data)
     }
 
-    private static func project(_ row: Wire, scope: Scope, profile: TrainTrackProfile) -> TrainTrackProfile.TemporarySpeedLimit? {
+    private static func project(_ row: Wire, profile: TrainTrackProfile) -> TrainTrackProfile.TemporarySpeedLimit? {
         guard row.kind == "speed", !row.isDeleted, row.exitAt == nil,
               let track = row.trackLabel, (1...64).contains(track.utf8.count),
               let speed = row.limitKmh, (1...200).contains(speed),
@@ -177,20 +193,13 @@ actor ProfileDU61Journal {
         guard upper > lower, lower >= 0, upper <= profile.lengthKm,
               abs(lower - min(row.startRelKm, row.endRelKm)) <= 0.001,
               abs(upper - max(row.startRelKm, row.endRelKm)) <= 0.001,
-              !metadata.permanentSpeedUnavailableRanges.contains(where: {
-                  $0.fromKm <= upper && lower <= $0.toKm
-              }) else { return nil }
-        let boundaries = Array(Set([lower, upper] + metadata.permanentSpeedTrackRanges.flatMap {
-            [$0.fromKm, $0.toKm].filter { lower < $0 && $0 < upper }
-        })).sorted()
-        guard zip(boundaries, boundaries.dropFirst()).allSatisfy({
-            profile.manualSpeedTracks(at: ($0 + $1) / 2).contains(track)
-        }) else { return nil }
+              ProfileCompositeWarningProjection.hasConfirmedTrack(track, from: lower, to: upper, profile: profile)
+        else { return nil }
 
         // Journal "dir" means direction of recorded passage, not a speed-zone
         // applicability flag. A scoped Android warning applies on this track in
         // either manual browsing direction. Completed passes are excluded above.
-        return .init(sectionID: profile.id, sectionVersion: scope.sectionVersion,
+        return .init(sectionID: profile.id, sectionVersion: metadata.version,
                      track: track, fromKm: lower, toKm: upper, speedKmh: speed, direction: .both)
     }
 }

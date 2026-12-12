@@ -50,6 +50,28 @@ class ProfileVoiceRuntimeTest {
         assertEquals(WarnPhrases.crossing(200).keys, next(10_000)?.keys)
     }
 
+    @Test fun sameWarningDoesNotRepeatAtOwnerSeam() {
+        val zone = assertNotNull(voice.warning("stable-owner-zone", "section", 2.2, 2.4, "speed", 40, ""))
+        fix(1.95, 1000, zones = listOf(zone), length = 0)
+        assertEquals(zone.warning.spokenPhrase(250).keys, next(1000)?.keys)
+        fix(2.05, 2000, zones = listOf(zone), length = 0)
+        assertNull(next(2000))
+        fix(2.22, 3000, zones = listOf(zone), length = 0)
+        assertEquals(zone.warning.spokenEnterPhrase().keys, next(3000)?.keys)
+        fix(2.50, 4000, zones = emptyList(), length = 0)
+        assertNull(next(4000))
+    }
+
+    @Test fun lostWarningIsNotReplayedWhenFixReturns() {
+        val zone = assertNotNull(voice.warning("removed", "section", 2.2, 2.4, "speed", 40, ""))
+        fix(2.25, 1000, zones = listOf(zone), length = 0)
+        assertNotNull(voice.poll(1000))  // Start saying the entry, then lose the fix.
+        voice.suspendFix(false)
+        fix(2.26, 2000, zones = emptyList(), length = 0)
+        fix(2.27, 4500, zones = emptyList(), length = 0)
+        assertNull(next(4500))
+    }
+
     @Test fun warningExitWaitsForTailAndWinsBeforeNoMore() {
         val zone = assertNotNull(voice.warning("only", "section", 2.0, 2.2, "speed", 40, ""))
         fix(1.8, 1000, zones = listOf(zone))

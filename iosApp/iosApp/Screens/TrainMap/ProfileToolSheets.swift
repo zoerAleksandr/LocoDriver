@@ -422,6 +422,7 @@ struct ProfileVoicePreferences: Codable, Equatable {
 }
 
 struct ProfileVoicePanel: View {
+    var du61Only = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(ProfileVoicePreferences.storageKey) private var storedSettings = Data()
@@ -451,7 +452,7 @@ struct ProfileVoicePanel: View {
                 }
 
                 Section("Категории") {
-                    ForEach(Preferences.Category.allCases) { category in
+                    ForEach(du61Only ? [.du61] : Preferences.Category.allCases) { category in
                         NavigationLink {
                             ProfileVoiceCategoryView(category: category, preferences: preferences)
                         } label: {
@@ -477,7 +478,9 @@ struct ProfileVoicePanel: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 } footer: {
-                    Text("В поездке Вера озвучивает включённые категории, пока открыт профиль и GPS подтверждает движение по участку. Оповещения справочные.")
+                    Text(du61Only
+                         ? "На составном плече Вера озвучивает ДУ‑61 только при подтверждённом движении по однозначно определённому пути. Оповещения справочные."
+                         : "В поездке Вера озвучивает включённые категории, пока открыт профиль и GPS подтверждает движение по участку. Оповещения справочные.")
                 }
             }
             .navigationTitle("Настройка голоса")
