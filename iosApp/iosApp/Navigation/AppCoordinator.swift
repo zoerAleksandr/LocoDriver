@@ -18,6 +18,12 @@ struct AppCoordinator: View {
     @ObservedObject private var purchases = PurchasesViewModelWrapper.shared
     /// Вкладка создаётся при первом открытии (не грузим VM всех вкладок на старте).
     @State private var loadedTabs: Set<AppTab> = []
+    @State private var visibleTabBarHeight: CGFloat = 70
+
+    private var bottomFeedbackPadding: CGFloat {
+        guard router.paths[router.selectedTab]?.isEmpty != false else { return 96 }
+        return visibleTabBarHeight + DSBottomFeedbackPlacement.gapAboveBar
+    }
 
     var body: some View {
         ZStack {
@@ -60,7 +66,10 @@ struct AppCoordinator: View {
             Button("Войти") { router.showProfile() }
             Button("Отмена", role: .cancel) {}
         }
-        .dsToastHost()
+        .onPreferenceChange(VisibleTabBarHeight.self) { height in
+            if height > 0 { visibleTabBarHeight = height }
+        }
+        .dsToastHost(bottomPadding: bottomFeedbackPadding)
         // Гейт «+» (§3.4). Отдельный фоновый носитель — чтобы не делить view с алертом выше.
         .background(newRouteGateAlertHost)
         // §19.5–19.6: глобальные диалоги на любом экране; §19.1a — лимит пачки.
@@ -97,7 +106,7 @@ struct AppCoordinator: View {
                     Spacer()
                     DSSnackbar(text: text)
                         .padding(.horizontal, DSMetrics.screenPadX)
-                        .padding(.bottom, 96)
+                        .padding(.bottom, bottomFeedbackPadding)
                 }
             }
         }
@@ -142,6 +151,14 @@ struct AppCoordinator: View {
                         onAdd: { router.startNewRoute() }
                     )
                     .padding(.bottom, 4)
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: VisibleTabBarHeight.self,
+                                value: router.selectedTab == tab ? proxy.size.height : 0
+                            )
+                        }
+                    }
                 }
                 // Root tabs have no inline keyboard. Sheet and pushed forms manage their own.
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -160,5 +177,14 @@ struct AppCoordinator: View {
         case .settings: SettingsView()
         case .profile: ProfileView()
         }
+    }
+}
+
+
+private struct VisibleTabBarHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }

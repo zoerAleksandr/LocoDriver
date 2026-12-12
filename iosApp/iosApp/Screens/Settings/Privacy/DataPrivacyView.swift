@@ -52,6 +52,15 @@ struct DataPrivacyView: View {
                 SettingsHint("• \(point)")
             }
             SettingsHint(TrackPrivacyTexts.noConsentNote)
+            Button {
+                AppRouter.shared.show(.trainAutoRecord(trainID: nil, settingsOnly: true))
+            } label: {
+                Label("Настроить автозапись", systemImage: "slider.horizontal.3")
+            }
+            .font(DSFont.sans(15, .semibold))
+            .foregroundColor(DSColor.accent)
+            .padding(.leading, DSMetrics.groupHeadPadX)
+            .padding(.top, 8)
         }
     }
 
@@ -106,14 +115,14 @@ struct DataPrivacyView: View {
     }
 }
 
-/// Тексты согласий (§6.9, дословно; совпадают с Android `TrackConsentTexts`).
+/// Согласия (§6.9): основной текст совпадает с Android, примечание описывает отдельные опции iOS.
 private enum TrackPrivacyTexts {
     static let body = "Когда включен режим «Автозапись», приложение записывает ваш путь: время, положение и скорость в точках следования. Это нужно, чтобы вы могли открыть пройденный путь на карте, посмотреть скорость и историю поездок."
     static let points = [
         "Треки хранятся на вашем устройстве и в зашифрованном виде на сервере LocoDriver. Доступ к ним только у вас, администраторы приложения их не видят.",
         "Срок хранения — 180 дней. Избранные треки, отмеченные звездой в разделе «Мои треки», не удаляются автоматически.",
     ]
-    static let noConsentNote = "Без согласия режим «Автозапись» продолжит записывать стоянки и отправления поезда, но путь не сохранится."
+    static let noConsentNote = "Без согласия можно отдельно записывать прибытия и отправления поезда. Трек при этом не сохранится."
     static let altNote = "Передаются километр пути и высота, а также места, где пропадает GPS (участки карты около 250 м) — без вашего имени и без точного времени. Помогает строить профиль пути для режимных карт и общую карту мест без GPS."
     static let altReconfirmNote = "Вы согласились на передачу только высот. Места потери GPS не передаются, пока вы не подтвердите новые условия."
     static let altReconfirmButton = "Подтвердить новые условия"

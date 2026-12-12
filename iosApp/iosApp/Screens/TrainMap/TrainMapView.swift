@@ -42,6 +42,9 @@ struct TrainMapView: View {
     @State private var planSpeed: Double?
 
     private var selectedTrainID: String? { selectedID ?? trainId }
+    private var profileContextIsLoading: Bool {
+        selectionIsLoading || (selectedTrainID != nil && profileContext == nil)
+    }
     private var currentFix: TrainMapLocationFix? {
         [locationFinder.fix, autoRecord.latestFix].compactMap { $0 }.max { $0.timestamp < $1.timestamp }
     }
@@ -228,8 +231,7 @@ struct TrainMapView: View {
                 instruments: profileInstruments,
                 trainNumber: profileContext?.trainNumber,
                 trainLeg: profileContext?.leg,
-                awaitingTrainContext: selectionIsLoading || ((selectedID ?? trainId) != nil && profileContext == nil),
-                hasMapRoute: homeRouteID != nil,
+                awaitingTrainContext: profileContextIsLoading,
                 loadGraphPath: isUITest ? nil : fetchGraphPath
             )
         }
@@ -406,6 +408,7 @@ struct TrainMapView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(profileContextIsLoading)
             .accessibilityIdentifier("trainMap.profile")
         }
         .padding(.horizontal, DSMetrics.screenPadX)

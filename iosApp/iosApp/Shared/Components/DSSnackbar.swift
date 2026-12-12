@@ -6,6 +6,11 @@ struct DSSnackbarItem: Identifiable, Equatable {
     let text: String
 }
 
+/// The tab-bar safe-area inset is already applied to root screen content.
+enum DSBottomFeedbackPlacement {
+    static let gapAboveBar: CGFloat = 8
+}
+
 /// Snackbar — короткое сообщение внизу экрана (§24: transient UI).
 struct DSSnackbar: View {
     let text: String

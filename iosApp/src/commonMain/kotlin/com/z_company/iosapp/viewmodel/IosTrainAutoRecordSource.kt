@@ -1,10 +1,12 @@
 package com.z_company.iosapp.viewmodel
 
 import com.z_company.core.ResultState
+import com.z_company.domain.autorecord.AutoRecordOutputs
 import com.z_company.domain.autorecord.AutoTrainWriter
 import com.z_company.domain.autorecord.IosAutoRecordMotion
 import com.z_company.domain.autorecord.RecordTargetResolver
 import com.z_company.domain.autorecord.StopEvent
+import com.z_company.domain.autorecord.TrainOrdering
 import com.z_company.domain.entities.route.Train
 import com.z_company.domain.entities.route.Station
 import com.z_company.domain.entities.setting.ServicePhase
@@ -28,7 +30,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-data class IosAutoRecordState(val trainId: String?, val savesTrack: Boolean, val expiresAt: Long)
+data class IosAutoRecordState(val trainId: String?, val savesTrack: Boolean, val recordsStations: Boolean, val expiresAt: Long)
 data class IosAutoRecordFixResult(
     val accepted: Boolean = false,
     val trackChanged: Boolean = false,
@@ -49,8 +51,8 @@ class IosTrainAutoRecordSource(
 ) {
     private val lock = Mutex()
     private val writer = TrackWriter(tracks)
-    private data class Run(val token: String, var target: String, val expires: Long,
-                           val motion: IosAutoRecordMotion, var terminal: Boolean)
+    private data class Run(val token: String, val target: String, val expires: Long,
+                           val motion: IosAutoRecordMotion, val terminal: Boolean, val outputs: AutoRecordOutputs)
     private var run: Run? = null
     private data class Editor(
         val owner: Any,
@@ -88,16 +90,16 @@ class IosTrainAutoRecordSource(
     }
 
     fun savesTracks(): Boolean = consent.localConsent()
-    fun consentDecided(): Boolean = consent.hasDecided()
     // Local consent only. Existing sync policy independently checks eligibility/authentication before upload.
     fun setTrackConsent(enabled: Boolean) = consent.setConsent(enabled)
 
+    private suspend fun activeRoute(now: Long): Pair<String, List<Train>>? =
+        routes.getListRoutes().findCurrentRoute(now, settings.getUserSetting())
+            ?.takeUnless { it.basicData.isDeleted }
+            ?.let { it.basicData.id to it.trains }
+
     private fun resolver(now: Long) = RecordTargetResolver(
-        currentRoute = {
-            routes.getListRoutes().findCurrentRoute(now, settings.getUserSetting())
-                ?.takeUnless { it.basicData.isDeleted }
-                ?.let { it.basicData.id to it.trains }
-        },
+        currentRoute = { activeRoute(now) },
         createTrain = {
             check(trains.saveTrain(it).first { value -> value !is ResultState.Loading } is ResultState.Success)
         },
@@ -110,15 +112,26 @@ class IosTrainAutoRecordSource(
             } }
 
     @Throws(Exception::class)
-    suspend fun begin(token: String, requestedTrain: String?, now: Long, expiresAt: Long): IosAutoRecordState? =
+    suspend fun begin(token: String, requestedTrain: String?, now: Long, expiresAt: Long,
+                      saveTrack: Boolean, recordStations: Boolean): IosAutoRecordState? =
         withContext(Dispatchers.Default) {
             lock.withLock {
                 if (expiresAt <= now || expiresAt - now > MAX_DURATION) return@withLock null
-                val id = requestedTrain?.takeIf(String::isNotBlank) ?: resolver(now).resolve(null)
+                val trackAllowed = saveTrack && consent.localConsent()
+                if (!trackAllowed && !recordStations) return@withLock null
+                val id = when {
+                    // null means choose the current train; empty means explicitly keep a standalone track.
+                    requestedTrain != null -> requestedTrain
+                    recordStations -> resolver(now).resolve(null)
+                    else -> TrainOrdering.pickAutoTarget(activeRoute(now)?.second.orEmpty())?.trainId ?: NO_TRAIN_ID
+                }
                 val train = if (id.isEmpty()) null else validatedTrain(id) ?: return@withLock null
+                val outputs = AutoRecordOutputs(saveTrack, recordStations && train != null)
+                if (!outputs.track(consent.localConsent()) && !outputs.stations(train != null)) return@withLock null
                 writer.reset()
-                run = Run(token, id, expiresAt, IosAutoRecordMotion(), train?.let(AutoTrainWriter::hasTerminalArrival) == true)
-                IosAutoRecordState(id.ifBlank { null }, consent.localConsent(), expiresAt)
+                run = Run(token, id, expiresAt, IosAutoRecordMotion(), train?.let(AutoTrainWriter::hasTerminalArrival) == true, outputs)
+                IosAutoRecordState(id.ifBlank { null }, outputs.track(consent.localConsent()),
+                    outputs.stations(train != null), expiresAt)
             }
         }
 
@@ -145,16 +158,15 @@ class IosTrainAutoRecordSource(
                     now, bearing.takeIf { it in 0f..360f },
                 ) ?: return@withLock IosAutoRecordFixResult()
                 val event = accepted.event
-                if (active.target.isBlank() && event != null) active.target = resolver(now).resolve(null)
                 // Never use a different explicit train when the original target is deleted.
                 val train = active.target.takeIf(String::isNotBlank)?.let { validatedTrain(it) ?: return@withLock finish("removed") }
-                if (train != null && !active.terminal && AutoTrainWriter.hasTerminalArrival(train)) {
+                if (active.outputs.stations(train != null) && train != null && !active.terminal && AutoTrainWriter.hasTerminalArrival(train)) {
                     return@withLock finish("arrived")
                 }
-                val wroteTrack = writer.onPoint(active.target, accepted.point, consent.localConsent(), held = accepted.held)
+                val wroteTrack = writer.onPoint(active.target, accepted.point, active.outputs.track(consent.localConsent()), held = accepted.held)
                 var wroteStation = false
                 var arrived = false
-                if (event != null && train != null) {
+                if (event != null && train != null && active.outputs.stations(true)) {
                     val stations = directory.stations()
                     val phase = train.servicePhase?.let { stored ->
                         directory.resolve(settings.getUserSetting().servicePhases.firstOrNull { it.id == stored.id } ?: stored)

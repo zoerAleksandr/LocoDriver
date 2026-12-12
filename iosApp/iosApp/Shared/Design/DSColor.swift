@@ -33,6 +33,9 @@ enum DSColor {
     static let accentSoft   = dynamic(light: (0x00A0F5, 0.10), dark: (0x33BFFF, 0.16))
     static let accentHover  = dynamic(light: 0x0091D9, dark: 0x5ECFFF)
 
+    // Индикатор активной записи: белая подпись и точка в обеих темах.
+    static let recordingFill = dynamic(light: 0x106D42, dark: 0x16814D)
+
     // CTA (тёмная кнопка действия)
     static let cta          = dynamic(light: 0x0A0E14, dark: 0xF5F5F5)
     static let ctaInk       = dynamic(light: 0xFFFFFF, dark: 0x0A0E14)

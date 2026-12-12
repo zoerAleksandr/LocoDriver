@@ -26,6 +26,7 @@ final class ToastCenter: ObservableObject {
 
 private struct DSToastHost: ViewModifier {
     @ObservedObject private var center = ToastCenter.shared
+    let bottomPadding: CGFloat
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .bottom) {
@@ -40,7 +41,7 @@ private struct DSToastHost: ViewModifier {
                     .clipShape(Capsule())
                     .dsShadow(.sm)
                     .padding(.horizontal, DSMetrics.screenPadX)
-                    .padding(.bottom, 96)
+                    .padding(.bottom, bottomPadding)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
@@ -51,5 +52,5 @@ private struct DSToastHost: ViewModifier {
 
 extension View {
     /// Подключается один раз в корне приложения (`AppCoordinator`).
-    func dsToastHost() -> some View { modifier(DSToastHost()) }
+    func dsToastHost(bottomPadding: CGFloat) -> some View { modifier(DSToastHost(bottomPadding: bottomPadding)) }
 }

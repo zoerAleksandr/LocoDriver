@@ -17,11 +17,10 @@ struct HomeLiveSection: View {
         switch live.kind {
         case "current":
             VStack(alignment: .leading, spacing: 0) {
-                sectionHeader("Текущий маршрут")
+                HomeCurrentRouteHeader(isReorderMode: isReorderMode) { onOpenRoute(live.basicId) }
                 if !isReorderMode {
-                    TrainMapAutoRecordControl(trainID: nil)
-                        .padding(.horizontal, DSMetrics.screenPadX)
-                        .padding(.bottom, 8)
+                    TrainMapAutoRecordStatus()
+                        .padding(.horizontal, 4)
                 }
                 HomeCurrentTiles(
                     live: live,
@@ -63,6 +62,37 @@ struct HomeLiveSection: View {
         }
         .buttonStyle(.plain)
         .padding(.top, DSSpacing.sm)
+    }
+}
+
+/// The route title and recording button are separate touch targets.
+struct HomeCurrentRouteHeader: View {
+    let isReorderMode: Bool
+    let openRoute: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        layout {
+            Button(action: openRoute) {
+                Text("Текущий маршрут")
+                    .dsTextStyle(.sectionH2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isReorderMode)
+            .accessibilityAddTraits(.isHeader)
+            if !isReorderMode {
+                TrainMapAutoRecordControl(trainID: nil, showsDetails: false)
+            }
+        }
+        .padding(.top, 22 + DSSpacing.sm)
+        .padding(.horizontal, 4)
+        .padding(.bottom, 12)
     }
 }
 

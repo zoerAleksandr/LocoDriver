@@ -240,7 +240,6 @@ struct TrackProfileView: View {
     var trainNumber: String? = nil
     var trainLeg: TrainLeg? = nil
     var awaitingTrainContext = false
-    var hasMapRoute = false
     var loadGraphPath: ((TrainLeg) async throws -> [EdgeTraversal]?)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var showEmptyLength = false
@@ -300,20 +299,22 @@ struct TrackProfileView: View {
         return verifiedSession != nil && completedCatalog == catalogRequest ? catalog : .loading
     }
 
-    private var remembersStandaloneSection: Bool { trainID == nil && routeID == nil && !hasMapRoute && !awaitingTrainContext }
-
     private var restoreRequest: RestoreRequest? {
-        guard scenePhase == .active, !showSections, !awaitingTrainContext,
-              serverProfile == nil, selectedID == nil,
+        guard scenePhase == .active, !showSections, serverProfile == nil, selectedID == nil,
               let verifiedSession, completedCatalog == catalogRequest,
               case let .ready(items) = catalog else { return nil }
-        if let trainLeg {
-            return .init(catalog: catalogRequest, sectionID: nil, trainID: trainID, legKey: trainLeg.key)
+        switch ProfileSectionPreference.openingTarget(
+            waitingForContext: awaitingTrainContext, shoulderKey: trainLeg?.key,
+            remembered: ProfileSectionPreference.lastSection(for: verifiedSession.account),
+            catalogIDs: items.map(\.id)
+        ) {
+        case let .shoulder(key):
+            return .init(catalog: catalogRequest, sectionID: nil, trainID: trainID, legKey: key)
+        case let .remembered(sectionID):
+            return .init(catalog: catalogRequest, sectionID: sectionID, trainID: trainID, legKey: nil)
+        case nil:
+            return nil
         }
-        guard remembersStandaloneSection,
-              let sectionID = ProfileSectionPreference.lastSection(for: verifiedSession.account),
-              items.contains(where: { UUID(uuidString: $0.id) == sectionID }) else { return nil }
-        return .init(catalog: catalogRequest, sectionID: sectionID, trainID: nil, legKey: nil)
     }
 
     @MainActor private func currentSession() async -> ProfileSectionSession? {
@@ -398,7 +399,11 @@ struct TrackProfileView: View {
                               fit: trainLeg.flatMap { legFit(for: profile, item: item, leg: $0) }, automaticLeg: false)
         selectedID = nil
         openingIssue = nil
-        if remembersStandaloneSection { ProfileSectionPreference.remember(id, for: session.account) }
+        if ProfileSectionPreference.shouldRememberManualPick(
+            waitingForContext: awaitingTrainContext, shoulderKey: trainLeg?.key
+        ) {
+            ProfileSectionPreference.remember(id, for: session.account)
+        }
         return profile
     }
 

@@ -73,7 +73,7 @@ struct HomeView: View {
         .refreshable { await vm.pullToSync() }
         .background(DSColor.bg.ignoresSafeArea())
         .dsHideSystemNavBar()
-        .dsSnackbarQueue(vm.messages) { vm.popMessage() }
+        .dsSnackbarQueue(vm.messages, bottomPadding: DSBottomFeedbackPlacement.gapAboveBar) { vm.popMessage() }
         // §21 п.5: ошибка формирования PDF — snackbar на Главном.
         .onReceive(pdfExport.$errorMessage) { message in
             if let message {

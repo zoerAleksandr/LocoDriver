@@ -16,6 +16,8 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
     @Published private(set) var interrupted = false
     @Published private(set) var trackRevision = 0
     @Published private(set) var savesTrack = false
+    @Published private(set) var savedOptions: TrainAutoRecordOptions?
+    @Published private(set) var recordsStations = false
     @Published private(set) var signalWeak = false
     @Published var message: String?
     private let source = IosViewModelHelper.shared.getTrainAutoRecordSource()
@@ -25,6 +27,7 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
     private var watchdog: Task<Void, Never>?
     private var stream: AsyncStream<CLLocation>.Continuation?
     private var requestedTrainID: String?
+    private var requestedOptions = TrainAutoRecordOptions.standard(savingTrack: false)
     private var activeID: String?
     private var targetDeadline: Int64 = 0
     private var lastAccepted: Date?
@@ -33,9 +36,12 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
     private let preferences = UserDefaults.standard
     private static let deadlineKey = "trainAutoRecord.activeDeadline"
     private static let targetKey = "trainAutoRecord.activeTrain"
+    private static let optionsKey = "trainAutoRecord.activeOptions"
+    private static let savedOptionsKey = "trainAutoRecord.defaultOptions"
 
     private override init() {
         super.init()
+        savedOptions = .init(savedValue: preferences.object(forKey: Self.savedOptionsKey) as? Int)
         interrupted = preferences.double(forKey: Self.deadlineKey) > Date().timeIntervalSince1970 * 1000
         if interrupted { recordingTrainID = preferences.string(forKey: Self.targetKey) }
     }
@@ -48,22 +54,57 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
         }
     }
 
-    var needsConsent: Bool { !source.consentDecided() }
-    func decideTrackConsent(_ enable: Bool) { source.setTrackConsent(enabled: enable) }
+    var hasTrackConsent: Bool { source.savesTracks() }
 
-    func toggle(trainID: String?) {
-        guard !starting else { stop(); return }
-        guard !running else {
-            if let trainID, trainID != recordingTrainID {
-                message = "Автозапись уже идёт для другого поезда. Остановите её, чтобы сменить поезд."
-            } else {
-                stop()
-            }
+    // Called only by the explicit “Разрешить” button in the separate consent confirmation.
+    func grantTrackConsentAfterConfirmation() { source.setTrackConsent(enabled: true) }
+
+    func saveOptions(_ options: TrainAutoRecordOptions) {
+        guard options.canStart, !options.track || hasTrackConsent else { return }
+        savedOptions = options
+        preferences.set(options.rawValue, forKey: Self.savedOptionsKey)
+    }
+
+    func quickAction(trainID: String?) -> TrainAutoRecordOptions.QuickAction {
+        TrainAutoRecordOptions.quickAction(saved: savedOptions, consent: hasTrackConsent, starting: starting,
+                    running: running, otherTrain: conflicts(with: trainID))
+    }
+
+
+    func canResume(trainID: String?) -> Bool {
+        interrupted && (trainID == nil || trainID == recordingTrainID)
+    }
+
+    func conflicts(with trainID: String?) -> Bool {
+        running && trainID != nil && trainID != recordingTrainID
+    }
+
+    func initialOptions(trainID: String?) -> TrainAutoRecordOptions {
+        if canResume(trainID: trainID) {
+            let saved = preferences.object(forKey: Self.optionsKey) as? Int
+            return .restored(saved, consent: hasTrackConsent, hasTrain: recordingTrainID != nil)
+        }
+        if conflicts(with: trainID) { return .init(track: savesTrack, stations: recordsStations || !savesTrack) }
+        return savedOptions ?? .firstRun
+    }
+
+    func start(trainID: String?, options: TrainAutoRecordOptions, replacing: Bool = false) {
+        guard options.canStart, !starting else { return }
+        guard !options.track || hasTrackConsent else {
+            message = "Сначала разрешите сохранение треков в настройках автозаписи."
             return
         }
-        let resume = interrupted && (trainID == nil || trainID == recordingTrainID)
-        requestedTrainID = resume ? recordingTrainID : trainID
-        targetDeadline = resume ? Int64(preferences.double(forKey: Self.deadlineKey)) : Self.milliseconds(Date()) + 43_200_000
+        let switching = conflicts(with: trainID)
+        guard !running || (switching && replacing) else { return }
+        let resume = canResume(trainID: trainID)
+        let deadline = switching ? targetDeadline : resume
+            ? Int64(preferences.double(forKey: Self.deadlineKey))
+            : Self.milliseconds(Date()) + 43_200_000
+        let target = resume ? (recordingTrainID ?? "") : trainID
+        if switching { stop() }
+        requestedTrainID = target
+        requestedOptions = options
+        targetDeadline = deadline
         interrupted = false
         starting = true
         message = nil
@@ -76,15 +117,6 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
         manager.activityType = .otherNavigation
         manager.pausesLocationUpdatesAutomatically = false
         authorize(manager)
-    }
-
-    func switchTarget(to trainID: String) {
-        guard running, trainID != recordingTrainID else { return }
-        let deadline = targetDeadline
-        stop()
-        interrupted = true
-        updateTarget(trainID, deadline: deadline)
-        toggle(trainID: trainID)
     }
 
     private func authorize(_ manager: CLLocationManager) {
@@ -113,13 +145,23 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
         activeID = id
         let target = requestedTrainID
         let deadline = targetDeadline
+        let options = requestedOptions
         let fixes = AsyncStream<CLLocation>(bufferingPolicy: .bufferingNewest(32)) { self.stream = $0 }
         sourceTask = Task { [weak self, weak manager] in
             guard let self, let manager else { return }
             do {
+                guard !options.track || hasTrackConsent else {
+                    if activeID == id { stop("Сохранение треков не разрешено.") }
+                    return
+                }
                 guard let state = try await source.begin(token: id, requestedTrain: target,
-                    now: Self.milliseconds(Date()), expiresAt: deadline) else {
-                    if activeID == id { stop("Не удалось начать запись: поезд недоступен или время сеанса истекло.") }
+                    now: Self.milliseconds(Date()), expiresAt: deadline,
+                    saveTrack: options.track, recordStations: options.stations) else {
+                    if activeID == id {
+                        stop(target == nil && !options.track
+                             ? "Нет текущего поезда или маршрута для записи прибытий и отправлений."
+                             : "Не удалось начать запись: поезд недоступен или время сеанса истекло.")
+                    }
                     return
                 }
                 guard !Task.isCancelled, service === manager, activeID == id else {
@@ -129,6 +171,7 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
                 starting = false
                 running = true
                 savesTrack = state.savesTrack
+                recordsStations = state.recordsStations
                 updateTarget(state.trainId, deadline: deadline)
                 signalWeak = false
                 lastAccepted = nil
@@ -137,10 +180,8 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
                 manager.showsBackgroundLocationIndicator = true
                 manager.startUpdatingLocation()
                 monitor(id)
-                if !state.savesTrack {
-                    message = state.trainId == nil
-                        ? "Без поезда можно сохранить только путь. Для этого нужно согласие в настройках конфиденциальности."
-                        : "Путь не сохранится без согласия. Стоянки и отправления выбранного поезда будут записываться."
+                if options.stations && !state.recordsStations {
+                    message = "Поезда нет. Записывается только трек."
                 }
                 for await fix in fixes {
                     guard !Task.isCancelled, activeID == id else { break }
@@ -157,8 +198,6 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
                         speedKmh = speed
                         signalWeak = false
                         lastAccepted = Date()
-                        if recordingTrainID != result.trainId { updateTarget(result.trainId, deadline: deadline) }
-                        savesTrack = source.savesTracks()
                     }
                     if result.stationChanged || (result.trackChanged && Date().timeIntervalSince(lastRefresh) >= 20) {
                         lastRefresh = Date()
@@ -192,6 +231,11 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
                     stop("Автозапись закончена: прошло 12 часов.")
                     break
                 }
+                savesTrack = requestedOptions.track && hasTrackConsent
+                if !savesTrack && !recordsStations {
+                    stop("Автозапись остановлена: согласие на сохранение трека отозвано.")
+                    break
+                }
                 signalWeak = now.timeIntervalSince(lastAccepted ?? started) > 15
                 if signalWeak { speedKmh = nil }
             }
@@ -216,11 +260,13 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
         interrupted = false
         signalWeak = false
         savesTrack = false
+        recordsStations = false
         speedKmh = nil
         latestFix = nil
         recordingTrainID = nil
         preferences.removeObject(forKey: Self.deadlineKey)
         preferences.removeObject(forKey: Self.targetKey)
+        preferences.removeObject(forKey: Self.optionsKey)
         if hadSession { trackRevision &+= 1 }
         if let explanation { message = explanation }
         if let id { Task { try? await source.end(token: id) } }
@@ -230,6 +276,7 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
         recordingTrainID = train
         preferences.set(Double(deadline), forKey: Self.deadlineKey)
         preferences.set(train, forKey: Self.targetKey)
+        preferences.set(TrainAutoRecordOptions(track: savesTrack, stations: recordsStations).rawValue, forKey: Self.optionsKey)
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { authorize(manager) }
@@ -255,69 +302,5 @@ final class TrainMapAutoRecorder: NSObject, ObservableObject, @preconcurrency CL
         guard location.speed.isFinite, location.speed >= 0,
               location.speedAccuracy.isFinite, (0...3).contains(location.speedAccuracy) else { return nil }
         return location.speed * 3.6
-    }
-}
-
-struct TrainMapAutoRecordControl: View {
-    let trainID: String?
-    @ObservedObject private var recorder = TrainMapAutoRecorder.shared
-    @State private var showConsent = false
-    @State private var confirmChangeTarget = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Button {
-                    if !recorder.running && !recorder.starting && recorder.needsConsent {
-                        showConsent = true
-                    } else if recorder.running, let trainID, recorder.recordingTrainID != trainID {
-                        confirmChangeTarget = true
-                    } else {
-                        recorder.toggle(trainID: trainID)
-                    }
-                } label: {
-                    Label(title, systemImage: recorder.running ? "stop.circle.fill" : "record.circle")
-                }
-                .buttonStyle(.bordered)
-                .tint(recorder.running ? .red : .accentColor)
-                .accessibilityIdentifier("trainMap.autoRecord")
-                if recorder.running, recorder.signalWeak {
-                    Label("Слабый GPS", systemImage: "location.slash")
-                        .foregroundStyle(.orange).font(.caption)
-                }
-                Spacer(minLength: 0)
-                if recorder.running, let speed = recorder.speedKmh {
-                    Text("\(speed.formatted(.number.precision(.fractionLength(0)))) км/ч").font(.caption.monospacedDigit())
-                }
-            }
-            if let message = recorder.message {
-                Text(message).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .confirmationDialog("Переключить автозапись на этот поезд?", isPresented: $confirmChangeTarget, titleVisibility: .visible) {
-            if let trainID { Button("Переключить") { recorder.switchTarget(to: trainID) } }
-            Button("Отмена", role: .cancel) {}
-        } message: {
-            Text("Данные прежнего поезда сохранятся. Новые точки и времена станций будут относиться к выбранному поезду.")
-        }
-        .confirmationDialog("Сохранять путь поездки?", isPresented: $showConsent, titleVisibility: .visible) {
-            Button("Сохранять путь") { start(savesTrack: true) }
-            Button("Только прибытия и отправления") { start(savesTrack: false) }
-            Button("Отмена", role: .cancel) {}
-        } message: {
-            Text("При включённой автозаписи iPhone получает геопозицию, в том числе при заблокированном экране. Если сохранять путь, он появится в «Моих треках». Для авторизованного аккаунта действуют настройки синхронизации: треки могут храниться на сервере в зашифрованном виде. Согласие можно отозвать в настройках конфиденциальности.")
-        }
-    }
-
-    private var title: String {
-        if recorder.starting { return "Автозапись запускается…" }
-        if recorder.interrupted { return "Возобновить автозапись" }
-        if recorder.running, let trainID, trainID != recorder.recordingTrainID { return "Пишется другой поезд" }
-        return recorder.running ? "Остановить автозапись" : "Автозапись"
-    }
-
-    private func start(savesTrack: Bool) {
-        recorder.decideTrackConsent(savesTrack)
-        recorder.toggle(trainID: trainID)
     }
 }
