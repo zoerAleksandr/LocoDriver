@@ -94,6 +94,39 @@ class LegSectionTest {
         assertNull(LegSection.best(emptyList()))
     }
 
+    @Test fun placeIsWithinSectionWhileNearItsAxis() {
+        val s = section("a", "Лужская — Будогощь", "Лужская", "Будогощь")
+        // На оси и рядом (до 2 км), в любом месте участка.
+        assertTrue(LegSection.contains(s, latAt(50.0), LON))
+        assertTrue(LegSection.contains(s, latAt(50.0), LON + 1_500.0 / FlatMetric.kx(latAt(50.0))))
+        assertTrue(LegSection.contains(s, latAt(0.5), LON))
+        // Дальше 2 км сбоку и дальше 2 км за краем оси - вне участка.
+        assertFalse(LegSection.contains(s, latAt(50.0), LON + 2_500.0 / FlatMetric.kx(latAt(50.0))))
+        assertFalse(LegSection.contains(s, latAt(-5.0), LON))
+        assertFalse(LegSection.contains(s, latAt(103.0), LON))
+        // Чуть за краем - ещё в пределах.
+        assertTrue(LegSection.contains(s, latAt(101.0), LON))
+    }
+
+    @Test fun placeIsWithinLegOnlyBetweenItsEndStations() {
+        val s = section("a", "Лужская — Будогощь", "Лужская", "Будогощь")
+        // Плечо Веймарн — Лужская занимает 0–39,7 км оси: между его крайними станциями место в его пределах.
+        assertTrue(LegSection.contains(s, leg, latAt(20.0), LON))
+        // За крайними станциями - запас 2 км, дальше (к Будогощу) плечо кончилось, хотя участок тот же.
+        assertTrue(LegSection.contains(s, leg, latAt(41.0), LON))
+        assertFalse(LegSection.contains(s, leg, latAt(45.0), LON))
+        // Сбоку от оси дальше 2 км - вне плеча.
+        assertFalse(LegSection.contains(s, leg, latAt(20.0), LON + 3_000.0 / FlatMetric.kx(latAt(20.0))))
+    }
+
+    @Test fun legEndsUnknownOnAxisMeanTheWholeSection() {
+        val s = section("a", "Лужская — Будогощь", "Лужская", "Будогощь")
+        // Обе крайней станции плеча на оси не названы и координат нет: в пределах считается весь участок.
+        val unnamed = TrainLeg("Чудово", "Санкт-Петербург")
+        assertTrue(LegSection.contains(s, unnamed, latAt(90.0), LON))
+        assertFalse(LegSection.contains(s, unnamed, latAt(-5.0), LON))
+    }
+
     private fun stop(name: String, km: Double) = TrainMapStop(name, latAt(km), LON)
 
     /** Участок по прямой оси вдоль меридиана от [lat0] на юг. [detourAt] - станция плеча, мимо которой ось проходит в 3 км стороной. */

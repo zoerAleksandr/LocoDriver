@@ -76,6 +76,7 @@ internal object TrainMapPrefs {
     private const val KEY_MAP_THEME = "map_theme"
     private const val KEY_MORE_PATHS = "more_paths_at_low_zoom"
     private const val KEY_BARE_LEG = "bare_leg_id"
+    private const val KEY_CHOSEN_SECTION = "chosen_section_id"
 
     private val _sensitivity = MutableStateFlow(LocationSensitivity.DEFAULT)
     private val _profileVisible = MutableStateFlow(true)
@@ -86,6 +87,8 @@ internal object TrainMapPrefs {
     private val _morePaths = MutableStateFlow(false)
     /** Плечо, выбранное на карте без поезда: карта открывается с ним снова, пока не выберут другое (null — не выбрано). */
     private val _bareLegId = MutableStateFlow<String?>(null)
+    /** Участок, выбранный на перегоне, где таких несколько (без плеча поезда): открывается снова, пока поезд в его пределах. */
+    private val _chosenSectionId = MutableStateFlow<String?>(null)
     private var loaded = false
 
     fun sensitivity(context: Context): StateFlow<Int> {
@@ -181,6 +184,17 @@ internal object TrainMapPrefs {
         _bareLegId.value = id
     }
 
+    fun chosenSectionId(context: Context): StateFlow<String?> {
+        ensureLoaded(context)
+        return _chosenSectionId.asStateFlow()
+    }
+
+    fun setChosenSectionId(context: Context, id: String?) {
+        ensureLoaded(context)
+        runCatching { prefs(context).edit().putString(KEY_CHOSEN_SECTION, id).apply() }
+        _chosenSectionId.value = id
+    }
+
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     @Synchronized
@@ -197,6 +211,7 @@ internal object TrainMapPrefs {
             _mapTheme.value = p.getString(KEY_MAP_THEME, null)?.let { runCatching { MapTheme.valueOf(it) }.getOrNull() } ?: MapTheme.APP
             _morePaths.value = p.getBoolean(KEY_MORE_PATHS, false)
             _bareLegId.value = p.getString(KEY_BARE_LEG, null)
+            _chosenSectionId.value = p.getString(KEY_CHOSEN_SECTION, null)
         }
     }
 }

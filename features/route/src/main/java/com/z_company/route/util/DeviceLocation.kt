@@ -60,6 +60,27 @@ object DeviceLocation {
         return (fresh ?: last)?.toFix()
     }
 
+    /**
+     * Только свежая координата (не старше [FRESH_MS]); за [timeoutMs] новой нет — null, прошлая не подставывается.
+     * Для решений «где я сейчас» — например, в пределах ли запомненного плеча открывается карта без поезда: прошлая точка
+     * (взятая час назад в другом месте) решала бы неверно. Как [currentFix], но без запаса прошлой точкой.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun freshFix(context: Context, timeoutMs: Long = 5_000): GeoFix? {
+        if (!hasPermission(context)) return null
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter {
+            runCatching { lm.isProviderEnabled(it) }.getOrDefault(false)
+        }
+        if (providers.isEmpty()) return null
+        val last = providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+            .maxByOrNull { it.elapsedRealtimeNanos }
+        if (last != null && ageMs(last) < FRESH_MS) return last.toFix()
+        return withTimeoutOrNull(timeoutMs) {
+            providers.firstNotNullOfOrNull { provider -> requestCurrentLocation(lm, provider) }
+        }?.toFix()
+    }
+
     @SuppressLint("MissingPermission")
     private suspend fun requestCurrentLocation(lm: LocationManager, provider: String): Location? =
         suspendCancellableCoroutine { continuation ->

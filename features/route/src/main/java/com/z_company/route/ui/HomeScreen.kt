@@ -477,14 +477,17 @@ fun HomeScreen(
             resolveTarget = { bareAutoManager.resolveRecordTarget(null) },
         )
         // Плечо на карте без поезда: выбирается прямо на карте (TrainMapLeg.kt), хранится среди общих плеч; сам выбор
-        // относится только к карте (поезду его приписать нечего) и запоминается между её открытиями. Пока плечи не
-        // загружены, неизвестно, выбрано ли запомненное плечо, — блок «Плечо не выбрано» не показываем.
+        // относится только к карте (поезду его приписать нечего) и запоминается между её открытиями — с 11.12.2026 карта
+        // открывается с запомненным плечом, только пока поезд в его пределах, иначе предлагает выбрать участок перегона
+        // (§6.9, «Выбор участка на карте»). Пока плечи не загружены и решение по памяти не принято, неизвестно, выбрано ли
+        // плечо, — блок «Плечо не выбрано» не показываем.
         val legVm: com.z_company.route.viewmodel.TrainMapLegViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
         val legPhase by legVm.selected.collectAsState()
         val legLoaded by legVm.loaded.collectAsState()
         val legPhases by legVm.phases.collectAsState()
         val legStationNames by legVm.stationNames.collectAsState()
         val legCountry by legVm.country.collectAsState()
+        val legSection by legVm.openSection.collectAsState()
         val railVm: com.z_company.route.viewmodel.ServicePhaseAutoFillViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
         val sectionRepo: com.z_company.repository.remote_rest.tracks.SectionProfileRepository = org.koin.compose.koinInject()
         TrainMapScreen(
@@ -510,6 +513,8 @@ fun HomeScreen(
                 title = legPhase?.let { "${it.departureStation} — ${it.arrivalStation}" },
                 phase = legPhase,
                 country = legCountry,
+                // Крайние станции — и у плеча без геоданных: профиль знает, что плечо выбрано, пока определяются его станции.
+                endNames = legPhase?.let { it.departureStation to it.arrivalStation },
                 picker = com.z_company.route.component.servicephase.LegPicker(
                     phases = { legPhases },
                     stationList = { legStationNames },
@@ -517,9 +522,13 @@ fun HomeScreen(
                     save = { p, createReverse -> legVm.save(p, createReverse) },
                     addStationNames = { legVm.addStationNames(it) },
                     pickerTitle = "Плечо на карте",
+                    pickSection = { id, leg -> legVm.showSection(id, leg) },
                 ),
             ),
             legReady = legLoaded,
+            // Участок, выбранный на этом перегоне раньше (восстановлен, только пока поезд в его пределах), держит и плечо карты.
+            chosenSectionId = legSection,
+            chosenSectionHoldsLeg = legSection != null,
         )
     }
     var copyRouteId by remember { mutableStateOf<String?>(null) }

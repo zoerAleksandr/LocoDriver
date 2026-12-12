@@ -105,6 +105,26 @@ object LegSection {
     /** Запас габарита при отборе кандидатов: станция плеча может стоять чуть за краем прямоугольника участка. */
     const val BOX_MARGIN_M = TrackWarnings.STATION_MAX_OFFSET_M
 
+    /** Место в пределах участка: не дальше [SectionPicker.MAX_DISTANCE_M] от его оси (за краями оси расстояние до неё растёт). */
+    fun contains(section: SectionProfile, latitude: Double, longitude: Double): Boolean =
+        (section.axis.locator.project(latitude, longitude)?.offsetM ?: Double.MAX_VALUE) <= SectionPicker.MAX_DISTANCE_M
+
+    /**
+     * Место в пределах плеча на его участке: у оси участка ([contains]) и между крайними станциями плеча - с запасом
+     * [EDGE_MARGIN_KM] за каждой. Крайняя станция плеча на оси не найдена - считается весь участок.
+     */
+    fun contains(section: SectionProfile, leg: TrainLeg, latitude: Double, longitude: Double): Boolean {
+        val hit = section.axis.locator.project(latitude, longitude) ?: return false
+        if (hit.offsetM > SectionPicker.MAX_DISTANCE_M) return false
+        val a = LegMatch.endKm(section, leg.from, leg.pointOf(leg.from)) ?: return true
+        val b = LegMatch.endKm(section, leg.to, leg.pointOf(leg.to)) ?: return true
+        val km = hit.kmM / 1000.0
+        return km >= minOf(a, b) - EDGE_MARGIN_KM && km <= maxOf(a, b) + EDGE_MARGIN_KM
+    }
+
+    /** Запас за крайними станциями плеча, внутри которого место всё ещё считается в пределах плеча, км. */
+    const val EDGE_MARGIN_KM = 2.0
+
     private fun List<SectionSummary>.withProfile() = filter { it.hasProfile }
 
     private fun nearAxis(section: SectionProfile, point: Pair<Double, Double>?): Boolean = point?.let { (lat, lon) ->
