@@ -75,6 +75,11 @@ data class StopDetectionConfig(
  * Детектор стоянок и отправлений по скорости. Чистая логика без времени «сейчас»:
  * все решения принимаются по отметкам времени отсчётов. Один экземпляр — на одну сессию записи.
  *
+ * [requirePositionProgress] сверяет события с координатами (тот же источник, что график скорости):
+ * прибытие подтверждается, только если поезд не сместился дальше суммы погрешностей GPS за окно стоянки
+ * (ползание и потеря скорости на ходу стоянкой не считаются), отправление - двумя последовательными
+ * смещениями за пределы погрешностей (см. [confirmsDeparture]).
+ *
  * Начальное состояние «неизвестно» ведёт себя как «едем»: первая же стоянка даёт ARRIVAL
  * (потребитель сам решит, нужна ли она, см. [AutoTrainWriter]).
  */
@@ -182,13 +187,19 @@ class StopDetector(
         return if (!stopped) {
             if (speed < config.stopSpeedKmh) {
                 val start = windowStart ?: sample.also { windowStart = it }
-                if (sample.timeMs - start.timeMs >= config.stopMinDurationMs) {
+                if (sample.timeMs - start.timeMs < config.stopMinDurationMs) null
+                else if (requirePositionProgress && creptAway(start, sample)) {
+                    // Скорость около нуля, а координаты ушли дальше суммы погрешностей: поезд ползёт (подтягивание)
+                    // или скорость потерялась на ходу - стоянкой не считается; окно начинается заново с этой точки.
+                    windowStart = sample
+                    null
+                } else {
                     stopped = true
                     stoppedSinceMs = start.timeMs
                     windowStart = null
                     provisionalRest = null
                     StopEvent(StopEventType.ARRIVAL, start.timeMs, start.latitude, start.longitude)
-                } else null
+                }
             } else if (provisionalRest != null && speed > config.moveSpeedKmh) {
                 // Отправление без подтверждённого прибытия: «АВТО» включили на стоянке и сразу тронулись.
                 val start = windowStart ?: sample.also { windowStart = it }
@@ -230,6 +241,16 @@ class StopDetector(
         val totalShift = positionShift(start, end) ?: return false
         val minimumTravelM = config.moveSpeedKmh * config.moveMinDurationMs / 3_600.0
         return totalShift >= maxOf(firstShift, secondShift, minimumTravelM)
+    }
+
+    /**
+     * Скорость «около нуля», а координаты между началом окна и подтверждением ушли дальше суммы погрешностей: поезд
+     * движется (ползёт или скорость недостоверна на ходу) - стоянки нет. Точность неизвестна - не опровергаем.
+     */
+    private fun creptAway(start: MotionSample, end: MotionSample): Boolean {
+        val a = start.accuracyM ?: return false
+        val b = end.accuracyM ?: return false
+        return GnssPlausibility.distanceM(start.latitude, start.longitude, end.latitude, end.longitude) > a + b
     }
 
     private fun positionShift(from: MotionSample, to: MotionSample): Double? {

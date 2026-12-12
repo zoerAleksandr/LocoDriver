@@ -157,7 +157,7 @@ class AutoRecordManager(
         createTrain = { train -> trainUseCase.updateTrain(train).first { it !is ResultState.Loading } },
     )
 
-    private var detector = StopDetector()
+    private var detector = StopDetector(requirePositionProgress = true)
     private var qualityJob: Job? = null
     private var lostSinceMs: Long? = null
     private var lostNotified = false
@@ -614,7 +614,7 @@ class AutoRecordManager(
 
     private fun begin(until: Long, resume: Boolean = false): Boolean {
         onWatchdog(true)
-        detector = StopDetector()
+        detector = StopDetector(requirePositionProgress = true)
         // После перезапуска процесса продолжаем с сохранённого состояния «стоим/едем», если запись прервалась недавно.
         if (resume && prefs.contains(KEY_STOPPED) && nowMs() - prefs.getLong(KEY_BEAT, 0L) <= RESUME_MAX_GAP_MS) {
             detector.seed(prefs.getBoolean(KEY_STOPPED, false), prefs.getLong(KEY_STOPPED_SINCE, 0L))

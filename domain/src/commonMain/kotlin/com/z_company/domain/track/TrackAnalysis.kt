@@ -134,6 +134,8 @@ object TrackAnalysis {
      * Стоянки по записанному треку - ТЕМ ЖЕ алгоритмом, что «АВТО» онлайн: точки проигрываются через [StopDetector] с
      * теми же порогами ([StopDetectionConfig]: < 2 км/ч ≥ 60 с - прибытие, > 5 км/ч ≥ 30 с - отправление, точность > 50 м и
      * пропажа данных сбрасывают окно, откат времени отправления к моменту трогания, округление вниз до минуты).
+     * Сверка с координатами включена, как у «АВТО»: ползание со скоростью «около нуля» стоянкой не считается,
+     * отправление подтверждается фактическим смещением.
      * Отличие одно: запись прореживает стоянку до точки раз в 60 с, поэтому между «медленными» точками разрыв допускается
      * до [DATA_GAP_MS] ([StopDetectionConfig.forRecordedTrack]); больший разрыв - «нет данных», не стоянка.
      * Разрыв > [GAP_MS] (другой сеанс «АВТО») закрывает открытую стоянку на последней точке до разрыва.
@@ -142,7 +144,7 @@ object TrackAnalysis {
      */
     fun detectDwells(points: List<TrackPoint>): List<TrackDwell> {
         val result = mutableListOf<TrackDwell>()
-        var detector = StopDetector(StopDetectionConfig.forRecordedTrack())
+        var detector = StopDetector(StopDetectionConfig.forRecordedTrack(), requirePositionProgress = true)
         var open: StopEvent? = null
         var prev: TrackPoint? = null
         fun minuteOf(ms: Long) = ms - (ms % 60_000L)
@@ -156,7 +158,7 @@ object TrackAnalysis {
             val q = prev
             if (q != null && p.timeMs - q.timeMs > GAP_MS) {
                 closeOpen(q.timeMs)
-                detector = StopDetector(StopDetectionConfig.forRecordedTrack())
+                detector = StopDetector(StopDetectionConfig.forRecordedTrack(), requirePositionProgress = true)
             } else if (q != null && p.timeMs - q.timeMs > DATA_GAP_MS) {
                 detector.onSignalLost()
             }
