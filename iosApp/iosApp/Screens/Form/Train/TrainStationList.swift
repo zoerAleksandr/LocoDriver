@@ -6,6 +6,7 @@ import ComposeApp
 
 struct TrainStationListView: View {
     let state: TrainScreenState
+    let editingOrder: Bool
     let onStation: (Int) -> Void
     let onSegment: (Int) -> Void
     let onMove: (Int, Int) -> Void
@@ -15,105 +16,144 @@ struct TrainStationListView: View {
     private var stations: [TrainStationUi] { (state.stations as? [TrainStationUi]) ?? [] }
     private var offset: Int { 3 * 3600 } // BUG-22 (паритет с Android): список всегда в GMT+3, шторка — в поясе пользователя.
 
+    private let timelineInset: CGFloat = 12
+    private let timelineColumn: CGFloat = 14
+    private let timelineSpacing: CGFloat = 6
+
     var body: some View {
         DSCard {
-            columnHeader
-            DSDivider(inset: 0)
             VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.key) { pos, row in
+                ForEach(visibleRows, id: \.key) { row in
+                    let index = Int(row.stationIndex)
                     if row.isSegment {
-                        if state.showSegments || row.travelText != nil {
-                            segmentView(row, position: pos)
-                        }
-                    } else if stations.indices.contains(Int(row.stationIndex)) {
-                        stationRow(stations[Int(row.stationIndex)], index: Int(row.stationIndex), position: pos)
+                        segmentView(row)
+                    } else if stations.indices.contains(index) {
+                        stationRow(stations[index], index: index)
                     }
                 }
             }
             .padding(.vertical, 6)
+            .backgroundPreferenceValue(TrainTimelineCenters.self) { centers in
+                GeometryReader { proxy in
+                    let points = centers.map { proxy[$0] }
+                    if let top = points.min(by: { $0.y < $1.y }),
+                       let bottom = points.max(by: { $0.y < $1.y }), top.y < bottom.y {
+                        // One stroke, anchored to the station markers rather than individual row heights.
+                        Path { path in
+                            path.move(to: top)
+                            path.addLine(to: CGPoint(x: top.x, y: bottom.y))
+                        }
+                        .stroke(DSColor.borderStrong, lineWidth: 1.5)
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
         }
     }
 
-    // MARK: Шапка колонок
-
-    private var columnHeader: some View {
-        HStack(spacing: 8) {
-            Text("СТАНЦИЯ").frame(maxWidth: .infinity, alignment: .leading)
-            Text("ПРИБ").frame(width: 48, alignment: .trailing)
-            Spacer().frame(width: 40)
-            Text("ОТПР").frame(width: 48, alignment: .trailing)
-        }
-        .dsTextStyle(.group)
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
+    private var visibleRows: [TrainRowUi] {
+        rows.filter { !$0.isSegment || (state.showSegments || $0.travelText != nil) }
     }
 
     // MARK: Станция
 
-    private func timeline(position: Int, isDot: Bool, filled: Bool) -> some View {
-        let isTop = position == 0
-        let isBottom = position == rows.count - 1
-        return VStack(spacing: 0) {
-            Rectangle().fill(isTop ? Color.clear : DSColor.borderStrong).frame(width: 2)
-            Rectangle().fill(isBottom ? Color.clear : DSColor.borderStrong).frame(width: 2)
-        }
-        .overlay {
-            if isDot {
-                Circle()
-                    .fill(filled ? DSColor.accent : DSColor.surface)
-                    .frame(width: 11, height: 11)
-                    .overlay(Circle().stroke(DSColor.accent, lineWidth: 2))
-            }
-        }
-        .frame(width: 14)
+    private func stationMarker(filled: Bool) -> some View {
+        Circle()
+            .fill(filled ? DSColor.accent : DSColor.surface)
+            .frame(width: 9, height: 9)
+            .overlay(Circle().stroke(filled ? DSColor.accent : DSColor.textMuted, lineWidth: 1.5))
+            .frame(width: timelineColumn)
+            .anchorPreference(key: TrainTimelineCenters.self, value: .center) { [$0] }
+            .accessibilityHidden(true)
     }
 
-    private func stationRow(_ s: TrainStationUi, index: Int, position: Int) -> some View {
-        let isEnd = index == 0 || index == stations.count - 1
-        return Button { onStation(index) } label: {
-            HStack(spacing: 10) {
-                timeline(position: position, isDot: true, filled: isEnd)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(s.name.isEmpty ? "—" : s.name)
-                        .font(DSFont.sans(16))
-                        .foregroundColor(s.isPassing ? DSColor.textMuted : DSColor.text)
-                        .lineLimit(2)
-                    if let sub = subtitle(s) {
-                        Text(sub).font(DSFont.sans(12)).foregroundColor(DSColor.textMuted)
+    private func stationRow(_ s: TrainStationUi, index: Int) -> some View {
+        let isTarget = s.id == state.timeActionStationId
+        return HStack(spacing: timelineSpacing) {
+            stationMarker(filled: isTarget)
+            Button { onStation(index) } label: {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(s.name.isEmpty ? "Станция без названия" : s.name)
+                            .font(.headline)
+                            .foregroundStyle(s.isPassing ? DSColor.textMuted : DSColor.text)
+                        if let sub = subtitle(s) {
+                            Text(sub).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if s.isPassing {
+                            timeLabel("Прослед.", s.arrival?.int64Value)
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 12) {
+                                    if index != 0 || s.arrival != nil { timeLabel("Приб.", s.arrival?.int64Value) }
+                                    if !s.isFinal || s.departure != nil { timeLabel("Отпр.", s.departure?.int64Value) }
+                                }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    if index != 0 || s.arrival != nil { timeLabel("Приб.", s.arrival?.int64Value) }
+                                    if !s.isFinal || s.departure != nil { timeLabel("Отпр.", s.departure?.int64Value) }
+                                }
+                            }
+                            if s.dwellText != nil { dwell(s) }
+                        }
+                        if isTarget {
+                            Text(state.goIsDeparture ? "Ожидается отправление" : "Ожидается прибытие")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DSColor.accent)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if !editingOrder {
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if s.isPassing {
-                    HStack(spacing: 6) {
-                        Text("просл.").font(DSFont.sans(12)).foregroundColor(DSColor.textFaint)
-                        Text(TrainTime.hm(s.arrival?.int64Value, offset: offset)).font(DSFont.mono(15, .medium)).foregroundColor(DSColor.text)
-                    }
-                    .frame(width: 136, alignment: .trailing)
-                } else {
-                    Text(TrainTime.hm(s.arrival?.int64Value, offset: offset))
-                        .font(DSFont.mono(15, .medium)).foregroundColor(DSColor.text)
-                        .frame(width: 48, alignment: .trailing)
-                    dwell(s).frame(width: 40)
-                    Text(TrainTime.hm(s.departure?.int64Value, offset: offset))
-                        .font(DSFont.mono(15, .medium)).foregroundColor(DSColor.text)
-                        .frame(width: 48, alignment: .trailing)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(minHeight: 48)
+                .background(isTarget ? DSColor.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(DSRowPressStyle())
+            .accessibilityIdentifier("train.station.\(s.id)")
+            .contextMenu {
+                Button { moveUp(index) } label: { Label("Выше", systemImage: "arrow.up") }.disabled(!canMoveUp(index))
+                Button { moveDown(index) } label: { Label("Ниже", systemImage: "arrow.down") }.disabled(!canMoveDown(index))
+                Button(role: .destructive) { onDelete(index) } label: { Label("Удалить станцию", systemImage: "trash") }
+            }
+            if editingOrder {
+                VStack(spacing: 0) {
+                    orderButton("arrow.up", "Переместить выше", canMoveUp(index)) { moveUp(index) }
+                    orderButton("arrow.down", "Переместить ниже", canMoveDown(index)) { moveDown(index) }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .fixedSize(horizontal: false, vertical: true)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(DSRowPressStyle())
-        // Вместо перетаскивания и свайпа (в ScrollView их нет без List): меню по долгому нажатию.
-        .contextMenu {
-            if position > 0 || stations.count > 1 {
-                Button { moveUp(index) } label: { Label("Выше", systemImage: "arrow.up") }
-                Button { moveDown(index) } label: { Label("Ниже", systemImage: "arrow.down") }
-            }
-            Button(role: .destructive) { onDelete(index) } label: { Label("Удалить станцию", systemImage: "trash") }
+        .padding(.horizontal, timelineInset)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func timeLabel(_ title: String, _ date: Int64?) -> some View {
+        Text("\(title) \(TrainTime.hm(date, offset: offset))")
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func orderButton(_ icon: String, _ label: String, _ enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).frame(width: 44, height: 44)
         }
+        .tint(DSColor.accent)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+    }
+
+    private func canMoveUp(_ index: Int) -> Bool { canMove(from: index, to: state.isReversed ? index + 1 : index - 1) }
+    private func canMoveDown(_ index: Int) -> Bool { canMove(from: index, to: state.isReversed ? index - 1 : index + 1) }
+    private func canMove(from: Int, to: Int) -> Bool {
+        guard stations.indices.contains(to) else { return false }
+        let allowed = state.hasPhase ? 1..<(max(stations.count - 1, 1)) : 0..<stations.count
+        return allowed.contains(from) && allowed.contains(to)
     }
 
     private func moveUp(_ index: Int) { onMove(index, state.isReversed ? index + 1 : index - 1) }
@@ -147,10 +187,10 @@ struct TrainStationListView: View {
     // MARK: Перегон
 
     @ViewBuilder
-    private func segmentView(_ row: TrainRowUi, position: Int) -> some View {
+    private func segmentView(_ row: TrainRowUi) -> some View {
         let after = Int(row.stationIndex)
-        HStack(spacing: 10) {
-            timeline(position: position, isDot: false, filled: false)
+        HStack(spacing: timelineSpacing) {
+            Color.clear.frame(width: timelineColumn, height: 0).accessibilityHidden(true)
             Group {
                 if state.showSegments {
                     segmentCard(row)
@@ -166,7 +206,7 @@ struct TrainStationListView: View {
             }
             .onTapGesture { onSegment(after) }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, timelineInset)
         .padding(.vertical, 4)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -213,6 +253,13 @@ struct TrainStationListView: View {
     }
 }
 
+private struct TrainTimelineCenters: PreferenceKey {
+    static let defaultValue: [Anchor<CGPoint>] = []
+    static func reduce(value: inout [Anchor<CGPoint>], nextValue: () -> [Anchor<CGPoint>]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
 // MARK: - Сводка (пилюли)
 
 struct TrainSummaryPills: View {
@@ -220,14 +267,18 @@ struct TrainSummaryPills: View {
 
     var body: some View {
         if let total = state.summaryTotalTime {
-            HStack(spacing: 8) {
-                pill("Время в пути:", total, mono: false)
-                if let v = state.summarySectionSpeed { pill("Уч", "\(v) км/ч", mono: true) }
-                if let v = state.summaryTechSpeed { pill("Техн", "\(v) км/ч", mono: true) }
-                Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) { summary(total) }
+                VStack(alignment: .leading, spacing: 4) { summary(total) }
             }
-            .padding(.top, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    @ViewBuilder private func summary(_ total: String) -> some View {
+        pill("В пути", total, mono: false)
+        if let v = state.summarySectionSpeed { pill("Уч", "\(v) км/ч", mono: true) }
+        if let v = state.summaryTechSpeed { pill("Техн", "\(v) км/ч", mono: true) }
     }
 
     private func pill(_ label: String, _ value: String, mono: Bool) -> some View {
@@ -250,39 +301,21 @@ struct TrainStopwatchChip: View {
     var body: some View {
         TimelineView(.periodic(from: Date(), by: 1)) { context in
             let sw = vm.stopwatch(now: context.date)
-            if sw.kind == 0 {
-                Color.clear.frame(height: 40)
-            } else {
+            if sw.kind != 0 {
                 let level = Int(sw.level)
                 VStack(spacing: 2) {
-                    Text(sw.text)
-                        .font(DSFont.mono(15, .bold))
-                        .foregroundColor(level == 0 ? DSColor.text : (level == 2 ? Color.white : DSColor.ink))
-                        .padding(.horizontal, 14).frame(height: 40)
-                        .background(level == 2 ? DSColor.danger : (level == 1 ? DSColor.warning : DSColor.bgSubtle))
-                        .clipShape(Capsule())
-                    Text(sw.kind == 1 ? "стоянка" : "в пути").font(DSFont.sans(11)).foregroundColor(DSColor.textMuted)
+                    Text(sw.kind == 1 ? "Стоянка" : "В пути")
+                        .font(.caption2.weight(.medium))
+                    Text(sw.text).font(.caption.monospacedDigit().weight(.semibold))
                 }
+                .foregroundStyle(level == 2 ? Color.white : (level == 1 ? DSColor.ink : DSColor.text))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(level == 2 ? DSColor.danger : (level == 1 ? DSColor.warning : Color.clear),
+                            in: RoundedRectangle(cornerRadius: 8))
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityElement(children: .combine)
             }
         }
-    }
-}
-
-struct TrainGoButton: View {
-    let isDeparture: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: isDeparture ? "play.fill" : "pause.fill").font(.system(size: 13, weight: .bold))
-                Text("GO").font(DSFont.sans(15, .bold))
-            }
-            .foregroundColor(DSColor.accent)
-            .padding(.horizontal, 16).frame(height: 40)
-            .overlay(Capsule().stroke(DSColor.accent, lineWidth: 1.5))
-        }
-        .buttonStyle(DSPressableStyle())
-        .accessibilityLabel(Text(isDeparture ? "Записать отправление" : "Записать прибытие"))
     }
 }

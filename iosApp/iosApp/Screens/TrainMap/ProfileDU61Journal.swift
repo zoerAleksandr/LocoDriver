@@ -105,31 +105,45 @@ actor ProfileDU61Journal {
     func load(routeID: String, trainID: String, profile: TrainTrackProfile,
               token: @Sendable () async throws -> String?) async throws -> [TrainTrackProfile.TemporarySpeedLimit] {
         let scope = try Scope(routeID: routeID, trainID: trainID, profile: profile)
+        let rows = try await trainRows(routeID: routeID, trainID: trainID, token: token)
+        var warningIDs = Set<String>()
+        var results: [TrainTrackProfile.TemporarySpeedLimit] = []
+        for row in rows {
+            guard let sectionID = UUID(uuidString: row.sectionId), let owner = scope.owners[sectionID] else { continue }
+            guard warningIDs.insert(row.warningId).inserted else { throw Failure.incomplete }
+            if let limit = Self.project(row, profile: owner) {
+                if profile.compositeSegments.isEmpty {
+                    results.append(limit)
+                } else {
+                    results.append(contentsOf: ProfileCompositeWarningProjection.projectCompositeLimit(limit, profile: profile))
+                }
+            }
+        }
+        try Task.checkCancellation()
+        return results
+    }
+
+    /// The form shows only this train's journal rows, without treating them as live limits.
+    func trainRows(routeID: String, trainID: String,
+                   token: @Sendable () async throws -> String?) async throws -> [Wire] {
+        guard let route = UUID(uuidString: routeID), !trainID.isEmpty, trainID.utf8.count <= 100 else {
+            throw Failure.invalidScope
+        }
         guard let start = try await token(),
               IOSProtectedProfileClient.Identity(accessToken: start) != nil else { throw Failure.signIn }
 
         var cursor: String?
         var cursors = Set<String>()
-        var warningIDs = Set<String>()
-        var results: [TrainTrackProfile.TemporarySpeedLimit] = []
+        var results: [Wire] = []
         for _ in 0..<Self.maxPages {
             try await ensure(start, token: token)
-            let page = try await fetch(route: scope.routeID, cursor: cursor, token: start)
+            let page = try await fetch(route: route, cursor: cursor, token: start)
             try await ensure(start, token: token)
             guard page.passes.count <= Self.limit else { throw Failure.incomplete }
             for row in page.passes {
                 // Refuse to use data from an API that ignored the route filter.
-                guard row.routeId == scope.routeID else { throw Failure.incomplete }
-                guard row.trainId == scope.trainID, let sectionID = UUID(uuidString: row.sectionId),
-                      let owner = scope.owners[sectionID] else { continue }
-                guard warningIDs.insert(row.warningId).inserted else { throw Failure.incomplete }
-                if let limit = Self.project(row, profile: owner) {
-                    if profile.compositeSegments.isEmpty {
-                        results.append(limit)
-                    } else {
-                        results.append(contentsOf: ProfileCompositeWarningProjection.projectCompositeLimit(limit, profile: profile))
-                    }
-                }
+                guard row.routeId == route else { throw Failure.incomplete }
+                if row.trainId == trainID { results.append(row) }
             }
             guard let next = page.nextCursor else { return results }
             guard !page.passes.isEmpty, (1...300).contains(next.utf8.count),

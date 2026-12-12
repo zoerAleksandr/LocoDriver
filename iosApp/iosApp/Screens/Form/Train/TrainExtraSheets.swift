@@ -48,6 +48,14 @@ struct TrainPhasesSheet: View {
                         DSTonalButton(title: "Редактировать", tone: .neutral) { editor = PhaseEditTarget(phase: p) }
                     }
                 }
+                if state.hasPhase {
+                    Button("Снять плечо") {
+                        vm.selectPhase(nil)
+                        dismiss()
+                    }
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                }
                 DSTonalButton(title: "Новое плечо", icon: .plus, tone: .subtle) { editor = PhaseEditTarget(phase: nil) }
             }
             .padding(.horizontal, DSMetrics.screenPadX)

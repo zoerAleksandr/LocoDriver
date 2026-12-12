@@ -5,6 +5,7 @@ import UIKit
 struct TrainMapView: View {
     /// nil: открыто с Главной, выбор поезда из текущего маршрута.
     let trainId: String?
+    var profileOnly = false
 
     @State private var trains: [IosTrainMapTrain] = []
     @State private var selectedID: String?
@@ -107,6 +108,15 @@ struct TrainMapView: View {
     }
 
     var body: some View {
+        if profileOnly {
+            profileDestination
+                .task(id: trainId) { await loadProfileContext(trainId) }
+        } else {
+            mapBody
+        }
+    }
+
+    private var mapBody: some View {
         VStack(spacing: 0) {
             if trains.count > 1 {
                 trainPicker
@@ -219,22 +229,24 @@ struct TrainMapView: View {
             await loadTracks(selectedID, standalone: showsStandaloneTrack)
         }
         .task(id: selectedID ?? trainId) { await loadProfileContext(selectedID ?? trainId) }
-        .navigationDestination(isPresented: $showProfile) {
-            TrackProfileView(
-                profiles: availableProfiles,
-                loadCatalog: isUITest ? nil : fetchProfileCatalog,
-                loadServer: isUITest ? nil : fetchServerProfile,
-                trainID: selectedID ?? trainId,
-                trainName: trains.first { $0.id == selectedID }?.label,
-                routeID: profileContext?.routeID,
-                initialSpeedCategory: profileContext?.category ?? .freight,
-                instruments: profileInstruments,
-                trainNumber: profileContext?.trainNumber,
-                trainLeg: profileContext?.leg,
-                awaitingTrainContext: profileContextIsLoading,
-                loadGraphPath: isUITest ? nil : fetchGraphPath
-            )
-        }
+        .navigationDestination(isPresented: $showProfile) { profileDestination }
+    }
+
+    private var profileDestination: some View {
+        TrackProfileView(
+            profiles: availableProfiles,
+            loadCatalog: isUITest ? nil : fetchProfileCatalog,
+            loadServer: isUITest ? nil : fetchServerProfile,
+            trainID: selectedID ?? trainId,
+            trainName: trains.first { $0.id == selectedID }?.label,
+            routeID: profileContext?.routeID,
+            initialSpeedCategory: profileContext?.category ?? .freight,
+            instruments: profileInstruments,
+            trainNumber: profileContext?.trainNumber,
+            trainLeg: profileContext?.leg,
+            awaitingTrainContext: profileOnly ? profileContext == nil : profileContextIsLoading,
+            loadGraphPath: isUITest ? nil : fetchGraphPath
+        )
     }
 
     private var isUITest: Bool {

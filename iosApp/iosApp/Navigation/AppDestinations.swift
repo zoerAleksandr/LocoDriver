@@ -68,6 +68,8 @@ struct AppDestinationView: View {
             TrackHistoryView()
         case let .trainMap(trainId):
             TrainMapView(trainId: trainId)
+        case let .trainTrackProfile(trainID):
+            TrainMapView(trainId: trainID, profileOnly: true)
         case let .trainAutoRecord(trainID, settingsOnly):
             TrainAutoRecordScreen(trainID: trainID, settingsOnly: settingsOnly)
         case let .brakeCertificate(routeID, trainID):

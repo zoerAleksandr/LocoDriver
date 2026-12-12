@@ -125,7 +125,7 @@ class TrainScreenIosViewModel(
                 val loaded = trainUseCase.getTrainById(trainId)
                     .first { it !is ResultState.Loading }
                 val data = (loaded as? ResultState.Success)?.data
-                if (data == null) {
+                if (data == null || data.basicId != basicId) {
                     isNewTrain = true
                     train = Train(basicId = basicId)
                 } else {
@@ -581,30 +581,38 @@ class TrainScreenIosViewModel(
         return null
     }
 
+    /** A null index means GO adds a blank new station, before the shoulder end if present. */
+    private data class TimeAction(val departure: Boolean, val index: Int?)
+
+    private fun nextTimeAction(): TimeAction {
+        if (stations.isEmpty()) return TimeAction(true, null)
+        val last = findLastFilledTime() ?: return TimeAction(true, 0)
+        if (!last.second) return TimeAction(true, last.first)
+        var next = last.first + 1
+        while (next <= stations.lastIndex && stations[next].isPassing) next++
+        val index = next.takeIf { it <= stations.lastIndex && !(phase != null && it == stations.lastIndex) }
+        return TimeAction(false, index)
+    }
+
     /** BUG-23 (паритет с Android): время с секундами (не кратно минуте) — для секундомера. */
-    fun go() {
+    fun go(expectedDeparture: Boolean, expectedStationId: String?) {
         val now = Clock.System.now().toEpochMilliseconds()
-        if (stations.isEmpty()) {
-            stations.add(StationForm(id = newId(), departure = now))
-            changed(validate = true)
+        val action = nextTimeAction()
+        val index = action.index
+        // GPS may have added a station while Swift was rendering the previous snapshot.
+        // Never write a different event than the one the button showed.
+        if (action.departure != expectedDeparture || index?.let { stations.getOrNull(it)?.id } != expectedStationId) {
+            publish()
             return
         }
-        val last = findLastFilledTime()
-        if (last == null) {
-            stations[0] = stations[0].copy(departure = now)
-        } else if (!last.second) {
-            // Последнее — прибытие → отправление той же станции.
-            stations[last.first] = stations[last.first].copy(departure = now)
+        if (index != null) {
+            val station = stations[index]
+            stations[index] = if (action.departure) station.copy(departure = now) else station.copy(arrival = now)
         } else {
-            var next = last.first + 1
-            while (next <= stations.lastIndex && stations[next].isPassing) next++
-            val isPhaseArrival = phase != null && next == stations.lastIndex
-            if (next <= stations.lastIndex && !isPhaseArrival) {
-                stations[next] = stations[next].copy(arrival = now)
-            } else {
-                val form = StationForm(id = newId(), arrival = now)
-                if (phase != null && stations.size >= 2) stations.add(stations.lastIndex, form) else stations.add(form)
-            }
+            val form = if (action.departure) StationForm(id = newId(), departure = now)
+                else StationForm(id = newId(), arrival = now)
+            if (!action.departure && phase != null && stations.size >= 2) stations.add(stations.lastIndex, form)
+            else stations.add(form)
         }
         changed(validate = true)
     }
@@ -702,7 +710,7 @@ class TrainScreenIosViewModel(
         return t.copy(stations = buildStations(t.trainId), servicePhase = phase)
     }
 
-    /** Пустой ли поезд (§6.1). BUG-21: вагонник не учитывается — как в Android. */
+    /** Пустой ли поезд (§6.1): одна пустая форма вагонника не создаёт запись. */
     private fun isTrainEmpty(t: Train): Boolean {
         val stationsEmpty = stations.all { s ->
             s.name.isNullOrBlank() && s.arrival == null && s.departure == null && s.track.isNullOrBlank()
@@ -710,22 +718,39 @@ class TrainScreenIosViewModel(
         return t.number.isNullOrBlank() && t.additionalNumbers.all { it.isBlank() } &&
             t.distance.isNullOrBlank() && t.weight.isNullOrBlank() && t.axle.isNullOrBlank() &&
             t.conditionalLength.isNullOrBlank() && t.pusher == null && t.doubleTraction == null &&
-            t.doubledTrain == null && t.servicePhase == null && phase == null && stationsEmpty
+            t.doubledTrain == null && t.servicePhase == null && phase == null && stationsEmpty &&
+            t.carInspector?.let { !it.fullName.isNullOrBlank() || !it.tabNumber.isNullOrBlank() || it.couplingTime != null } != true
     }
 
-    private suspend fun persist() {
-        saveMutex.withLock {
-            val t = buildTrain() ?: return@withLock
-            if (isNewTrain && isTrainEmpty(t)) return@withLock
-            trainUseCase.saveTrain(t).collect { result ->
-                if (result is ResultState.Error) {
-                    saveError = "Ошибка: ${result.entity.message ?: result.entity.throwable?.message ?: ""}"
-                    publish()
+    private suspend fun persist(): String? = saveMutex.withLock {
+        val t = buildTrain() ?: return@withLock null
+        if (isNewTrain && isTrainEmpty(t)) return@withLock null
+        when (val result = trainUseCase.saveTrain(t).first { it !is ResultState.Loading }) {
+            is ResultState.Success -> {
+                val firstSave = isNewTrain
+                isNewTrain = false
+                saveError = null
+                if (firstSave && autoEditorActive) {
+                    autoRecorder.registerEditor(t.trainId, autoEditorOwner, ::onAutoRecordEvent, ::onMapShoulder)
                 }
+                publish()
             }
-            val names = t.stations.mapNotNull { it.stationName?.trim() }.filter { it.isNotBlank() }
-            if (names.isNotEmpty()) settingsUseCase.setStations(names)
+            is ResultState.Error -> {
+                saveError = "Ошибка: ${result.entity.message ?: result.entity.throwable?.message ?: ""}"
+                publish()
+                return@withLock null
+            }
+            else -> return@withLock null
         }
+        val names = t.stations.mapNotNull { it.stationName?.trim() }.filter { it.isNotBlank() }
+        if (names.isNotEmpty()) settingsUseCase.setStations(names)
+        t.trainId
+    }
+
+    /** Opening a linked screen needs the latest locally saved shoulder and train values. */
+    fun prepareLinkedScreen(onReady: (String?) -> Unit) {
+        autoSaveJob?.cancel()
+        scope.launch { onReady(persist()) }
     }
 
     /** Немедленное сохранение (сворачивание приложения, уход с экрана). */
@@ -959,7 +984,8 @@ class TrainScreenIosViewModel(
         }
 
         val allPhases = settings?.servicePhases.orEmpty()
-        val last = findLastFilledTime()
+        val action = nextTimeAction()
+        val target = action.index?.let(stations::getOrNull)
 
         return TrainScreenState(
             isLoading = isLoading,
@@ -996,7 +1022,10 @@ class TrainScreenIosViewModel(
             summaryTotalTime = total,
             summarySectionSpeed = section,
             summaryTechSpeed = tech,
-            goIsDeparture = stations.isEmpty() || last == null || !last.second,
+            goIsDeparture = action.departure,
+            persistedTrainId = t.trainId.takeUnless { isNewTrain },
+            timeActionStationId = target?.id,
+            timeActionStationName = target?.name?.takeIf { it.isNotBlank() },
             errorMessage = validationError,
             saveError = saveError,
             displayOffsetSeconds = offset,

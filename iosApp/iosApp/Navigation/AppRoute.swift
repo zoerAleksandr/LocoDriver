@@ -135,6 +135,7 @@ enum AppRoute: Hashable {
     case dataPrivacy
     case trackHistory
     case trainMap(trainId: String?)
+    case trainTrackProfile(trainID: String)
     case trainAutoRecord(trainID: String?, settingsOnly: Bool = false)
     case brakeCertificate(routeID: String?, trainID: String?)
     case brakeHolding(routeID: String?, trainID: String?)
@@ -167,6 +168,7 @@ enum AppRoute: Hashable {
         case .dataPrivacy: return "Данные и конфиденциальность"
         case .trackHistory: return "Мои треки"
         case .trainMap: return "Карта"
+        case .trainTrackProfile: return "Профиль пути"
         case .trainAutoRecord: return "Автозапись"
         case .brakeCertificate: return "Справка ВУ-45"
         case .brakeHolding: return "Закрепление поезда"
@@ -198,7 +200,7 @@ enum AppRoute: Hashable {
         case .referral: return "§18.R"
         case .dataPrivacy: return "§17.7"
         case .trackHistory: return "§17.8"
-        case .trainMap, .trainAutoRecord: return "§6.9"
+        case .trainMap, .trainTrackProfile, .trainAutoRecord: return "§6.9"
         case .brakeCertificate: return "§26"
         case .brakeHolding: return "§27"
         case .purchases: return "§19"

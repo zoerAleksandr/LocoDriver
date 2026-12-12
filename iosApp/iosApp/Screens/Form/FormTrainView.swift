@@ -1,11 +1,7 @@
 import SwiftUI
 import ComposeApp
 
-// Экран «Поезд» — SCREEN_SPECS §6.
-// Макет: design/src/ios-add-train.jsx → IOSScreenAddTrain; station-edit-sheet.jsx → StationEditSheetWrap(ios).
-// Логика и расчёты — Kotlin `TrainScreenIosViewModel` (аналог Android TrainFormViewModel).
-// По спеке (макет противоречит): «Готово» слева и ⚙ справа в топ-баре, автосейв без кнопки «Сохранить»,
-// станции добавляются кнопкой «+» на нижней панели.
+// Экран «Поезд» — SCREEN_SPECS §6. Данные и расчёты остаются в Kotlin.
 
 /// Поле с локальным текстом: внешнее значение подхватывается, только пока поле не в фокусе
 /// (иначе устаревший снимок состояния затирал бы быстрый ввод).
@@ -41,7 +37,7 @@ private struct TrainInputField: View {
 private enum TrainSheet: Identifiable {
     case station(index: Int, newId: String?)
     case segment(after: Int)
-    case phases, assists, inspector, history
+    case phases, assists, inspector, history, details, warnings
 
     var id: String {
         switch self {
@@ -51,6 +47,8 @@ private enum TrainSheet: Identifiable {
         case .assists: return "assists"
         case .inspector: return "inspector"
         case .history: return "history"
+        case .details: return "details"
+        case .warnings: return "warnings"
         }
     }
 }
@@ -64,7 +62,11 @@ struct FormTrainView: View {
     @State private var sheet: TrainSheet?
     @State private var deleteRequest: DSDeleteRequest?
     @State private var snackbars: [DSSnackbarItem] = []
-    @State private var showInfo = false
+    @State private var editingOrder = false
+    @State private var openingLinkedScreen = false
+    @State private var visible = false
+    @State private var showsInlineTitle = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -80,14 +82,16 @@ struct FormTrainView: View {
         .dsHideSystemNavBar()
         .navigationBarBackButtonHidden(true)
         .onAppear {
+            visible = true
             if !started {
                 started = true
                 vm.start(basicId: routeId, trainId: trainId)
             }
         }
+        .onDisappear { visible = false }
         .onChange(of: scenePhase) { phase in if phase != .active { vm.flush() } }
         .dsDeleteAlert($deleteRequest)
-        .dsSnackbarQueue(snackbars, bottomPadding: 110) { if !snackbars.isEmpty { snackbars.removeFirst() } }
+        .dsSnackbarQueue(snackbars, bottomPadding: 128) { if !snackbars.isEmpty { snackbars.removeFirst() } }
         .alert("Не удалось сохранить", isPresented: Binding(get: { vm.state?.saveError != nil }, set: { if !$0 { vm.clearSaveError() } })) {
             Button("OK", role: .cancel) { vm.clearSaveError() }
         } message: {
@@ -99,22 +103,36 @@ struct FormTrainView: View {
     // MARK: Навбар
 
     private var navBar: some View {
-        ZStack {
-            Text("Поезд").dsTextStyle(.navTitle).lineLimit(1)
-            HStack {
-                DSNavPillButton(title: "Готово") {
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    vm.flush()
-                    AppRouter.shared.back()
-                }
-                Spacer()
-                DSNavPillButton(icon: .gear, accessibilityLabel: "Настройки поезда") {
-                    AppRouter.shared.showSettingsSection(.train)
-                }
+        HStack {
+            Button {
+                vm.flush()
+                AppRouter.shared.back()
+            } label: {
+                Label("Маршрут", systemImage: "chevron.left").font(.body.weight(.medium))
+                    .frame(minHeight: 44)
             }
+            .accessibilityLabel("Назад, к маршруту")
+            Spacer(minLength: 3)
+            if showsInlineTitle, let s = vm.state {
+                Text(title(s)).font(.headline).lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 3)
+            }
+            Menu {
+                Button { AppRouter.shared.showSettingsSection(.train) } label: {
+                    Label("Настройки поезда", systemImage: "gearshape")
+                }
+                Button { sheet = .history } label: { Label("История данных", systemImage: "clock.arrow.circlepath") }
+                    .disabled(vm.state?.versionsText == nil)
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("Действия поезда")
         }
+        .tint(DSColor.accent)
         .padding(.horizontal, DSMetrics.screenPadX)
-        .padding(.vertical, 12)
         .background(DSColor.bg)
     }
 
@@ -148,95 +166,273 @@ struct FormTrainView: View {
         case .history:
             TrainHistorySheet(vm: vm, state0: s)
                 .presentationDetents([.large])
+        case .details:
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        additionalNumbers(s)
+                        numberCard(s)
+                        characteristicsCard(s)
+                    }
+                    .padding(DSMetrics.screenPadX)
+                }
+                .background(DSColor.bg)
+                .trainScrollDismissesKeyboard()
+                .navigationTitle("Данные поезда")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Готово") { vm.flush(); sheet = nil }
+                    }
+                }
+            }
+            .presentationDetents([.large])
+        case .warnings:
+            if let id = s.persistedTrainId {
+                TrainJournalReader(routeID: routeId, trainID: id)
+            }
         }
     }
 
-    // MARK: Содержимое
-
     private func content(_ s: TrainScreenState) -> some View {
-        ZStack(alignment: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let error = s.errorMessage {
-                        Text(error)
-                            .font(DSFont.sans(14, .medium)).foregroundColor(DSColor.danger)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(DSColor.danger.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
-                            .padding(.bottom, 10)
-                    }
-                    additionalNumbers(s)
-                    numberCard(s)
-                    if showInfo, let category = s.categoryText, !s.number.isEmpty {
-                        Text(category).font(DSFont.sans(14)).foregroundColor(DSColor.text)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 14).padding(.vertical, 12)
-                            .background(DSColor.bgSubtle)
-                            .clipShape(RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
-                            .padding(.top, 8)
-                    }
-                    characteristicsCard(s)
-                    if let versions = s.versionsText {
-                        DSTextAction(title: versions) { sheet = .history }.padding(.top, 8).padding(.horizontal, 4)
-                    }
-                    phaseCard(s)
-                    summaries(s)
-                    controlsRow(s)
-                    if let trainId {
-                        HStack(alignment: .top, spacing: 10) {
-                            TrainMapAutoRecordControl(trainID: trainId)
-                            Menu {
-                                Button {
-                                    vm.flush()
-                                    AppRouter.shared.show(.brakeCertificate(routeID: routeId, trainID: trainId))
-                                } label: { Label("Справка ВУ-45", systemImage: "doc.text") }
-                                Button {
-                                    vm.flush()
-                                    AppRouter.shared.show(.brakeHolding(routeID: routeId, trainID: trainId))
-                                } label: { Label("Закрепление поезда", systemImage: "wrench.and.screwdriver") }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                                    .font(.title3)
-                                    .frame(minWidth: 44, minHeight: 40)
-                            }
-                            .accessibilityLabel("Инструменты поезда")
-                            .accessibilityIdentifier("train.tools")
-                        }
-                        .padding(.top, 8)
-                    }
-
-                    DSGroupHeader(title: "МАРШРУТ") { routeButtons(s) }
-                    TrainStationListView(
-                        state: s,
-                        onStation: { sheet = .station(index: $0, newId: nil) },
-                        onSegment: { sheet = .segment(after: $0) },
-                        onMove: { vm.moveStation(from: $0, to: $1) },
-                        onDelete: { index in
-                            let stations = (s.stations as? [TrainStationUi]) ?? []
-                            let name = stations.indices.contains(index) ? stations[index].name : ""
-                            deleteRequest = DSDeleteRequest(title: name.isEmpty ? "Удалить станцию?" : "Удалить станцию \(name)?") {
-                                vm.deleteStation(index)
-                            }
-                        }
-                    )
-                    TrainSummaryPills(state: s)
-                    Spacer(minLength: 110)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let error = s.errorMessage {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.subheadline)
+                        .foregroundStyle(DSColor.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(DSColor.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
                 }
-                .padding(.horizontal, DSMetrics.screenPadX)
-                .padding(.top, 4)
-            }
-            .trainScrollDismissesKeyboard()
-            .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Готово") {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                heading(s)
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(key: TrainHeaderScrolled.self,
+                                value: proxy.frame(in: .named("trainScroll")).maxY < 2)
+                        }
                     }
-                }
+                passport(s)
+                phaseCard(s)
+                shortcuts(s)
+                stationSection(s)
+                TrainSummaryPills(state: s)
+                toolsSection(s)
             }
-            bottomBar(s)
+            .padding(.horizontal, DSMetrics.screenPadX)
+            .padding(.top, 6)
+            .padding(.bottom, 16)
         }
+        .coordinateSpace(name: "trainScroll")
+        .onPreferenceChange(TrainHeaderScrolled.self) { showsInlineTitle = $0 }
+        .safeAreaInset(edge: .bottom, spacing: 0) { workBar(s) }
+    }
+
+    private func title(_ s: TrainScreenState) -> String {
+        if !s.number.isEmpty { return "Поезд № \(s.number)" }
+        return s.persistedTrainId == nil ? "Новый поезд" : "Поезд"
+    }
+
+    private func heading(_ s: TrainScreenState) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Button { sheet = .details } label: {
+                HStack(spacing: 8) {
+                    Text(title(s))
+                        .font(.largeTitle.bold())
+                        .foregroundStyle(DSColor.text)
+                    Image(systemName: "pencil").font(.subheadline).foregroundStyle(DSColor.accent)
+                }
+                .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Редактировать номер и данные состава")
+            .accessibilityIdentifier("train.details")
+            if let category = s.categoryText, !category.isEmpty {
+                Text(category).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func passport(_ s: TrainScreenState) -> some View {
+        DSCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Состав").font(.headline)
+                    Spacer()
+                    Button("Править") { sheet = .details }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                .tint(DSColor.accent)
+                let columns = Array(repeating: GridItem(.flexible(), alignment: .leading), count: typeSize.isAccessibilitySize ? 1 : 3)
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
+                    metric("Масса", s.weight.isEmpty ? "—" : "\(s.weight) т")
+                    metric("Оси", s.axle.isEmpty ? "—" : s.axle)
+                    metric("Длина", s.lengthMetersText.map { $0.replacingOccurrences(of: "· ", with: "") } ?? "—")
+                }
+                Divider().accessibilityHidden(true)
+                Button { sheet = .details } label: {
+                    HStack {
+                        Text("Пробег").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(s.distance.isEmpty || s.distance == "0" ? "Указать" : "\(s.distance) км")
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .tint(DSColor.accent)
+                if let versions = s.versionsText {
+                    Button(versions) { sheet = .history }
+                        .font(.subheadline)
+                        .tint(DSColor.accent)
+                        .frame(minHeight: 44)
+                }
+            }.padding(.horizontal, 14).padding(.bottom, 4)
+        }
+    }
+
+    private func metric(_ caption: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value).font(.headline.monospacedDigit()).foregroundStyle(DSColor.text)
+            Text(caption).font(.caption).foregroundStyle(.secondary)
+        }.accessibilityElement(children: .combine)
+    }
+
+    private func shortcuts(_ s: TrainScreenState) -> some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 3)
+        return LazyVGrid(columns: columns, spacing: 8) {
+            shortcut("Карта", icon: "map", id: "train.map") {
+                openLinked { AppRouter.shared.showTrainMap(trainId: $0) }
+            }
+            shortcut("Профиль", icon: "chart.xyaxis.line", id: "train.profile") {
+                openLinked { AppRouter.shared.show(.trainTrackProfile(trainID: $0)) }
+            }
+            shortcut("ДУ-61", icon: "doc.text", id: "train.warnings") { sheet = .warnings }
+        }
+        .disabled(s.persistedTrainId == nil || openingLinkedScreen)
+    }
+
+    private func openLinked(_ action: @escaping (String) -> Void) {
+        guard !openingLinkedScreen else { return }
+        openingLinkedScreen = true
+        vm.prepareLinkedScreen { id in
+            openingLinkedScreen = false
+            guard visible, let id else { return }
+            action(id)
+        }
+    }
+
+    private func shortcut(_ label: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: icon).font(.body.weight(.medium)).accessibilityHidden(true)
+                Text(label).font(.caption.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 58)
+            .padding(.horizontal, 6)
+            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 14))
+            .contentShape(Rectangle())
+        }
+        .tint(DSColor.accent)
+        .accessibilityIdentifier(id)
+    }
+
+    private func stationSection(_ s: TrainScreenState) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Станции").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Menu {
+                    Button { editingOrder.toggle() } label: {
+                        Label(editingOrder ? "Завершить перестановку" : "Изменить порядок", systemImage: "arrow.up.arrow.down")
+                    }
+                    Button { vm.toggleSortOrder() } label: {
+                        Label(s.isReversed ? "Обычный порядок показа" : "Обратный порядок показа", systemImage: "arrow.up.arrow.down.circle")
+                    }
+                    Button { _ = vm.toggleSegmentsVisibility() } label: {
+                        Label(s.showSegments ? "Скрыть перегоны" : "Показать перегоны", systemImage: "rectangle.split.1x2")
+                    }
+                } label: {
+                    Text(editingOrder ? "Порядок" : "Править").font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                }.tint(DSColor.accent)
+            }
+            if s.stations.isEmpty {
+                DSCard {
+                    Text("Станций пока нет. Добавьте первую или запишите отправление.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                }
+            } else {
+                TrainStationListView(state: s, editingOrder: editingOrder,
+                    onStation: { sheet = .station(index: $0, newId: nil) },
+                    onSegment: { sheet = .segment(after: $0) },
+                    onMove: { vm.moveStation(from: $0, to: $1) },
+                    onDelete: { index in
+                        let stations = (s.stations as? [TrainStationUi]) ?? []
+                        guard stations.indices.contains(index) else { return }
+                        let id = stations[index].id
+                        let name = stations[index].name
+                        deleteRequest = DSDeleteRequest(title: name.isEmpty ? "Удалить станцию?" : "Удалить станцию \(name)?") {
+                            guard let live = vm.state?.stations as? [TrainStationUi],
+                                  let current = live.firstIndex(where: { $0.id == id }) else { return }
+                            vm.deleteStation(current)
+                        }
+                    })
+            }
+        }
+    }
+
+    private func toolsSection(_ s: TrainScreenState) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Инструменты").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            DSCard {
+                VStack(spacing: 0) {
+                    tool("ВУ-45", subtitle: "Справка о тормозах", icon: "doc.text") {
+                        openLinked { AppRouter.shared.show(.brakeCertificate(routeID: routeId, trainID: $0)) }
+                    }.disabled(s.persistedTrainId == nil || openingLinkedScreen)
+                    Divider().padding(.leading, 54)
+                    tool("Закрепление", subtitle: "Башмаки и ручные тормоза", icon: "wrench.and.screwdriver") {
+                        openLinked { AppRouter.shared.show(.brakeHolding(routeID: routeId, trainID: $0)) }
+                    }.disabled(s.persistedTrainId == nil || openingLinkedScreen)
+                    Divider().padding(.leading, 54)
+                    tool("Тяга и состав",
+                         subtitle: (s.assistSummary as? [TrainSummaryRowUi])?.map(\.title).joined(separator: " · ").trainNonEmpty
+                            ?? "Толкач, двойная тяга и сдвоенный поезд",
+                         icon: "train.side.front.car") { sheet = .assists }
+                    Divider().padding(.leading, 54)
+                    tool("Вагонник", subtitle: s.carInspectorSummary?.details.trainNonEmpty ?? "Данные вагонного осмотра",
+                         icon: "person.text.rectangle") {
+                        vm.addCarInspector()
+                        sheet = .inspector
+                    }
+                }
+            }
+        }
+    }
+
+    private func tool(_ label: String, subtitle: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .foregroundStyle(DSColor.accent)
+                    .frame(width: 34, height: 34)
+                    .background(DSColor.accentSoft, in: RoundedRectangle(cornerRadius: 9))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(DSColor.text)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            .frame(minHeight: 48)
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }.buttonStyle(DSRowPressStyle())
     }
 
     // MARK: Номера
@@ -278,13 +474,6 @@ struct FormTrainView: View {
                     cell(title: "Номер") {
                         HStack {
                             TrainInputField(value: s.number, placeholder: "№", keyboard: .decimalPad, prefix: "№ ") { vm.setNumber($0) }
-                            if !s.number.isEmpty {
-                                Button { showInfo.toggle() } label: {
-                                    DSIcon.info.image.font(.system(size: 17)).foregroundColor(DSColor.accent)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(Text("Категория поезда"))
-                            }
                         }
                     }
                 }
@@ -335,154 +524,210 @@ struct FormTrainView: View {
 
     private func phaseCard(_ s: TrainScreenState) -> some View {
         DSCard {
-            HStack(spacing: 12) {
-                Button { sheet = .phases } label: {
-                    HStack(spacing: 12) {
-                        DSIconAvatar(icon: .train, size: .lg, tone: .accent)
-                        if s.hasPhase {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Плечо").dsTextStyle(.captionMuted)
-                                Text(s.phaseTitle).font(DSFont.sans(16)).foregroundColor(DSColor.text).lineLimit(1)
+            Button { sheet = .phases } label: {
+                HStack(spacing: 12) {
+                    if s.hasPhase {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Плечо").font(.caption).foregroundStyle(.secondary)
+                            Text(s.phaseTitle).font(.headline).foregroundStyle(DSColor.text)
+                            if !s.phaseDistanceText.isEmpty {
+                                Text(s.phaseDistanceText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             }
-                            Spacer(minLength: 6)
-                            Text(s.phaseDistanceText).font(DSFont.mono(13, .medium)).foregroundColor(DSColor.textMuted)
-                        } else {
-                            Text("Выбрать плечо").font(DSFont.sans(16)).foregroundColor(DSColor.textMuted)
-                            Spacer()
                         }
+                    } else {
+                        Text("Выбрать плечо").font(.body).foregroundStyle(DSColor.text)
                     }
-                    .contentShape(Rectangle())
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                if s.hasPhase {
-                    Button { vm.selectPhase(nil) } label: {
-                        DSIcon.close.image.font(.system(size: 11, weight: .bold)).foregroundColor(DSColor.textMuted)
-                            .frame(width: 24, height: 24).background(DSColor.bgSubtle).clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("Снять плечо"))
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .frame(minHeight: 54)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(DSRowPressStyle())
+            .accessibilityIdentifier("train.shoulder")
+        }
+    }
+
+    private func workBar(_ s: TrainScreenState) -> some View {
+        VStack(spacing: 5) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    recordingControl(s)
+                    Spacer(minLength: 0)
+                    TrainStopwatchChip(vm: vm)
+                    Spacer(minLength: 0)
+                    addStation
+                }
+                VStack(spacing: 0) {
+                    HStack { recordingControl(s); Spacer(minLength: 4); addStation }
+                    TrainStopwatchChip(vm: vm)
                 }
             }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .frame(minHeight: 56)
-        }
-        .padding(.top, 10)
-    }
-
-    // MARK: Сводки тяги и вагонника
-
-    @ViewBuilder
-    private func summaries(_ s: TrainScreenState) -> some View {
-        let assist = (s.assistSummary as? [TrainSummaryRowUi]) ?? []
-        if !assist.isEmpty {
-            summaryBlock(assist) { sheet = .assists }
-        }
-        if let inspector = s.carInspectorSummary {
-            summaryBlock([inspector]) { sheet = .inspector }
-        }
-    }
-
-    private func summaryBlock(_ rows: [TrainSummaryRowUi], action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(row.title).dsTextStyle(.captionMuted)
-                        if !row.details.isEmpty {
-                            Text(row.details).font(DSFont.sans(15)).foregroundColor(DSColor.text)
-                        }
+            Button { vm.go(departure: s.goIsDeparture, stationID: s.timeActionStationId) } label: {
+                VStack(spacing: 2) {
+                    Text(s.goIsDeparture ? "Записать отправление" : "Записать прибытие")
+                        .font(.headline)
+                    if let target = s.timeActionStationName {
+                        Text(target).font(.caption).opacity(0.82)
                     }
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(DSColor.accentSoft)
-            .clipShape(RoundedRectangle(cornerRadius: DSRadius.card, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .padding(.top, 10)
-    }
-
-    // MARK: Секундомер и GO
-
-    private func controlsRow(_ s: TrainScreenState) -> some View {
-        // Секундомер по центру, GO справа; автозапись отдельной строкой для VoiceOver и крупных шрифтов.
-        ZStack {
-            TrainStopwatchChip(vm: vm)
-            HStack {
-                Spacer()
-                TrainGoButton(isDeparture: s.goIsDeparture) { vm.go() }
-            }
-        }
-        .padding(.top, 14)
-    }
-
-    // MARK: Заголовок «МАРШРУТ»: сортировка и перегоны
-
-    private func routeButtons(_ s: TrainScreenState) -> some View {
-        HStack(spacing: 10) {
-            circle(system: "arrow.up.arrow.down", label: "Порядок станций") { vm.toggleSortOrder() }
-                .rotationEffect(.degrees(s.isReversed ? 180 : 0))
-                .animation(.easeInOut(duration: 0.3), value: s.isReversed)
-            circle(system: s.showSegments ? "rectangle.compress.vertical" : "rectangle.expand.vertical",
-                   label: s.showSegments ? "Скрыть перегоны" : "Показать перегоны") {
-                let shown = vm.toggleSegmentsVisibility()
-                snackbars.append(DSSnackbarItem(text: shown ? "Перегоны показаны" : "Перегоны скрыты"))
-            }
-        }
-    }
-
-    private func circle(system: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system).font(.system(size: 14, weight: .medium)).foregroundColor(DSColor.text)
-                .frame(width: 36, height: 36)
-                .background(DSColor.accent.opacity(0.14))
-                .clipShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(label))
-    }
-
-    // MARK: Нижняя панель
-
-    private func bottomBar(_ s: TrainScreenState) -> some View {
-        HStack(spacing: 0) {
-            barButton(system: "link", label: "Вагонник", dot: s.inspectorHasData) {
-                vm.addCarInspector()
-                sheet = .inspector
-            }
-            barButton(system: "slider.horizontal.3", label: "Параметры поезда", dot: s.assistHasData) { sheet = .assists }
-            if let trainId {
-                barButton(system: "map", label: "Карта поезда", dot: false) {
-                    vm.flush()
-                    AppRouter.shared.showTrainMap(trainId: trainId)
-                }
-            }
-            Button { sheet = .station(index: -1, newId: vm.makeStationId()) } label: {
-                DSIcon.plus.image.font(.system(size: 24, weight: .semibold)).foregroundColor(DSColor.accentInk)
-                    .frame(width: 56, height: 56).background(DSColor.accent).clipShape(Circle())
-                    .dsShadow(.floating)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .padding(.vertical, 3)
+                .foregroundStyle(DSColor.ctaInk)
+                .background(DSColor.cta, in: RoundedRectangle(cornerRadius: 14))
             }
             .buttonStyle(DSPressableStyle())
-            .frame(maxWidth: .infinity)
-            .accessibilityLabel(Text("Добавить станцию"))
+            .accessibilityIdentifier("train.recordTime")
         }
-        .padding(.top, 8)
-        .padding(.bottom, 12)
-        .background(DSColor.surface.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) { DSDivider(inset: 0) }
+        .padding(.horizontal, DSMetrics.screenPadX)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+        .background(.regularMaterial)
+        .overlay(alignment: .top) { Divider() }
     }
 
-    private func barButton(system: String, label: String, dot: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system).font(.system(size: 20)).foregroundColor(DSColor.text)
-                .frame(width: 48, height: 48)
-                .overlay(alignment: .topTrailing) {
-                    if dot { Circle().fill(DSColor.warning).frame(width: 9, height: 9).offset(x: -4, y: 4) }
-                }
+    @ViewBuilder private func recordingControl(_ s: TrainScreenState) -> some View {
+        if let id = s.persistedTrainId {
+            TrainMapAutoRecordControl(trainID: id, showsDetails: false)
+        } else {
+            Label("Автозапись", systemImage: "record.circle")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .frame(minHeight: 44)
+                .accessibilityHint("Сначала заполните данные поезда")
         }
-        .buttonStyle(.plain)
-        .frame(maxWidth: .infinity)
-        .accessibilityLabel(Text(label))
+    }
+
+    private var addStation: some View {
+        Button { sheet = .station(index: -1, newId: vm.makeStationId()) } label: {
+            Label("Станция", systemImage: "plus")
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+        }
+        .tint(DSColor.accent)
+        .accessibilityLabel("Добавить станцию")
+        .accessibilityIdentifier("train.addStation")
+    }
+}
+
+private struct TrainHeaderScrolled: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+private extension String {
+    var trainNonEmpty: String? { isEmpty ? nil : self }
+}
+
+
+/// Read-only access to the existing journal. No writes or profile speed calculations.
+private struct TrainJournalReader: View {
+    let routeID: String
+    let trainID: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if #available(iOS 17.0, *) {
+                    Content(routeID: routeID, trainID: trainID)
+                } else {
+                    Text("Для просмотра журнала нужна iOS 17 или новее.").padding()
+                }
+            }
+            .navigationTitle("ДУ-61")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
+        }
+        .presentationDetents([.large])
+    }
+
+    @available(iOS 17.0, *)
+    private struct Content: View {
+        let routeID: String
+        let trainID: String
+        @ObservedObject private var auth = AuthSession.shared
+        @Environment(\.scenePhase) private var scenePhase
+        @State private var rows: [ProfileDU61Journal.Wire] = []
+        @State private var loading = true
+        @State private var message: String?
+        @State private var revision = 0
+
+        private var sessionKey: String { String(auth.isAuthorized && scenePhase == .active) + "/" + String(revision) }
+
+        var body: some View {
+            List {
+                if !auth.isAuthorized {
+                    Text("Войдите в аккаунт, чтобы открыть журнал поезда.").foregroundStyle(.secondary)
+                } else if scenePhase != .active || loading {
+                    ProgressView("Загрузка журнала")
+                } else if let message {
+                    Text(message).foregroundStyle(.secondary)
+                    Button("Повторить") { revision += 1 }
+                } else if rows.isEmpty {
+                    Text("В журнале этого поезда нет записей.").foregroundStyle(.secondary)
+                } else {
+                    if rows.contains(where: { $0.exitAt == nil }) {
+                        entries("Не завершены", rows.filter { $0.exitAt == nil })
+                    }
+                    if rows.contains(where: { $0.exitAt != nil }) {
+                        entries("История", rows.filter { $0.exitAt != nil })
+                    }
+                }
+            }
+            .task(id: sessionKey) { await reload() }
+            .refreshable { revision += 1 }
+        }
+
+        private func entries(_ title: String, _ items: [ProfileDU61Journal.Wire]) -> some View {
+            Section(title) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, row in
+                    VStack(alignment: .leading, spacing: 5) {
+                        let kind = ProfileDU61Draft.Kind(rawValue: row.kind)?.title ?? "Предупреждение"
+                        Text(kind).font(.headline)
+                        if let speed = row.limitKmh, row.kind == "speed", (1...200).contains(speed) {
+                            Text("\(speed) км/ч").font(.subheadline.monospacedDigit())
+                        }
+                        if let first = row.startAbsKm, let last = row.endAbsKm, first.isFinite, last.isFinite {
+                            Text("\(kilometer(first)) — \(kilometer(last)) км").font(.subheadline)
+                        }
+                        if let track = row.trackLabel, !track.isEmpty {
+                            Text("Путь: \(track)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 3)
+                }
+            }
+        }
+
+        private func kilometer(_ km: Double) -> String {
+            km.formatted(.number.locale(Locale(identifier: "ru_RU")).precision(.fractionLength(0...3)))
+        }
+
+        @MainActor private func reload() async {
+            rows = []
+            message = nil
+            loading = true
+            let key = sessionKey
+            guard auth.isAuthorized && scenePhase == .active else { return }
+            do {
+                let found = try await ProfileDU61Journal.shared.trainRows(routeID: routeID, trainID: trainID) {
+                    try await IosViewModelHelper.shared.getAuthSessionHolder().currentToken()
+                }
+                guard !Task.isCancelled, key == sessionKey else { return }
+                rows = found.filter { !$0.isDeleted }
+            } catch {
+                guard !Task.isCancelled, key == sessionKey else { return }
+                if (error as? ProfileDU61Journal.Failure) == .signIn {
+                    message = "Войдите в аккаунт, чтобы открыть журнал поезда."
+                } else {
+                    message = "Не удалось открыть журнал поезда."
+                }
+            }
+            loading = false
+        }
     }
 }

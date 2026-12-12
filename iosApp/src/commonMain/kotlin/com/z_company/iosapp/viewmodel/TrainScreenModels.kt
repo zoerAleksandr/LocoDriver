@@ -133,4 +133,8 @@ data class TrainScreenState(
     val stationSuggestions: List<String> = emptyList(),
     val seriesSuggestions: List<String> = emptyList(),
     val displayOffsetSeconds: Int = 3 * 3600,
+    /** ID from a successful local load or save, never a draft or train number. */
+    val persistedTrainId: String? = null,
+    val timeActionStationId: String? = null,
+    val timeActionStationName: String? = null,
 )

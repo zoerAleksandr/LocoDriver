@@ -22,6 +22,9 @@ final class TrainScreenViewModelWrapper: ObservableObject {
 
     func start(basicId: String, trainId: String?) { viewModel.start(basicId: basicId, trainId: trainId) }
     func flush() { viewModel.flush() }
+    func prepareLinkedScreen(_ onReady: @escaping (String?) -> Void) {
+        viewModel.prepareLinkedScreen { id in DispatchQueue.main.async { onReady(id) } }
+    }
     func clearSaveError() { viewModel.clearSaveError() }
 
     // Номера и характеристики
@@ -88,6 +91,8 @@ final class TrainScreenViewModelWrapper: ObservableObject {
     func suggestStations(_ q: String) -> [String] { (viewModel.suggestStations(query: q) as? [String]) ?? [] }
     func removeStationSuggestion(_ v: String) { viewModel.removeStationSuggestion(name: v) }
 
-    func go() { viewModel.go() }
+    func go(departure: Bool, stationID: String?) {
+        viewModel.go(expectedDeparture: departure, expectedStationId: stationID)
+    }
     func stopwatch(now: Date) -> TrainStopwatchUi { viewModel.stopwatch(nowMs: TimeFormatter.dateToMs(now)) }
 }
