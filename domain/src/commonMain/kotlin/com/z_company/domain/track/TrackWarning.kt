@@ -321,6 +321,8 @@ data class WarningSpeech(
     val key: String? = null,
     val shouldPlay: (() -> Boolean)? = null,
     val onPlayed: (() -> Unit)? = null,
+    /** Говорится и на стоянке: остановка озвучки при фиксе «поезд стоит» её не прерывает (оповещение о стоянке). */
+    val acrossStop: Boolean = false,
 )
 
 /** Фраза, когда последнее предупреждение проследовано. */
@@ -357,13 +359,15 @@ class WarningSpeechQueue {
     }
 
     /**
-     * При остановке оставляет сообщения о выходе и позже (они прозвучат с возобновлением движения); [playing] - фраза, оборванная
+     * При остановке оставляет сообщения о выходе и позже (они прозвучат с возобновлением движения) и сообщения,
+     * которые звучат и на стоянке ([WarningSpeech.acrossStop]); [playing] - фраза, оборванная
      * на середине, она возвращается в очередь. Сброшенные ожидающие возвращаются: они не прозвучали.
      */
     fun retainCompletion(playing: WarningSpeech?): List<WarningSpeech> {
-        val dropped = items.filter { it.speech.priority < WarningSpeechPriority.EXIT }.map { it.speech }
-        items.removeAll { it.speech.priority < WarningSpeechPriority.EXIT }
-        if (playing != null && playing.priority >= WarningSpeechPriority.EXIT) add(playing)
+        fun drops(s: WarningSpeech) = s.priority < WarningSpeechPriority.EXIT && !s.acrossStop
+        val dropped = items.filter { drops(it.speech) }.map { it.speech }
+        items.removeAll { drops(it.speech) }
+        if (playing != null && (playing.priority >= WarningSpeechPriority.EXIT || playing.acrossStop)) add(playing)
         return dropped
     }
 

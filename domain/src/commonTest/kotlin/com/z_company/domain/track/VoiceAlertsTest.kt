@@ -263,4 +263,35 @@ class VoiceAlertsTest {
         assertEquals(30 * 60_000L, VoiceTriggers.dwellThresholdMs(passenger = false))
         assertEquals(20 * 60_000L, VoiceTriggers.dwellThresholdMs(passenger = true))
     }
+
+    // --- оповещение о стоянке: «Мы стоим уже N минут» ---
+    @Test fun dwellAnnouncementFiresOncePerThresholdAndResetsOnMovement() {
+        val d = DwellAnnouncements()
+        val min = 60_000L
+        val t0 = 1_800_000_000_000L
+        val all = listOf(5, 20, 30)
+        assertEquals(emptyList(), d.update(DwellFix.STANDING, t0, all))
+        assertEquals(emptyList(), d.update(DwellFix.STANDING, t0 + 4 * min, all), "до порога тихо")
+        assertEquals(listOf(5), d.update(DwellFix.STANDING, t0 + 5 * min, all))
+        assertEquals(emptyList(), d.update(DwellFix.STANDING, t0 + 6 * min, all), "порог срабатывает один раз")
+        assertEquals(listOf(20), d.update(DwellFix.STANDING, t0 + 20 * min, all))
+        assertEquals(listOf(30), d.update(DwellFix.STANDING, t0 + 30 * min, all))
+        // Движение сбрасывает счётчик: следующая стоянка считается заново.
+        assertEquals(emptyList(), d.update(DwellFix.MOVING, t0 + 31 * min, all))
+        assertEquals(emptyList(), d.update(DwellFix.STANDING, t0 + 32 * min, all))
+        assertEquals(listOf(5), d.update(DwellFix.STANDING, t0 + 37 * min, all))
+    }
+
+    @Test fun dwellHoldsAcrossUnknownFixesAndLateThresholds() {
+        val d = DwellAnnouncements()
+        val min = 60_000L
+        val t0 = 1_800_000_000_000L
+        d.update(DwellFix.STANDING, t0, listOf(5))
+        assertEquals(emptyList(), d.update(DwellFix.UNKNOWN, t0 + 10 * min, listOf(5)))
+        assertEquals(listOf(5), d.update(DwellFix.STANDING, t0 + 12 * min, listOf(5)), "пропуск фиксов счётчик не сбросил")
+        // Порог, включённый позже, срабатывает от начала той же стоянки; невыбранные пороги молчат.
+        assertEquals(listOf(30), d.update(DwellFix.STANDING, t0 + 41 * min, listOf(30)))
+        assertEquals(emptyList(), d.update(DwellFix.STANDING, t0 + 42 * min, listOf(30)))
+        assertEquals(emptyList(), d.update(DwellFix.STANDING, t0 + 50 * min, emptyList()), "пороги не выбраны")
+    }
 }

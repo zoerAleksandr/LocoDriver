@@ -78,6 +78,41 @@ class VoiceRepeatState(private val settings: VoiceCategorySettings) {
     fun reset() { spoken = false; lastSpokenMs = 0L; passedSteps = 0 }
 }
 
+/** Что видит счётчик стоянки: движение, стоянка или фикса нет/несвежий (время не идёт и не сбрасывается). */
+enum class DwellFix { MOVING, STANDING, UNKNOWN }
+
+/**
+ * Оповещение о стоянке: «Мы стоим уже N минут» по выбранным порогам (5/20/30). Стоянка начинается с первого свежего
+ * фикса «стоит» (медленнее [VoiceTriggers.MOVEMENT_SPEED_KMH]) после движения; каждый порог срабатывает один раз
+ * за стоянку, движение сбрасывает счётчик. [DwellFix.UNKNOWN] держит состояние: пропадание фиксов не останавливает
+ * и не обнуляет счётчик. Время - поступления фикса (те же часы, что у свежести).
+ */
+class DwellAnnouncements {
+    private var standingSinceMs: Long? = null
+    private val spoken = mutableSetOf<Int>()
+
+    /** Один такт; возвращает минуты выбранных порогов, о которых сказать сейчас (по возрастанию). */
+    fun update(state: DwellFix, nowMs: Long, thresholdsMin: Collection<Int>): List<Int> {
+        when (state) {
+            DwellFix.MOVING -> {
+                standingSinceMs = null
+                spoken.clear()
+                return emptyList()
+            }
+            DwellFix.UNKNOWN -> return emptyList()
+            DwellFix.STANDING -> Unit
+        }
+        val since = standingSinceMs
+        if (since == null) {
+            standingSinceMs = nowMs
+            return emptyList()
+        }
+        val elapsed = nowMs - since
+        if (elapsed < 0L) return emptyList()
+        return thresholdsMin.filter { it > 0 && elapsed >= it * 60_000L && spoken.add(it) }.sorted()
+    }
+}
+
 /**
  * Тормозные пробы и константные скорости — решения, что озвучивать при отправлении со станции. Чистые функции.
  */

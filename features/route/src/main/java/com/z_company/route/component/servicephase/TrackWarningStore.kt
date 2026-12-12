@@ -160,6 +160,18 @@ internal class WarningVoiceSettings(context: Context) {
         get() = prefs.getFloat("rate", 1.0f)
         set(v) { prefs.edit().putFloat("rate", v).apply() }
 
+    /** Выбранные пороги оповещения о стоянке, мин ([com.z_company.domain.track.WarnPhrases.DWELL_MINUTES]); пусто - выключено. */
+    fun dwellMinutes(): List<Int> =
+        prefs.getString("dwell.minutes", null)?.split(",")?.mapNotNull { it.trim().toIntOrNull() }
+            ?.filter { it in com.z_company.domain.track.WarnPhrases.DWELL_MINUTES }?.distinct()?.sorted()
+            ?: emptyList()
+
+    fun setDwellMinutes(minutes: List<Int>) {
+        val value = minutes.filter { it in com.z_company.domain.track.WarnPhrases.DWELL_MINUTES }
+            .distinct().sorted().joinToString(",")
+        prefs.edit().apply { if (value.isEmpty()) remove("dwell.minutes") else putString("dwell.minutes", value) }.apply()
+    }
+
     /** Голосовой пакет предзаписи; сейчас один — Вера. */
     var voicePack: String
         get() = prefs.getString("voicePack", "vera")?.takeIf { it in KNOWN_PACKS } ?: "vera"
@@ -489,6 +501,11 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
     }
 
     private fun stopPlayback(preserveCompletion: Boolean = false, replayCutKeyed: Boolean = false) {
+        // Фраза, которая звучит и на стоянке (оповещение о стоянке), договаривается: следующий фикс «поезд стоит» её не режет.
+        if (preserveCompletion && !replayCutKeyed && playing?.acrossStop == true) {
+            queue.retainCompletion(null)
+            return
+        }
         ++playbackGeneration
         previewing = false
         val cut = playing

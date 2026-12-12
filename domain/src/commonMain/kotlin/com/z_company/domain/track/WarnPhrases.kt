@@ -197,6 +197,13 @@ object WarnPhrases {
     /** «Сейчас проба тормозов» голосом Веры. */
     fun brakeAtPlace(): WarnPhrase = phrase(listOf("brake_at_place"))
 
+    /** Доступные пороги оповещения о стоянке, мин (настройка «Стоянка»); для каждого - цельная запись Веры. */
+    val DWELL_MINUTES = listOf(5, 20, 30)
+
+    /** «Мы стоим уже N минут» (N - выбранный порог стоянки из [DWELL_MINUTES]). */
+    fun dwell(minutes: Int): WarnPhrase =
+        if (minutes in DWELL_MINUTES) phrase(listOf("dwell_$minutes")) else text("Мы стоим уже $minutes минут")
+
     /** «Через N километров смена постоянной скорости на S километров в час». */
     fun constChange(distKm: Int, new: Int): WarnPhrase =
         phrase(listOf("const_change_head") + cardParts(distKm) + kilometerWordKey(distKm) + "const_change_to" + kmhKeys(new))

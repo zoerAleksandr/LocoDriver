@@ -75,7 +75,7 @@ internal fun VoiceAlertsScreen(onDismiss: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text("Озвучка", style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
                             Text(
-                                "Голосовые оповещения в поездке: предупреждения, переезды, пробы тормозов, постоянные скорости.",
+                                "Голосовые оповещения в поездке: предупреждения, переезды, пробы тормозов, постоянные скорости, стоянка.",
                                 style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
                             )
                         }
@@ -97,11 +97,51 @@ internal fun VoiceAlertsScreen(onDismiss: () -> Unit) {
                     )
                 }
                 VoiceCategory.entries.forEach { c -> CategoryCard(settings, c, tick) }
+                DwellCard(settings, tick)
             }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PstButton("Проверить", testVoice::playPreview,
                     kind = PstButtonKind.TONAL, modifier = Modifier.fillMaxWidth())
                 PstButton("Готово", onDismiss, kind = PstButtonKind.CTA, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+/** «Стоянка»: выбор порогов «Мы стоим уже N минут» (мультивыбор; пусто - выключено). */
+@Composable
+private fun DwellCard(settings: WarningVoiceSettings, tick: Int) {
+    var selected by remember(tick) { mutableStateOf(settings.dwellMinutes().toSet()) }
+    Column(
+        modifier = Modifier.fillMaxWidth().background(Pst.surface, RoundedCornerShape(16.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            "Стоянка",
+            style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+            color = if (selected.isEmpty()) Pst.textMuted else Pst.text,
+        )
+        Text(
+            if (selected.isEmpty()) "Выключено — выберите, о какой стоянке сообщать."
+            else "«Мы стоим уже N минут» — один раз за стоянку, по каждому выбранному порогу.",
+            style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            com.z_company.domain.track.WarnPhrases.DWELL_MINUTES.forEach { m ->
+                val on = m in selected
+                Text(
+                    "$m мин",
+                    style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (on) Pst.onAccent else Pst.text,
+                    modifier = Modifier
+                        .background(if (on) Pst.accent else Pst.bgSubtle, RoundedCornerShape(12.dp))
+                        .clickable {
+                            selected = if (m in selected) selected - m else selected + m
+                            settings.setDwellMinutes(selected.toList())
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    maxLines = 1,
+                )
             }
         }
     }

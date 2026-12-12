@@ -988,6 +988,7 @@ internal class ProfileModel(
     private val permanentSpeedAnnouncement = PermanentSpeedAnnouncement()
     /** Время первого фикса непрерывного движения (для повтора оборванных фраз); null - поезд не в движении. */
     private var movingSinceMs: Long? = null
+    private val dwellAnnouncements = com.z_company.domain.track.DwellAnnouncements()
     private val wholeSectionSpeedAnnouncements = com.z_company.domain.track.WholeSectionSpeedAnnouncementGate()
 
     /** Ключ записи истории: участок + направление + плечо (первая и последняя станции плеча); читается история всех ключей участка. */
@@ -2275,12 +2276,42 @@ internal class ProfileModel(
     }
 
     /**
+     * «Мы стоим уже N минут» по выбранным в «Настройке голоса» порогам (5/20/30): счётчик идёт по свежим фиксам
+     * «поезд стоит», движение сбрасывает. Фраза не прерывается следующим фиксом стоянки ([WarningSpeech.acrossStop]).
+     */
+    private fun announceDwell(fix: GeoFix?, receivedAtMs: Long, moving: Boolean) {
+        val v = voice ?: return
+        val thresholds = voiceSettings?.dwellMinutes().orEmpty()
+        if (thresholds.isEmpty()) {
+            dwellAnnouncements.update(com.z_company.domain.track.DwellFix.UNKNOWN, 0L, emptyList())
+            return
+        }
+        val now = System.currentTimeMillis()
+        val state = when {
+            fix == null || receivedAtMs == 0L || !VoiceTriggers.fixIsFresh(receivedAtMs, now) ->
+                com.z_company.domain.track.DwellFix.UNKNOWN
+            moving -> com.z_company.domain.track.DwellFix.MOVING
+            else -> com.z_company.domain.track.DwellFix.STANDING
+        }
+        dwellAnnouncements.update(state, receivedAtMs, thresholds).forEach { minutes ->
+            v.speak(
+                com.z_company.domain.track.WarningSpeech(
+                    com.z_company.domain.track.WarnPhrases.dwell(minutes),
+                    com.z_company.domain.track.WarningSpeechPriority.ENTER,
+                    acrossStop = true,
+                )
+            )
+        }
+    }
+
+    /**
      * [timeMs] - время фикса от GNSS (расчёты по оси), [receivedAtMs] - когда фикс поступил по часам телефона (свежесть
      * для озвучки): это разные часы, сравнивать их нельзя ([VoiceTriggers.fixIsFresh]). 0 - фикса восстановлен из кэша.
      */
     suspend fun onFix(fix: GeoFix?, speedKmh: Double?, timeMs: Long, receivedAtMs: Long = System.currentTimeMillis()) {
         voiceFixTimeout?.cancel()
         val moving = trackMovement(fix, speedKmh, timeMs, receivedAtMs)
+        announceDwell(fix, receivedAtMs, moving)
         synchronized(brakeTests) {
             train?.let { currentTrain ->
                 val now = nowMs()
