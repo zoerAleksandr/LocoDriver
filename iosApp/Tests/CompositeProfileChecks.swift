@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // Run with iosApp/Tests/run-composite-profile-checks.sh.
 @main
@@ -68,7 +69,25 @@ enum CompositeProfileChecks {
         precondition(!ambiguous.hasTrack(at: 0.95, reversed: false))
         precondition(ambiguous.warnings(projectedVoice, at: 0.95, reversed: false, leadMeters: 500, now: .now).isEmpty)
         check(ambiguous.warnings(projectedVoice, at: 1.05, reversed: false, leadMeters: 500, now: .now).first?.fromKm, near: 1.20)
-        print("Проверки составной GPS-оси, ДУ‑61 и голосового допуска пройдены.")
+        let plot = CGRect(x: 0, y: 0, width: 400, height: 190)
+        let size = CGSize(width: 32, height: 17)
+        let mark = TrainTrackProfile.TrackObject(id: 1, kind: .ktsm, km: 0.4,
+            name: "КТСМ", track: nil, direction: 1, trackLabel: "2")
+        precondition(east.reading(at: mark.km, reversed: false) == nil)
+        precondition(east.showsReference(mark, reversed: false, manualTrack: "2"))
+        precondition(!east.showsReference(mark, reversed: true, manualTrack: "2"))
+        precondition(!east.showsReference(mark, reversed: false, manualTrack: nil))
+        precondition(!east.showsReference(mark, reversed: false, manualTrack: "1"))
+        let gapBand = ProfileReferenceMarkerGeometry.box(centerX: 100, lineY: nil, size: size, plot: plot,
+            stem: 6, referenceBandInset: 52, allowsReferenceBand: true)
+        precondition(gapBand == CGRect(x: 84, y: 116, width: 32, height: 17))
+        precondition(ProfileReferenceMarkerGeometry.box(centerX: 100, lineY: nil, size: size, plot: plot,
+            stem: 6, referenceBandInset: 52, allowsReferenceBand: false) == nil)
+        precondition(ProfileReferenceMarkerGeometry.box(centerX: 100, lineY: 94, size: size, plot: plot,
+            stem: 6, referenceBandInset: 52, allowsReferenceBand: false) == CGRect(x: 84, y: 71, width: 32, height: 17))
+        precondition(ProfileReferenceMarkerGeometry.box(centerX: 5, lineY: nil, size: size, plot: plot,
+            stem: 6, referenceBandInset: 52, allowsReferenceBand: true) == nil)
+        print("Проверки составной GPS-оси, ДУ‑61, голосового допуска и справочных знаков пройдены.")
     }
 
     private static func check(_ actual: Double?, near expected: Double) {

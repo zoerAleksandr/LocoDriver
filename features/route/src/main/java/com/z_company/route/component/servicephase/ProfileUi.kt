@@ -740,6 +740,7 @@ internal fun ProfileChart(
     val warningStyle: TextStyle = Pst.sans.copy(fontSize = if (detailed) 11.sp else 9.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1B1400))
     val stationStyle: TextStyle = Pst.sans.copy(fontSize = 10.sp, color = muted)
     val noDataStyle: TextStyle = Pst.sans.copy(fontSize = if (detailed) 12.sp else 10.sp, color = ink.copy(alpha = 0.7f))
+    val referenceBackground = Pst.surface
     val section = live.section
     val marks = section.kmMarks
     // В авто показываем лицевые светофоры по ходу, при ручном выборе — выбранный литер.
@@ -756,6 +757,11 @@ internal fun ProfileChart(
             (travelDir > 0 && b.direction == BrakeTestDirection.FORWARD) ||
                 (travelDir < 0 && b.direction == BrakeTestDirection.REVERSE)
         }
+    }
+    val manualReferenceTrack = model.manualReferenceTrack
+    val visibleReferences = remember(section, travelDir, manualReferenceTrack) {
+        section.referenceObjects.filter { it.isVisibleOn(section, travelDir, manualReferenceTrack) }
+            .map { it to it.hasSurveyedGrade(section.elements, travelDir) }
     }
     var selectedBrakeTest by remember(section.id, section.axisHash, travelDir, passengerTrain) {
         mutableStateOf<SectionBrakeTest?>(null)
@@ -1152,11 +1158,75 @@ internal fun ProfileChart(
                 })
             }
             val lastEnd = floatArrayOf(-1e9f, -1e9f)
+            val occupied = List(2) { mutableListOf<ClosedFloatingPointRange<Float>>() }
             marks.sortedBy { it.first }.forEach { (xx, mw, drawMark) ->
                 val left = xx - mw / 2
                 val level = (0..1).firstOrNull { left > lastEnd[it] + 2f * dp } ?: return@forEach
                 lastEnd[level] = left + mw
+                occupied[level] += left..(left + mw)
                 drawMark(topPad + 2f * dp + level * levelH)
+            }
+
+            // Справочные метки не вытесняют занятые места светофоров, переездов и НТ.
+            visibleReferences.forEach { (reference, hasSurveyedGrade) ->
+                val vx = live.toView(reference.km)
+                if (vx !in window.fromX..window.toX) return@forEach
+                val x = px(vx)
+                val neutral = reference.kind == com.z_company.domain.track.SectionReferenceKind.NEUTRAL_SECTION
+                val designation = reference.label?.takeUnless {
+                    it.equals(reference.kind.title, ignoreCase = true) ||
+                        neutral && (it.equals("НВ", ignoreCase = true) || it.equals("Нейтральная вставка", ignoreCase = true))
+                }
+                val title = if (neutral) designation else reference.kind.title + (designation?.let { " · $it" } ?: "")
+                val label = title?.let {
+                    measurer.measure(
+                        it, signalStyle.copy(color = ink), overflow = TextOverflow.Ellipsis, maxLines = 1,
+                        constraints = androidx.compose.ui.unit.Constraints(maxWidth = (if (detailed) 112f else 84f).times(dp).roundToInt()),
+                    )
+                }
+                val glyphSize = if (neutral) 17f * dp else 0f
+                val labelLeftPad = if (neutral) glyphSize + 4f * dp else 5f * dp
+                val width = if (neutral && label == null) glyphSize else labelLeftPad + (label?.size?.width ?: 0) + 5f * dp
+                if (width > w) return@forEach
+                // Keep the label visible at either edge without moving the rail-axis stem.
+                val left = (x - (if (neutral) glyphSize else width) / 2f).coerceIn(0f, w - width)
+                val right = left + width
+                val level = occupied.indexOfFirst { row ->
+                    row.none { left <= it.endInclusive + 3f * dp && it.start <= right + 3f * dp }
+                }
+                if (level < 0) return@forEach
+                occupied[level] += left..right
+                val top = topPad + 2f * dp + level * levelH
+                val height = maxOf(chipH, (label?.size?.height ?: 0) + 4f * dp, glyphSize)
+                if (neutral) {
+                    // Same neutral-section glyph as in the regime-chart legend and iOS.
+                    val signInk = Color(0xFF0084C4)
+                    val iconTop = top + (height - glyphSize) / 2f
+                    val u = glyphSize / 18f
+                    fun point(gx: Float, gy: Float) = Offset(left + gx * u, iconTop + gy * u)
+                    val diamond = Path().apply {
+                        moveTo(point(9f, .9f).x, point(9f, .9f).y)
+                        lineTo(point(17.1f, 9f).x, point(17.1f, 9f).y)
+                        lineTo(point(9f, 17.1f).x, point(9f, 17.1f).y)
+                        lineTo(point(.9f, 9f).x, point(.9f, 9f).y)
+                        close()
+                    }
+                    drawPath(diamond, signInk)
+                    drawPath(diamond, signInk, style = Stroke(width = 1.15f * u, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                    drawRect(Color.White, topLeft = point(5.5f, 6f), size = androidx.compose.ui.geometry.Size(2f * u, 2f * u))
+                    drawRect(Color.White, topLeft = point(10.5f, 6f), size = androidx.compose.ui.geometry.Size(2f * u, 2f * u))
+                    drawRect(Color.White, topLeft = point(5.4f, 10.1f), size = androidx.compose.ui.geometry.Size(7.2f * u, 2.2f * u))
+                } else {
+                    val corner = androidx.compose.ui.geometry.CornerRadius(4f * dp)
+                    val chip = androidx.compose.ui.geometry.Size(width, height)
+                    drawRoundRect(referenceBackground, Offset(left, top), chip, corner)
+                    drawRoundRect(muted, Offset(left, top), chip, corner, style = Stroke(width = 1f * dp))
+                }
+                label?.let { drawText(it, topLeft = Offset(left + labelLeftPad, top + (height - it.size.height) / 2f)) }
+                if (hasSurveyedGrade) {
+                    val lineY = py(line.heightAt(reference.km))
+                    if (lineY > top + height) drawLine(muted, Offset(x, top + height), Offset(x, lineY), strokeWidth = 1f * dp)
+                }
             }
 
             // Линия поезда: от головы (положение) назад по ходу на длину поезда, вдоль линии профиля.

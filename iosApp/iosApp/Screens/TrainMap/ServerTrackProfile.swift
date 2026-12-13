@@ -21,6 +21,20 @@ enum ServerTrackProfile {
         let crossings: [Located]?
         let brakeTests: [Located]?
     }
+    private struct ReferenceWire: Decodable {
+        let referenceObjects: [ReferenceRow]
+    }
+    private struct ReferenceRow: Decodable {
+        struct Point: Decodable {
+            let km: Double
+            let kind: String
+            let label: String?
+            let direction: String?
+            let trackLabel: String?
+        }
+        let point: Point?
+        init(from decoder: Decoder) throws { point = try? Point(from: decoder) }
+    }
     private struct AxisWire: Decodable {
         let geometry: [ProfileGPSAxis.Point]
     }
@@ -90,6 +104,31 @@ enum ServerTrackProfile {
         add(wire.signals, kind: .signal)
         add(wire.crossings, kind: .crossing)
         add(wire.brakeTests, kind: .brakeTest)
+        // Optional additive data. Older profiles and invalid/unrecognized rows keep loading.
+        if let references = try? JSONDecoder().decode(ReferenceWire.self, from: data) {
+            for row in references.referenceObjects.prefix(2_000) {
+                guard let point = row.point, point.km.isFinite, (0...length).contains(point.km) else { continue }
+                let kind: TrainTrackProfile.TrackObject.Kind
+                switch point.kind {
+                case "ktsm": kind = .ktsm
+                case "neutral_section": kind = .neutralSection
+                default: continue
+                }
+                let direction: Int?
+                switch point.direction {
+                case nil, "both": direction = nil
+                case "forward": direction = 1
+                case "reverse": direction = -1
+                default: continue
+                }
+                let label = point.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let track = point.trackLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let track, (track.isEmpty || track.count > 100 || track.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)) { continue }
+                objects.append(.init(id: objects.count, kind: kind, km: point.km,
+                                     name: label.isEmpty ? kind.title : String(label.prefix(60)), track: nil,
+                                     direction: direction, trackLabel: track))
+            }
+        }
         objects.sort { $0.km == $1.km ? $0.id < $1.id : $0.km < $1.km }
         var marks = (wire.kmMarks ?? []).prefix(20_000)
             .filter { $0.km.isFinite && $0.kmAbs.isFinite && (0...length).contains($0.km) && $0.kmAbs >= 0 }

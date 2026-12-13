@@ -1,6 +1,7 @@
 package com.z_company.repository.remote_rest.tracks
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 /*
  * Контракт `/v1/advisor/sections` (чтение) и `POST /v1/advisor/altitude-contrib` (сервер: backend/src/api/v1/advisor.py,
@@ -239,6 +240,8 @@ data class AdvisorSectionDto(
     val permanentSpeeds: List<AdvisorPermanentSpeedDto> = emptyList(),
     /** Участок подготовлен в кабинете (светофоры по путям, постоянные скорости заданы): можно показывать выбор пути и скорости. */
     val multitrackReady: Boolean = false,
+    /** Необязательные визуальные данные не должны мешать чтению основного профиля. */
+    val referenceObjects: JsonElement? = null,
 )
 
 /**

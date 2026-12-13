@@ -1,0 +1,91 @@
+{
+  "id": "s1",
+  "name": "А — Б",
+  "fromStation": "А",
+  "toStation": "Б",
+  "country": "RU",
+  "lengthKm": 2.0,
+  "kmOrigin": null,
+  "elementsCount": 1,
+  "hasGeometry": true,
+  "isVerified": false,
+  "profileSource": "editor",
+  "geometrySource": "none",
+  "version": 1,
+  "updatedAt": 1000.0,
+  "axisHash": "h1",
+  "bbox": null,
+  "profileVariants": {},
+  "kmMarks": [],
+  "elements": [
+    {
+      "startKm": 0.0,
+      "endKm": 2.0,
+      "gradePermille": 3.0,
+      "curveRadiusM": 0.0,
+      "speedLimitKmh": 0,
+      "noData": false
+    }
+  ],
+  "geometry": [
+    {
+      "km": 0.0,
+      "lat": 55.0,
+      "lon": 37.0,
+      "altitudeM": null
+    },
+    {
+      "km": 2.0,
+      "lat": 55.02,
+      "lon": 37.0,
+      "altitudeM": null
+    }
+  ],
+  "stations": [],
+  "signals": [],
+  "crossings": [],
+  "brakeTests": [],
+  "referenceObjects": [
+    {
+      "km": 0.5,
+      "kind": "ktsm",
+      "label": "КТСМ-1",
+      "direction": "forward",
+      "trackLabel": "2"
+    },
+    {
+      "km": 1.5,
+      "kind": "neutral_section",
+      "label": "",
+      "direction": "both",
+      "trackLabel": "1"
+    },
+    {
+      "km": 2.0,
+      "kind": "ktsm",
+      "label": "",
+      "direction": "both",
+      "trackLabel": null
+    }
+  ],
+  "multitrackReady": true,
+  "trackRanges": [
+    {
+      "fromKm": 0.0,
+      "toKm": 1.0,
+      "labels": [
+        "1",
+        "2"
+      ],
+      "baseTrack": "1"
+    },
+    {
+      "fromKm": 1.0,
+      "toKm": 2.0,
+      "labels": [
+        "1"
+      ],
+      "baseTrack": "1"
+    }
+  ]
+}

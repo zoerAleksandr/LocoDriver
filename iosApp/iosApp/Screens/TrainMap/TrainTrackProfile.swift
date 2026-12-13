@@ -27,12 +27,14 @@ struct TrainTrackProfile: Identifiable, Sendable {
 
     struct TrackObject: Identifiable, Sendable {
         enum Kind: String, Sendable {
-            case signal, crossing, brakeTest
+            case signal, crossing, brakeTest, ktsm, neutralSection
             var title: String {
                 switch self {
                 case .signal: return "Светофор"
                 case .crossing: return "Переезд"
                 case .brakeTest: return "Проба тормозов"
+                case .ktsm: return "КТСМ"
+                case .neutralSection: return "Нейтральная вставка"
                 }
             }
             var icon: String {
@@ -40,6 +42,8 @@ struct TrainTrackProfile: Identifiable, Sendable {
                 case .signal: return "light.beacon.max"
                 case .crossing: return "exclamationmark.triangle"
                 case .brakeTest: return "gauge.with.dots.needle.50percent"
+                case .ktsm: return "sensor"
+                case .neutralSection: return "bolt.slash"
                 }
             }
         }
@@ -68,13 +72,31 @@ struct TrainTrackProfile: Identifiable, Sendable {
             }
         }
 
+        var isReference: Bool { kind == .ktsm || kind == .neutralSection }
+
         /// Facing and brake-test direction are relative to the source axis, not the mileage labels.
         func isVisible(reversed: Bool) -> Bool {
             switch kind {
             case .crossing: return true
+            case .ktsm, .neutralSection: return direction == nil || direction == (reversed ? -1 : 1)
             case .signal, .brakeTest: return direction == (reversed ? -1 : 1)
             }
         }
+    }
+
+    /// Display only: a scoped mark is never presented as universal if no path is known.
+    func showsReference(_ object: TrackObject, reversed: Bool, manualTrack: String?) -> Bool {
+        guard object.isReference, object.isVisible(reversed: reversed) else { return false }
+        guard let label = object.trackLabel else { return true }
+        let km = reversed && object.km > 0 ? object.km.nextDown : object.km
+        guard let server, !server.permanentSpeedUnavailableRanges.contains(where: { $0.fromKm <= km && km < $0.toKm }) else { return false }
+        let ranges = server.trackSelectionRanges.filter { $0.fromKm <= km && (km < $0.toKm || km == lengthKm && km == $0.toKm) }
+        if ranges.count == 1, let range = ranges.first {
+            if let manualTrack { return manualTrack == label && range.labels.contains(label) }
+            return range.labels == [label]
+        }
+        // Older payloads lack full published inventory. Honor explicit user choice only.
+        return ranges.isEmpty && manualTrack == label && manualSpeedTracks(at: km).contains(label)
     }
 
     func nextStation(from km: Double, reversed: Bool) -> (station: Station, distanceKm: Double)? {
@@ -101,7 +123,7 @@ struct TrainTrackProfile: Identifiable, Sendable {
             : configuredRow(at: km) ?? trackRow ?? facingRow
         return objects.compactMap { object -> (object: TrackObject, distanceKm: Double)? in
             let distance = (object.km - km) * Double(travelDirection)
-            guard distance > 0.02, object.kind != .brakeTest else { return nil }
+            guard distance > 0.02, !object.isReference, object.kind != .brakeTest else { return nil }
             let label = object.trackLabel ?? object.track
             if let label, Int(label) != nil, label != track { return nil }
             if object.kind == .signal {

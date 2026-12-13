@@ -30,6 +30,7 @@ object VirtualSection {
         val signals = ArrayList<TrackSignal>()
         val crossings = ArrayList<SectionCrossing>()
         val brakeTests = ArrayList<SectionBrakeTest>()
+        val references = ArrayList<SectionReferenceObject>()
         val divergences = ArrayList<SectionTrackDivergence>()
         val trackRanges = ArrayList<SectionTrackInventoryRange>()
         val permanentSpeeds = ArrayList<PermanentSpeedRange>()
@@ -153,6 +154,11 @@ object VirtualSection {
                 }
                 brakeTests += bt.copy(km = mapKm(bt.km), direction = direction, sourceLocation = bt.locationOn(owner.id))
             }
+            for (reference in owner.referenceObjects) {
+                if (reference.km !in lo..hi) continue
+                references += reference.copy(km = mapKm(reference.km),
+                    direction = if (t.reverse) reference.direction.reversed() else reference.direction)
+            }
             offset += t.lengthKm
         }
 
@@ -183,6 +189,7 @@ object VirtualSection {
             trackRanges = trackRanges.sortedBy { it.fromKm },
             permanentSpeeds = permanentSpeeds.sortedBy { it.fromKm },
             signalDirections = signalDirections.sortedBy { it.fromKm },
+            referenceObjects = dedupeBy(references, { it.km }, { "${it.kind}|${it.label}|${it.direction}|${it.trackLabel}" }),
         )
     }
 

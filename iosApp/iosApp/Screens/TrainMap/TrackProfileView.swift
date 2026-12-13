@@ -2345,26 +2345,50 @@ private struct ProfileExplorer: View {
     private struct ObjectPlacement: Identifiable {
         let object: TrainTrackProfile.TrackObject
         let box: CGRect
-        let lineY: CGFloat
+        let lineY: CGFloat?
         var id: Int { object.id }
+    }
+
+    private var visibleRailwayObjects: [TrainTrackProfile.TrackObject] {
+        guard profile.isCompositePreview else {
+            return profile.objects.filter { !$0.isReference || profile.showsReference($0, reversed: viewport.reversed, manualTrack: speedTrack) }
+        }
+        var displayed = profile.objects.filter { !$0.isReference }
+        var nextID = (displayed.map(\.id).max() ?? -1) + 1
+        let last = profile.compositeSegments.count - 1
+        for (index, segment) in profile.compositeSegments.enumerated() {
+            let reversed = viewport.reversed != segment.ownerReversed
+            let manual = compositeTrackOverrides[segment.owner.id]
+            for object in segment.owner.objects where object.isReference && segment.ownerRange.contains(object.km) {
+                let km = segment.shoulderKm(at: object.km)
+                guard (index == last || km < segment.endKm),
+                      segment.owner.showsReference(object, reversed: reversed, manualTrack: manual) else { continue }
+                let direction = object.direction.map { segment.ownerReversed ? -$0 : $0 }
+                displayed.append(.init(id: nextID, kind: object.kind, km: km, name: object.name, track: nil,
+                                       direction: direction, trackLabel: object.trackLabel))
+                nextID += 1
+            }
+        }
+        return displayed
     }
 
     private func placeRailwayObjects(proxy: ChartProxy, plot: CGRect,
                                      range: ClosedRange<Double>) -> [ObjectPlacement] {
-        let visible = profile.objects.compactMap { object -> ObjectPlacement? in
+        let visible = visibleRailwayObjects.compactMap { object -> ObjectPlacement? in
             let axis = viewport.axis(at: object.km)
             guard object.isVisible(reversed: viewport.reversed), range.contains(axis),
-                  let x = proxy.position(forX: axis), let reading = profile.reading(at: object.km, reversed: viewport.reversed),
-                  let y = proxy.position(forY: reading.heightM) else { return nil }
+                  let x = proxy.position(forX: axis) else { return nil }
+            let reading = profile.reading(at: object.km, reversed: viewport.reversed)
+            let lineY = reading.flatMap { proxy.position(forY: $0.heightM) }.map { plot.minY + $0 }
             let size = ProfileObjectSymbol(object: object, reversed: viewport.reversed).markerSize
-            let lineX = plot.minX + x
-            let lineY = plot.minY + y
-            let box = CGRect(x: lineX - size.width / 2, y: lineY - markerStemLength - size.height,
-                             width: size.width, height: size.height)
-            // Do not move clipped markers sideways; their stems must stay on the true x coordinate.
-            guard plot.insetBy(dx: 1, dy: 1).contains(box) else { return nil }
+            guard let box = ProfileReferenceMarkerGeometry.box(
+                centerX: plot.minX + x, lineY: lineY, size: size, plot: plot,
+                stem: markerStemLength, referenceBandInset: gradeStripHeight + ProfileMileageRuler.height,
+                allowsReferenceBand: object.isReference && reading == nil
+            ) else { return nil }
             return ObjectPlacement(object: object, box: box, lineY: lineY)
         }.sorted { a, b in
+            if a.object.isReference != b.object.isReference { return !a.object.isReference }
             let aIsSignal = a.object.kind == .signal
             let bIsSignal = b.object.kind == .signal
             if aIsSignal != bIsSignal { return !aIsSignal }
@@ -2387,12 +2411,14 @@ private struct ProfileExplorer: View {
         ZStack(alignment: .topLeading) {
             ForEach(placeRailwayObjects(proxy: proxy, plot: plot, range: range)) { placement in
                 let symbol = ProfileObjectSymbol(object: placement.object, reversed: viewport.reversed)
-                Path { path in
-                    path.move(to: CGPoint(x: placement.box.midX, y: placement.box.maxY))
-                    path.addLine(to: CGPoint(x: placement.box.midX, y: placement.lineY))
+                if let lineY = placement.lineY {
+                    Path { path in
+                        path.move(to: CGPoint(x: placement.box.midX, y: placement.box.maxY))
+                        path.addLine(to: CGPoint(x: placement.box.midX, y: lineY))
+                    }
+                    .stroke(symbol.stemInk, lineWidth: 0.8)
+                    .accessibilityHidden(true)
                 }
-                .stroke(symbol.stemInk, lineWidth: 0.8)
-                .accessibilityHidden(true)
                 symbol
                     .position(x: placement.box.midX, y: placement.box.midY)
                     .accessibilityElement(children: .ignore)

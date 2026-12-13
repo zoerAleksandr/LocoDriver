@@ -700,6 +700,9 @@ internal class ProfileModel(
     private var composedTrackKey: String? = null
     private var composedTrack: SectionProfile? = null
     val usesAlternativeTrack: Boolean get() = activeTrackChoice != null && composedTrack != null
+    /** Visual reference scoping accepts a user's choice, not a parity-based preference. */
+    val manualReferenceTrack: String?
+        get() = inventoryManual?.takeIf { it.first == trackBase()?.id }?.second
     private var unresolvedTrackInside by mutableStateOf(false)
     data class InventoryView(val labels: List<String>, val selected: String?, val baseTrack: String?, val sharedProfile: Boolean, val range: SectionTrackInventoryRange)
     var inventoryView by mutableStateOf<InventoryView?>(null)

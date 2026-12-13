@@ -117,6 +117,8 @@ data class SectionProfile(
     val permanentSpeeds: List<PermanentSpeedRange> = emptyList(),
     val signalDirections: List<SignalDirectionRange> = emptyList(),
     val updatedAt: Long? = null,
+    /** Только визуальные ориентиры на оси этого участка. */
+    val referenceObjects: List<SectionReferenceObject> = emptyList(),
 ) {
     /** Есть ли что рисовать: хотя бы один элемент профиля. Иначе - «данные профиля собираются». */
     val hasProfile: Boolean get() = elements.any { !it.noData }

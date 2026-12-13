@@ -1,6 +1,15 @@
 package com.z_company.repository.remote_rest.tracks
 
 import com.z_company.domain.track.SignalDirectionRange
+import com.z_company.domain.track.EdgeTraversal
+import com.z_company.domain.track.ProfileElement
+import com.z_company.domain.track.SectionReferenceObject
+import com.z_company.domain.track.GraphEdge
+import com.z_company.domain.track.SectionReferenceDirection
+import com.z_company.domain.track.SectionReferenceKind
+import com.z_company.domain.track.VirtualSection
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
 import kotlin.test.Test
@@ -32,6 +41,8 @@ private class ProfileApi : AdvisorApi {
     var sameBox = false
     var withEmptySection = false
     var kmMarks = listOf(AdvisorKmMarkDto(0.0, 100.0, 1))
+    var referenceObjects: JsonElement? = null
+    var publicSection: AdvisorSectionDto? = null
     var rateLimit = false
     var deviceReject = false
     var failNetwork = false
@@ -57,13 +68,14 @@ private class ProfileApi : AdvisorApi {
         if (failNetwork) { sectionCalls++; throw IOException("timeout") }
         sectionCalls++
         sectionCallsById[id] = (sectionCallsById[id] ?: 0) + 1
-        return AdvisorSectionDto(
+        return publicSection ?: AdvisorSectionDto(
             id = id, axisHash = axisHash,
             geometry = listOf(AdvisorGeoPointDto(0.0, 55.0, 37.0), AdvisorGeoPointDto(2.0, 55.02, 37.0)),
             name = "А — Б", fromStation = "А", toStation = "Б", lengthKm = 2.0,
             updatedAt = if (sameBox && id == "s2") updatedAt + 1 else updatedAt,
             elements = listOf(AdvisorElementDto(0.0, 2.0, 3.0)),
             kmMarks = kmMarks,
+            referenceObjects = referenceObjects,
         )
     }
 
@@ -77,6 +89,109 @@ private class ProfileApi : AdvisorApi {
 }
 
 class SectionProfileRepositoryTest {
+    @Test
+    fun reference_stem_requires_surveyed_grade_in_the_display_direction() {
+        val reference = SectionReferenceObject(0.0, SectionReferenceKind.KTSM)
+        val elements = listOf(
+            ProfileElement(0.0, 1.0, 0.0),
+            ProfileElement(1.0, 2.0, 0.0, noData = true),
+            ProfileElement(3.0, 4.0, 2.0),
+        )
+        assertTrue(reference.copy(km = 0.5).hasSurveyedGrade(elements, 1))
+        assertTrue(!reference.copy(km = 1.5).hasSurveyedGrade(elements, 1))
+        assertTrue(!reference.copy(km = 2.5).hasSurveyedGrade(elements, -1))
+        assertTrue(!reference.copy(km = 1.0).hasSurveyedGrade(elements, 1))
+        assertTrue(reference.copy(km = 1.0).hasSurveyedGrade(elements, -1))
+        assertTrue(reference.copy(km = 4.0).hasSurveyedGrade(elements, -1))
+        assertTrue(!reference.copy(km = 4.0).hasSurveyedGrade(elements, 1))
+        assertTrue(!reference.copy(km = 0.5).hasSurveyedGrade(elements, 0))
+    }
+
+    @Test
+    fun loads_visual_references_online_offline_and_on_a_reversed_leg() = runBlocking {
+        val api = ProfileApi().apply {
+            referenceObjects = Json.parseToJsonElement("""
+                [
+                    {"km":0.5,"kind":"ktsm","label":" КТСМ-1 ","direction":"forward"},
+                    {"km":1.5,"kind":"neutral_section"},
+                    {"km":1.5,"kind":"neutral_section"},
+                    {"km":2.1,"kind":"ktsm"},
+                    {"km":-0.1,"kind":"neutral_section"},
+                    {"km":"1.0","kind":"neutral_section"},
+                    {"km":1.0,"kind":"not_supported"},
+                    {"km":1.0,"kind":"ktsm","direction":"wrong"},
+                    {"km":1.0,"kind":"ktsm","trackLabel":2},
+                    {"km":1.0,"kind":"ktsm","trackLabel":"   "},
+                    false
+                ]
+            """.trimIndent())
+        }
+        val cache = MemProfileCache()
+        val online = assertNotNull(SectionProfileRepository(api, cache).section("s1"))
+        assertEquals(listOf(SectionReferenceKind.KTSM, SectionReferenceKind.NEUTRAL_SECTION), online.referenceObjects.map { it.kind })
+        assertEquals(listOf(0.5, 1.5), online.referenceObjects.map { it.km })
+        assertEquals("КТСМ-1", online.referenceObjects.first().label)
+        assertTrue(online.referenceObjects.first().direction.showsIn(1))
+        assertTrue(!online.referenceObjects.first().direction.showsIn(-1))
+        assertTrue(online.referenceObjects.last().direction.showsIn(-1))
+        assertTrue(online.permanentSpeeds.isEmpty() && online.brakeTests.isEmpty() && online.crossings.isEmpty())
+        api.offline = true
+        assertEquals(online.referenceObjects, assertNotNull(SectionProfileRepository(api, cache).cached("s1")).referenceObjects)
+        val reversed = assertNotNull(VirtualSection.compose(
+            listOf(EdgeTraversal(GraphEdge("e", online.id, 0.0, 2.0, "a", "b", 2.0), 2.0, 0.0)),
+            mapOf(online.id to online),
+        ))
+        assertEquals(listOf(0.5, 1.5), reversed.referenceObjects.map { it.km })
+        assertEquals(listOf(SectionReferenceDirection.BOTH, SectionReferenceDirection.REVERSE),
+            reversed.referenceObjects.map { it.direction })
+    }
+
+    @Test
+    fun published_reference_track_is_not_inferred_from_default_or_direction() = runBlocking {
+        // This fixture was encoded by the backend's public SectionResponse schema;
+        // it contains the actual type and casing of both optional reference fields.
+        val payload = assertNotNull(javaClass.getResourceAsStream("/advisor-reference-public.json"))
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val format = Json { ignoreUnknownKeys = true }
+        val api = ProfileApi().apply { publicSection = format.decodeFromString<AdvisorSectionDto>(payload) }
+        val cache = MemProfileCache()
+        val published = assertNotNull(SectionProfileRepository(api, cache).section("s1"))
+        val (ktsm, neutral, unspecified) = published.referenceObjects
+        assertEquals("2", ktsm.trackLabel)
+        assertEquals("1", neutral.trackLabel)
+        assertNull(unspecified.trackLabel)
+        // Base/default track "1" or no explicit selection doesn't confirm path "2".
+        assertTrue(!ktsm.isVisibleOn(published, 1, null))
+        assertTrue(!ktsm.isVisibleOn(published, 1, "1"))
+        assertTrue(ktsm.isVisibleOn(published, 1, "2"))
+        assertTrue(!ktsm.isVisibleOn(published, -1, "2"))
+        // This exact kilometer is on one physical track. Remote earlier multi-track
+        // selection doesn't prevent unambiguous single-track display.
+        assertTrue(neutral.isVisibleOn(published, 1, null))
+        assertTrue(neutral.isVisibleOn(published, -1, "2"))
+        assertTrue(unspecified.isVisibleOn(published, 1, null))
+        assertTrue(!ktsm.isVisibleOn(published.copy(trackRanges = emptyList()), 1, "2"))
+        api.offline = true
+        assertEquals(published.referenceObjects, assertNotNull(SectionProfileRepository(api, cache).cached("s1")).referenceObjects)
+        val reversed = assertNotNull(VirtualSection.compose(
+            listOf(EdgeTraversal(GraphEdge("e", published.id, 0.0, 2.0, "a", "b", 2.0), 2.0, 0.0)),
+            mapOf(published.id to published),
+        ))
+        val reversedKtsm = reversed.referenceObjects.single { it.label == "КТСМ-1" }
+        assertEquals(1.5, reversedKtsm.km)
+        assertEquals("2", reversedKtsm.trackLabel)
+        assertTrue(reversedKtsm.isVisibleOn(reversed, -1, "2"))
+        assertTrue(!reversedKtsm.isVisibleOn(reversed, 1, "2"))
+    }
+
+    @Test
+    fun old_or_malformed_reference_field_does_not_break_profile() = runBlocking {
+        val api = ProfileApi()
+        assertTrue(assertNotNull(SectionProfileRepository(api, MemProfileCache()).section("s1")).referenceObjects.isEmpty())
+        api.referenceObjects = Json.parseToJsonElement("""{"km":1,"kind":"ktsm"}""")
+        assertTrue(assertNotNull(SectionProfileRepository(api, MemProfileCache()).section("s1")).referenceObjects.isEmpty())
+    }
+
     @Test
     fun loads_signal_directions_at_mark_boundaries_online_and_from_cache() = runBlocking {
         val api = ProfileApi().apply {

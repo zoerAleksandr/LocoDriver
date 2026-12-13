@@ -646,6 +646,7 @@ class SectionProfileRepository(
                     }.sortedBy { distance -> distance.speedKmh },
                 )
             }.sortedBy { it.km },
+            referenceObjects = decodeAdvisorReferenceObjects(d.referenceObjects, d.lengthKm),
             trackDivergences = if (!multitrack) emptyList() else d.trackDivergences.map { divergence ->
                 runCatching {
                     require(divergence.fromKm >= 0 && divergence.toKm > divergence.fromKm && divergence.toKm <= d.lengthKm)
@@ -656,6 +657,7 @@ class SectionProfileRepository(
                             geometry = track.geometry, elements = track.elements, kmMarks = track.kmMarks,
                             stations = track.stations, signals = track.signals, crossings = track.crossings,
                             brakeTests = track.brakeTests, trackDivergences = emptyList(), trackRanges = emptyList(),
+                            referenceObjects = null, // Нельзя переносить точки общей оси на отдельную геометрию ответвления.
                             permanentSpeeds = track.permanentSpeeds.map { AdvisorPermanentSpeedDto(track.label, it.fromKm, it.toKm, it.freight, it.freightEmpty, it.passenger) })
                         track.id to (toProfile(trackDto, strictMarks = true) ?: error("Нет оси пути"))
                     }
