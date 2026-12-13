@@ -31,6 +31,7 @@ final class LocoScreenViewModelWrapper: ObservableObject {
     func selectSeries(_ v: String) { viewModel.selectSeries(name: v) }
     func removeSeriesSuggestion(_ v: String) { viewModel.removeSeriesSuggestion(name: v) }
     func changeType(isElectric: Bool) { viewModel.changeType(isElectric: isElectric) }
+    func togglePermanentLoco() { viewModel.togglePermanentLoco() }
 
     func saveAcceptance(_ r: TimeSheetResultUi) {
         viewModel.saveAcceptanceFromSheet(startTime: r.startTime, endTime: r.endTime, barrierOut: r.barrierOut, stationId: r.stationId)

@@ -67,6 +67,12 @@ data class UserSettings(
     val region: String? = null,
     /** Синхронизируемая средняя длина пассажирского вагона для расчёта длины поезда. */
     val passengerWagonLengthMeters: Double = 24.5,
+    /**
+     * Постоянный локомотив пользователя: серия и номер. Подставляются в новые
+     * маршруты (как «постоянный напарник»). Null/пусто — не задан.
+     */
+    val permanentLocoSeries: String? = null,
+    val permanentLocoNumber: String? = null,
 )
 
 @Serializable

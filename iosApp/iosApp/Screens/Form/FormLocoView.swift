@@ -214,6 +214,24 @@ struct FormLocoView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            // «Постоянный локомотив»: серия/номер подставляются в новые маршруты.
+            DSCard {
+                Toggle(isOn: Binding(
+                    get: { s.isPermanentLoco },
+                    set: { _ in vm.togglePermanentLoco() }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Постоянный локомотив")
+                            .dsTextStyle(.body)
+                        Text("Подставляется в новые маршруты")
+                            .dsTextStyle(.captionMuted)
+                    }
+                }
+                .toggleStyle(.switch)
+                .tint(DSColor.accent)
+                .padding(.horizontal, DSMetrics.rowPadX)
+                .padding(.vertical, 10)
+            }
             if showSuggestions && seriesFocused {
                 suggestions
             }

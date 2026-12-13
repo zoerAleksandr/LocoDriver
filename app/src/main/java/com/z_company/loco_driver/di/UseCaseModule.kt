@@ -20,6 +20,7 @@ val useCaseModule = module {
     single { OtherWorkUseCase(repository = get()) }
     single { RoutePartnerUseCase(repository = get()) }
     single { PartnerUseCase(repository = get()) }
+    single { PermanentLocoUseCase(settingsRepository = get(), locomotiveSeriesRepository = get()) }
     single { PhotoUseCase(repository = get()) }
     single { SettingsUseCase(settingsRepository = get()) }
     single { com.z_company.domain.use_cases.StationDirectoryUseCase(repository = get()) }

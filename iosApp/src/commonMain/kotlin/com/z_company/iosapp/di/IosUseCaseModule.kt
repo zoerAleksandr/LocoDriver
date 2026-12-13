@@ -171,6 +171,7 @@ val iosUseCaseModule = module {
     single { NormaUseCase(get(), get(), get()) }
     single { RoutePartnerUseCase(get()) }
     single { PartnerUseCase(get()) }
+    single { com.z_company.domain.use_cases.PermanentLocoUseCase(get(), get()) }
     single { com.z_company.domain.use_cases.PassengerUseCase(get()) }
     single { com.z_company.domain.use_cases.OtherWorkUseCase(get()) }
 
@@ -243,6 +244,7 @@ val iosUseCaseModule = module {
             settingsUseCase = get(),
             sharedPrefs = get(),
             seriesRepository = get(),
+            permanentLocoUseCase = get(),
         )
     }
     factory {
@@ -294,6 +296,7 @@ val iosUseCaseModule = module {
             settingsUseCase = get(),
             salarySettingUseCase = get(),
             partnerUseCase = get(),
+            permanentLocoUseCase = get(),
             routeRepository = get(),
             stationDirectory = get(),
             sharedPrefs = get(),
@@ -432,6 +435,7 @@ val iosUseCaseModule = module {
             normaUseCase = get(),
             routeUseCase = get(),
             partnerUseCase = get(),
+            permanentLocoUseCase = get(),
             releaseDayUseCase = get(),
             sharedPrefs = get(),
             secureTokenStorage = get(),
@@ -446,6 +450,7 @@ val iosUseCaseModule = module {
             settingsUseCase = get(),
             routeUseCase = get(),
             partnerUseCase = get(),
+            permanentLocoUseCase = get(),
             calendarUseCase = get(),
             prefs = get(),
         )

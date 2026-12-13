@@ -145,6 +145,8 @@ object SchemaSpecs {
                 "isShowPassenger" to "INTEGER NOT NULL DEFAULT 1",
                 "isShowPartner" to "INTEGER NOT NULL DEFAULT 1",
                 "passengerWagonLengthMeters" to "REAL NOT NULL DEFAULT 24.5",
+                "permanentLocoSeries" to "TEXT DEFAULT NULL",
+                "permanentLocoNumber" to "TEXT DEFAULT NULL",
             ),
         ),
     )

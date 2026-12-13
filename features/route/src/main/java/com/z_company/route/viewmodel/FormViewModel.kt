@@ -38,6 +38,7 @@ import com.z_company.domain.use_cases.OtherWorkUseCase
 import com.z_company.domain.use_cases.RoutePartnerUseCase
 import com.z_company.domain.use_cases.PassengerUseCase
 import com.z_company.domain.use_cases.PartnerUseCase
+import com.z_company.domain.use_cases.PermanentLocoUseCase
 import com.z_company.domain.use_cases.RouteUseCase
 import com.z_company.domain.use_cases.SalarySettingUseCase
 import com.z_company.domain.use_cases.SettingsUseCase
@@ -96,6 +97,7 @@ class FormViewModel(
     private val otherWorkUseCase: OtherWorkUseCase by inject()
     private val routePartnerUseCase: RoutePartnerUseCase by inject()
     private val partnerUseCase: PartnerUseCase by inject()
+    private val permanentLocoUseCase: PermanentLocoUseCase by inject()
     private val settingsUseCase: SettingsUseCase by inject()
     private val sharedPreferenceStorage: SharedPreferencesRepositories by inject()
     private val routeHelper: RouteActionsHelper by inject()
@@ -304,9 +306,12 @@ class FormViewModel(
             }
 
             if (isNewRoute) {
-                // Постоянный напарник (если задан) сразу в новом маршруте.
-                val newRoute = partnerUseCase.withPermanentPartner(
-                    Route(basicData = BasicData(id = UUID.randomUUID().toString()))
+                // Постоянный напарник и постоянный локомотив (если заданы)
+                // сразу в новом маршруте.
+                val newRoute = permanentLocoUseCase.withPermanentLoco(
+                    partnerUseCase.withPermanentPartner(
+                        Route(basicData = BasicData(id = UUID.randomUUID().toString()))
+                    )
                 )
                 _currentRoute.value = newRoute
                 // НЕ сохраняем сразу — пустой маршрут не должен попадать в БД,
@@ -323,9 +328,12 @@ class FormViewModel(
                             // записи сохраняются с прежним basicId (foreign key) и
                             // остаются привязанными к оригиналу — в копию не попадают
                             // (симптом: «прочая работа» не переносится в копию).
-                            // Копия — тоже новый маршрут: добавляем постоянного напарника.
+                            // Копия — тоже новый маршрут: добавляем постоянного напарника
+                            // и постоянный локомотив (если в оригинале локомотивов не было).
                             val loadedRoute = if (isCopy) {
-                                result.data?.reidentifyForImport()?.let(partnerUseCase::withPermanentPartner)
+                                result.data?.reidentifyForImport()
+                                    ?.let(partnerUseCase::withPermanentPartner)
+                                    ?.let(permanentLocoUseCase::withPermanentLoco)
                             } else result.data
                             _uiState.update { it.copy(routeDetailState = result) }
                             countLoadRoute += 1
@@ -1460,10 +1468,16 @@ class FormViewModel(
         // Если маршрут уже в БД и нет несохранённых изменений — переход в подраздел
         // (Локомотив/Поезд/Пассажир) не требует записи. Это убирает лишние save при
         // открытии существующего маршрута и тапе по «Локомотив».
+        viewModelScope.launch { preSaveRouteAndWait() }
+    }
+
+    /** [preSaveRoute] с ожиданием завершения записи — для переходов, которым
+     *  запись нужна немедленно (клик по локомотиву из ещё не сохранённого маршрута). */
+    private suspend fun preSaveRouteAndWait() {
         if (isPersistedToDb && !_uiState.value.changesHaveState) return
         currentRoute.value?.let { route ->
             saveRouteJob?.cancel()
-            saveRouteJob = viewModelScope.launch {
+            val job = viewModelScope.launch {
                 val routeToSave = route.withPassengerArrivalFlagsFromDb()
                 routeUseCase.saveRoute(routeToSave).collect { saveRouteState ->
                     if (saveRouteState is ResultState.Success) {
@@ -1473,6 +1487,8 @@ class FormViewModel(
                     }
                 }
             }
+            saveRouteJob = job
+            job.join()
         }
     }
 
@@ -1483,6 +1499,18 @@ class FormViewModel(
         preSaveRoute()
         viewModelScope.launch {
             _events.emit(FormScreenEvent.NavigateToChildForm(basicId, entityType))
+        }
+    }
+
+    /**
+     * Клик по существующему локомотиву. Постоянный локомотив попадает в новый
+     * маршрут до его первого сохранения — дожидаемся записи, иначе экран
+     * локомотива не найдёт запись по locoId.
+     */
+    fun onChangedLocoClick(locomotive: Locomotive) {
+        viewModelScope.launch {
+            preSaveRouteAndWait()
+            _events.emit(FormScreenEvent.NavigateToLocoForm(locomotive))
         }
     }
 

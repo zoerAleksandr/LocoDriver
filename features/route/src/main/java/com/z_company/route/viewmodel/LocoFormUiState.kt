@@ -24,6 +24,9 @@ data class LocoFormUiState(
     val confirmDeleteDieselSectionId: String? = null,
     val confirmDeleteElectricSectionId: String? = null,
     val isExpandedDropDownMenuSeries: Boolean = false,
+    /** Тумблер «Постоянный локомотив»: серия/номер этого локо подставляются
+     *  в новые маршруты. */
+    val isPermanentLoco: Boolean = false,
     var dateAndTimeConverter: DateAndTimeConverter? = null,
     var isShowHeatingCounter: Boolean = false,
     var isShowAuxiliaryCounter: Boolean = false,

@@ -26,6 +26,7 @@ import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.use_cases.CalendarUseCase
 import com.z_company.domain.use_cases.ReleaseDayUseCase
 import com.z_company.domain.use_cases.PartnerUseCase
+import com.z_company.domain.use_cases.PermanentLocoUseCase
 import com.z_company.domain.use_cases.RouteUseCase
 import com.z_company.domain.use_cases.SalarySettingUseCase
 import com.z_company.domain.use_cases.SettingsUseCase
@@ -72,6 +73,7 @@ class CalendarViewModel : ViewModel(), KoinComponent {
     private val calendarUseCase: CalendarUseCase by inject()
     private val routeUseCase: RouteUseCase by inject()
     private val partnerUseCase: PartnerUseCase by inject()
+    private val permanentLocoUseCase: PermanentLocoUseCase by inject()
     private val releaseDayUseCase: ReleaseDayUseCase by inject()
     private val routeHelper: RouteActionsHelper by inject()
     private val reviewPromptHelper: ReviewPromptHelper by inject()
@@ -351,10 +353,15 @@ class CalendarViewModel : ViewModel(), KoinComponent {
         _uiState.update { it.copy(operationMessage = "Создаём маршруты…\nЭто может занять несколько секунд") }
         try {
             var created = 0
-            // Постоянный напарник добавляется в каждый создаваемый маршрут.
+            // Постоянный напарник и постоянный локомотив добавляются в каждый
+            // создаваемый маршрут.
             val permanentPartner = partnerUseCase.getPermanent()
             for (route in routes) {
-                val res = routeUseCase.saveRoute(PartnerUseCase.withPermanentPartner(route, permanentPartner))
+                val res = routeUseCase.saveRoute(
+                    permanentLocoUseCase.withPermanentLoco(
+                        PartnerUseCase.withPermanentPartner(route, permanentPartner)
+                    )
+                )
                     .first { it is ResultState.Success || it is ResultState.Error }
                 if (res is ResultState.Success) created++
             }

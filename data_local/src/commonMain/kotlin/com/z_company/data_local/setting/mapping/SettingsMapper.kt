@@ -96,6 +96,8 @@ internal object SettingsMapper {
         otherWorkTypeList = runCatching { decodeStringList(row.otherWorkTypeList) }.getOrElse { emptyList() },
         isShowPartner = row.isShowPartner != 0L,
         passengerWagonLengthMeters = row.passengerWagonLengthMeters,
+        permanentLocoSeries = row.permanentLocoSeries,
+        permanentLocoNumber = row.permanentLocoNumber,
     )
 }
 

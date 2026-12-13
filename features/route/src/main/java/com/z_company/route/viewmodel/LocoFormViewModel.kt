@@ -18,6 +18,7 @@ import com.z_company.domain.entities.route.SectionElectric
 import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.repositories.LocomotiveSeriesRepository
 import com.z_company.domain.use_cases.LocomotiveUseCase
+import com.z_company.domain.use_cases.PermanentLocoUseCase
 import com.z_company.domain.use_cases.RouteUseCase
 import com.z_company.domain.use_cases.SettingsUseCase
 import com.z_company.domain.util.CalculationEnergy
@@ -182,10 +183,32 @@ class LocoFormViewModel(
             }
             if (locoId == NULLABLE_ID) {
                 isNewLoco = true
+                val settings = _settings.value
+                // Постоянный локомотив: если он задан и в маршруте ещё нет
+                // локомотивов — предзаполняем серию/номер/вид тяги и секции
+                // по справочнику (как при выборе серии вручную).
+                val permanentSeries = settings?.permanentLocoSeries?.trim().orEmpty()
+                val prefillPermanent = permanentSeries.isNotEmpty() &&
+                        locomotiveUseCase.getLocomotiveList(basicId).isEmpty()
+                val permanentReference = if (prefillPermanent) {
+                    locomotiveSeriesRepository.getAll()
+                        .find { it.name.equals(permanentSeries, ignoreCase = true) }
+                } else null
+                val prefillType = permanentReference?.type
+                    ?: settings?.defaultLocoType
+                    ?: LocoType.ELECTRIC
                 _currentLoco.value = Locomotive(
                     basicId = basicId,
-                    type = _settings.value?.defaultLocoType ?: LocoType.ELECTRIC
+                    series = if (prefillPermanent) permanentSeries else null,
+                    number = settings?.permanentLocoNumber?.trim()
+                        ?.takeIf { prefillPermanent && it.isNotEmpty() },
+                    type = prefillType
                 )
+                if (prefillPermanent) {
+                    permanentReference?.sectionNumberingType?.let {
+                        _sectionNumberingType.value = it
+                    }
+                }
                 _electricSectionListState.update { list ->
                     list.add(
                         ElectricSectionFormState(
@@ -194,7 +217,7 @@ class LocoFormViewModel(
                     )
                     list
                 }
-                val coefficient = _settings.value?.lastEnteredDieselCoefficient
+                val coefficient = settings?.lastEnteredDieselCoefficient
                 val refuelCoefficient = sharedPreferenceStorage.getLastRefuelCoefficient()
 
                 _dieselSectionListState.update { list ->
@@ -212,6 +235,20 @@ class LocoFormViewModel(
                         )
                     )
                     list
+                }
+                if (prefillPermanent) {
+                    // Секции основной тяги — по числу из справочника (или правилу
+                    // первой цифры серии), хвостовая секция второй тяги остаётся.
+                    val count = (permanentReference?.sectionCount
+                        ?: LocoSeriesDefaults.sectionCountFor(permanentSeries))
+                        .coerceIn(1, 9)
+                    when (prefillType) {
+                        LocoType.DIESEL -> fitDieselSections(count)
+                        LocoType.ELECTRIC -> fitElectricSections(count)
+                    }
+                }
+                _uiState.update {
+                    it.copy(isPermanentLoco = prefillPermanent)
                 }
             } else {
                 isNewLoco = false
@@ -234,6 +271,13 @@ class LocoFormViewModel(
             if (result is ResultState.Success) {
                 result.data?.let { loco ->
                     _currentLoco.value = loco
+                    _uiState.update {
+                        it.copy(
+                            isPermanentLoco = PermanentLocoUseCase.isPermanent(
+                                _settings.value, loco.series, loco.number
+                            )
+                        )
+                    }
                     locomotiveSeriesRepository.getAll()
                         .find { it.name.equals(loco.series?.trim(), ignoreCase = true) }
                         ?.sectionNumberingType
@@ -423,6 +467,37 @@ class LocoFormViewModel(
             val last = _electricSectionListState.value.last()
             if (!isElectricSectionEmpty(last)) break
             deleteSectionElectric(last)
+        }
+    }
+
+    /**
+     * Тумблер «Постоянный локомотив»: запоминает серию/номер этого локомотива
+     * в настройках (null — снять). Пока тумблер включён, каждое сохранение
+     * обновляет настройку — правка серии/номера не «отваливается».
+     */
+    fun togglePermanentLoco() {
+        val enabled = !_uiState.value.isPermanentLoco
+        _uiState.update { it.copy(isPermanentLoco = enabled) }
+        viewModelScope.launch {
+            if (enabled) {
+                _currentLoco.value?.let { loco ->
+                    settingsUseCase.setPermanentLoco(loco.series, loco.number).collect {}
+                }
+            } else {
+                settingsUseCase.setPermanentLoco(null, null).collect {}
+            }
+            sharedPreferenceStorage.setSettingsSyncPending(true)
+        }
+    }
+
+    /** Держит настройку «постоянный локомотив» в актуальном виде при автосейве. */
+    private fun syncPermanentLocoSetting() {
+        if (!_uiState.value.isPermanentLoco) return
+        _currentLoco.value?.let { loco ->
+            viewModelScope.launch {
+                settingsUseCase.setPermanentLoco(loco.series, loco.number).collect {}
+                sharedPreferenceStorage.setSettingsSyncPending(true)
+            }
         }
     }
 
@@ -1439,6 +1514,7 @@ class LocoFormViewModel(
                 // срабатывает через 500 мс после каждого изменения, и при наборе туда попадали бы
                 // промежуточные значения («В», «ВЛ», «ВЛ8»). Добавляет onCleared() — при уходе с экрана.
                 saveSectionNumberingForExistingSeries(updatedLoco.series)
+                syncPermanentLocoSetting()
                 locomotiveUseCase.saveLocomotive(updatedLoco).collect { result ->
                     Log.d("zzz", "save loco result $result")
                     _uiState.update { it.copy(saveLocoState = result) }
@@ -1537,6 +1613,16 @@ class LocoFormViewModel(
                     settingsUseCase.setLocomotiveSeries(series)
                 }
                 saveSectionNumberingForExistingSeries(updatedLoco.series)
+                if (_uiState.value.isPermanentLoco) {
+                    // NonCancellable-контекст: настройка переживает очистку VM.
+                    try {
+                        settingsUseCase.setPermanentLoco(updatedLoco.series, updatedLoco.number)
+                            .collect {}
+                        sharedPreferenceStorage.setSettingsSyncPending(true)
+                    } catch (e: Exception) {
+                        // Non-critical
+                    }
+                }
                 locomotiveUseCase.saveLocomotive(updatedLoco).collect {}
             }
         }

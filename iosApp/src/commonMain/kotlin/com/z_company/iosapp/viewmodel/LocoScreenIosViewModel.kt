@@ -10,6 +10,7 @@ import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.repositories.LocomotiveSeriesRepository
 import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.use_cases.LocomotiveUseCase
+import com.z_company.domain.use_cases.PermanentLocoUseCase
 import com.z_company.domain.use_cases.RouteUseCase
 import com.z_company.domain.use_cases.SettingsUseCase
 import com.z_company.domain.util.CalculationEnergy
@@ -48,6 +49,7 @@ class LocoScreenIosViewModel(
     private val settingsUseCase: SettingsUseCase,
     private val sharedPrefs: SharedPreferencesRepositories,
     private val seriesRepository: LocomotiveSeriesRepository,
+    private val permanentLocoUseCase: PermanentLocoUseCase,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _state = MutableStateFlow(LocoScreenState())
@@ -77,6 +79,8 @@ class LocoScreenIosViewModel(
     private var started = false
     private var basicId = ""
     private var isNewLoco = true
+    private var routeHasLocomotives = false
+    private var isPermanentLoco = false
     private var loco: Locomotive? = null
     private var diesel: List<DieselForm> = emptyList()
     private var electric: List<ElectricForm> = emptyList()
@@ -138,16 +142,35 @@ class LocoScreenIosViewModel(
             try {
                 val route = routeUseCase.routeDetails(basicId)
                     .first { it is ResultState.Success || it is ResultState.Error }
-                (route as? ResultState.Success)?.data?.basicData?.let {
-                    routeStartWork = it.timeStartWork
-                    routeEndWork = it.timeEndWork
+                (route as? ResultState.Success)?.data?.let {
+                    routeStartWork = it.basicData.timeStartWork
+                    routeEndWork = it.basicData.timeEndWork
+                    routeHasLocomotives = it.locomotives.isNotEmpty()
                 }
             } catch (e: Exception) {
                 // Не критично: шторка покажет пустую явку
             }
             if (locoId == null) {
                 isNewLoco = true
-                loco = Locomotive(basicId = basicId, type = sett.defaultLocoType)
+                // Постоянный локомотив: если задан и в маршруте ещё нет
+                // локомотивов — предзаполняем серию/номер/вид тяги по справочнику.
+                val permanentSeries = sett.permanentLocoSeries?.trim().orEmpty()
+                val prefillPermanent = permanentSeries.isNotEmpty() && !routeHasLocomotives
+                val permanentReference = if (prefillPermanent) {
+                    seriesRepository.getAll()
+                        .find { it.name.equals(permanentSeries, ignoreCase = true) }
+                } else null
+                loco = Locomotive(
+                    basicId = basicId,
+                    series = if (prefillPermanent) permanentSeries else null,
+                    number = sett.permanentLocoNumber?.trim()
+                        ?.takeIf { prefillPermanent && it.isNotEmpty() },
+                    type = permanentReference?.type ?: sett.defaultLocoType,
+                )
+                if (prefillPermanent) {
+                    permanentReference?.sectionNumberingType?.let { numbering = it }
+                    isPermanentLoco = true
+                }
                 electric = listOf(ElectricForm(id = SectionElectric().sectionId))
                 diesel = listOf(newDieselForm())
             } else {
@@ -170,6 +193,7 @@ class LocoScreenIosViewModel(
             return
         }
         loco = data
+        isPermanentLoco = PermanentLocoUseCase.isPermanent(settings, data.series, data.number)
         seriesRepository.getAll()
             .find { it.name.equals(data.series?.trim(), ignoreCase = true) }
             ?.sectionNumberingType
@@ -257,6 +281,21 @@ class LocoScreenIosViewModel(
     fun setNumber(value: String) {
         loco = loco?.copy(number = value)
         changesHave()
+    }
+
+    /** Тумблер «Постоянный локомотив»: серия/номер этого локо подставляются
+     *  в новые маршруты; пока включён — следует за правками серии/номера. */
+    fun togglePermanentLoco() {
+        isPermanentLoco = !isPermanentLoco
+        scope.launch {
+            if (isPermanentLoco) {
+                loco?.let { settingsUseCase.setPermanentLoco(it.series, it.number).collect {} }
+            } else {
+                settingsUseCase.setPermanentLoco(null, null).collect {}
+            }
+            sharedPrefs.setSettingsSyncPending(true)
+            publish()
+        }
     }
 
     /** Подсказки серии: фильтр `startsWith(ввод, ignoreCase)`, точное совпадение скрыто (§1.3 п.2). */
@@ -664,6 +703,12 @@ class LocoScreenIosViewModel(
         if (registerSeries) {
             updated.series?.takeIf { it.isNotBlank() }?.let { settingsUseCase.setLocomotiveSeries(it) }
         }
+        // Пока тумблер включён — настройка «постоянного локомотива» следует
+        // за правками серии/номера в форме.
+        if (isPermanentLoco) {
+            settingsUseCase.setPermanentLoco(updated.series, updated.number).collect {}
+            sharedPrefs.setSettingsSyncPending(true)
+        }
         saveNumberingForExistingSeries(updated.series)
         locomotiveUseCase.saveLocomotive(updated).collect { result ->
             if (result is ResultState.Error) {
@@ -957,6 +1002,7 @@ class LocoScreenIosViewModel(
             showOtherCurrent = showOtherCurrent,
             isKiloMode = isKiloMode,
             settingsSeriesName = l.series?.trim().orEmpty(),
+            isPermanentLoco = isPermanentLoco,
             heatingAccepted = heatingAccepted,
             heatingDelivery = heatingDelivery,
             heatingResult = counterResult(heatingAccepted, heatingDelivery),

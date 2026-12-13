@@ -67,6 +67,8 @@ class SqlDelightSettingRepository : SettingsRepository, KoinComponent {
             isShowPassenger = if (us.isShowPassenger) 1L else 0L,
             isShowPartner = if (us.isShowPartner) 1L else 0L,
             passengerWagonLengthMeters = us.passengerWagonLengthMeters,
+            permanentLocoSeries = us.permanentLocoSeries,
+            permanentLocoNumber = us.permanentLocoNumber,
         )
     }
 
@@ -148,6 +150,20 @@ class SqlDelightSettingRepository : SettingsRepository, KoinComponent {
 
     override fun setWorkStartOffsetMinutes(value: Int): Flow<ResultState<Unit>> {
         return flowRequest { editLocally { it.copy(lastEnteredWorkStartOffsetMinutes = value) } }
+    }
+
+    override fun setPermanentLoco(series: String?, number: String?): Flow<ResultState<Unit>> {
+        return flowRequest {
+            editLocally {
+                // Пустая строка (а не null) — «снято»: клиентский JSON опускает
+                // null-поля (explicitNulls = false), и сброс настройки не доехал
+                // бы до сервера. Пустая строка сериализуется и очищает значение.
+                it.copy(
+                    permanentLocoSeries = series?.trim().orEmpty(),
+                    permanentLocoNumber = number?.trim().orEmpty(),
+                )
+            }
+        }
     }
 
     override fun updateSubscriptionPeriod(time: Long): Flow<ResultState<Unit>> {

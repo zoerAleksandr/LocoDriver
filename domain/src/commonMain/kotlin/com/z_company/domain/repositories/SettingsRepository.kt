@@ -10,6 +10,8 @@ interface SettingsRepository {
     fun updateSubscriptionPeriod(time: Long): Flow<ResultState<Unit>>
     fun setDieselCoefficient(value: Double): Flow<ResultState<Unit>>
     fun setWorkStartOffsetMinutes(value: Int): Flow<ResultState<Unit>>
+    /** Постоянный локомотив (null/пустая серия — снять). */
+    fun setPermanentLoco(series: String?, number: String?): Flow<ResultState<Unit>>
     fun updateMonthOfYearInUserSetting(monthOfYear: MonthOfYear): Flow<ResultState<Unit>>
     fun updateNightTime(nightTime: NightTime): Flow<ResultState<Unit>>
     fun setSettings(userSettings: UserSettings): Flow<ResultState<Unit>>

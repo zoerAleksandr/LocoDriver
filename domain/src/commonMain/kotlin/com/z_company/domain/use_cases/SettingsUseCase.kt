@@ -86,6 +86,11 @@ class SettingsUseCase(private val settingsRepository: SettingsRepository) {
         return settingsRepository.setWorkStartOffsetMinutes(minutes)
     }
 
+    /** Постоянный локомотив (null/пустая серия — снять). */
+    fun setPermanentLoco(series: String?, number: String?): Flow<ResultState<Unit>> {
+        return settingsRepository.setPermanentLoco(series, number)
+    }
+
     fun updateSubscriptionPeriod(time: Long): Flow<ResultState<Unit>> {
         return settingsRepository.updateSubscriptionPeriod(time)
     }

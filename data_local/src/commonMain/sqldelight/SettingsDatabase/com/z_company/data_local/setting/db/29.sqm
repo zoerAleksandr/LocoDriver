@@ -1,0 +1,4 @@
+-- Миграция 29: «постоянный локомотив» — серия и номер, подставляются в новые
+-- маршруты. NULL - не задан (записи от старых клиентов).
+ALTER TABLE UserSettings ADD COLUMN permanentLocoSeries TEXT;
+ALTER TABLE UserSettings ADD COLUMN permanentLocoNumber TEXT;

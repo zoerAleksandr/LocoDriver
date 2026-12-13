@@ -233,6 +233,9 @@ actual class DatabaseDriverFactory(private val context: Context) {
             "UserSettings" to "minTimeRestSecond",
             // Миграция 27: последнее смещение «явки по прибытию»
             "UserSettings" to "workStartOffsetMinutes",
+            // Миграция 29: «постоянный локомотив»
+            "UserSettings" to "permanentLocoSeries",
+            "UserSettings" to "permanentLocoNumber",
             "MonthOfYear" to "tariffRate",
             "MonthOfYear" to "dateSetTariffRate",
             "ReleaseDay" to "hours",
@@ -548,6 +551,8 @@ actual class DatabaseDriverFactory(private val context: Context) {
             "UserSettings.passengerWagonLengthMeters" to ColumnSpec("REAL", false, "24.5"),
             "UserSettings.minTimeRestSecond" to ColumnSpec("INTEGER", false, "14400000"),
             "UserSettings.workStartOffsetMinutes" to ColumnSpec("INTEGER", false, "1"),
+            "UserSettings.permanentLocoSeries" to ColumnSpec("TEXT", true, "NULL"),
+            "UserSettings.permanentLocoNumber" to ColumnSpec("TEXT", true, "NULL"),
 
             "Partner.isPermanent" to ColumnSpec("INTEGER", false, "0"),
             "StationNorm.latitude" to ColumnSpec("REAL", true, "NULL"),

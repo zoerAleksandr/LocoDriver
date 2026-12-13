@@ -89,6 +89,10 @@ fun FormDestination(
                         }
                     }
 
+                    is FormScreenEvent.NavigateToLocoForm -> {
+                        router.showChangedLocoForm(event.locomotive)
+                    }
+
                     is FormScreenEvent.NavigateToPartnerPicker -> {
                         router.showPartnerPicker(event.basicId)
                     }
@@ -130,7 +134,7 @@ fun FormDestination(
         isShowBreak = userSetting?.isShowBreak ?: true,
         isShowOnePersonSwitch = userSetting?.isShowOnePersonSwitch ?: true,
         onRestChanged = viewModel::onRestChanged,
-        onChangedLocoClick = router::showChangedLocoForm,
+        onChangedLocoClick = viewModel::onChangedLocoClick,
         onNewLocoClick = { viewModel.onAddChildEntity(it, ChildEntityType.LOCOMOTIVE) },
         onDeleteLoco = viewModel::onDeleteLoco,
         onChangeTrainClick = router::showChangeTrainForm,

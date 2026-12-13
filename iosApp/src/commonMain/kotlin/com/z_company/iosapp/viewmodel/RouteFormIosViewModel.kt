@@ -24,6 +24,7 @@ import com.z_company.domain.repositories.RouteRepository
 import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.salary.SalaryCalculationHelper
 import com.z_company.domain.use_cases.PartnerUseCase
+import com.z_company.domain.use_cases.PermanentLocoUseCase
 import com.z_company.domain.use_cases.RouteUseCase
 import com.z_company.domain.use_cases.SalarySettingUseCase
 import com.z_company.domain.use_cases.SettingsUseCase
@@ -74,6 +75,7 @@ class RouteFormIosViewModel(
     private val settingsUseCase: SettingsUseCase,
     private val salarySettingUseCase: SalarySettingUseCase,
     private val partnerUseCase: PartnerUseCase,
+    private val permanentLocoUseCase: PermanentLocoUseCase,
     private val routeRepository: RouteRepository,
     private val stationDirectory: StationDirectoryUseCase,
     private val sharedPrefs: SharedPreferencesRepositories,
@@ -187,14 +189,19 @@ class RouteFormIosViewModel(
         loadRouteJob?.cancel()
         loadRouteJob = scope.launch {
             if (routeId == null) {
-                // Постоянный напарник (если задан) сразу в новом маршруте (§8.5.4).
-                currentRoute.value = partnerUseCase.withPermanentPartner(Route(basicData = BasicData()))
+                // Постоянный напарник и постоянный локомотив (если заданы) сразу
+                // в новом маршруте (§8.5.4).
+                currentRoute.value = permanentLocoUseCase.withPermanentLoco(
+                    partnerUseCase.withPermanentPartner(Route(basicData = BasicData()))
+                )
                 // НЕ сохраняем: пустой маршрут не должен попадать в БД.
             } else {
                 routeUseCase.routeDetails(routeId).collectLatest { result ->
                     if (result !is ResultState.Success) return@collectLatest
                     val loaded = if (isCopy) {
-                        result.data?.reidentifyForImport()?.let(partnerUseCase::withPermanentPartner)
+                        result.data?.reidentifyForImport()
+                            ?.let(partnerUseCase::withPermanentPartner)
+                            ?.let(permanentLocoUseCase::withPermanentLoco)
                     } else result.data
                     countLoadRoute += 1
                     if (countLoadRoute == 1) {

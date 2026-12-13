@@ -129,6 +129,9 @@ data class LocoScreenState(
 
     /** «Ошибка: <message>» после неудачного сохранения (snackbar). */
     val saveError: String? = null,
+
+    /** Тумблер «Постоянный локомотив»: серия/номер подставляются в новые маршруты. */
+    val isPermanentLoco: Boolean = false,
 )
 
 /** Запись списка серий в пикере (§2.10). */

@@ -12,6 +12,7 @@ import com.z_company.domain.entities.route.Route
 import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.use_cases.CalendarUseCase
 import com.z_company.domain.use_cases.PartnerUseCase
+import com.z_company.domain.use_cases.PermanentLocoUseCase
 import com.z_company.domain.use_cases.RouteUseCase
 import com.z_company.domain.use_cases.SettingsUseCase
 import com.z_company.domain.util.TimeCalculationContext
@@ -38,6 +39,7 @@ class ScheduleWizardIosViewModel(
     private val settingsUseCase: SettingsUseCase,
     private val routeUseCase: RouteUseCase,
     private val partnerUseCase: PartnerUseCase,
+    private val permanentLocoUseCase: PermanentLocoUseCase,
     private val calendarUseCase: CalendarUseCase,
     private val prefs: SharedPreferencesRepositories,
 ) : ViewModel() {
@@ -325,7 +327,11 @@ class ScheduleWizardIosViewModel(
                 var created = 0
                 val permanentPartner = partnerUseCase.getPermanent()
                 for (route in planned) {
-                    val res = routeUseCase.saveRoute(PartnerUseCase.withPermanentPartner(route, permanentPartner))
+                    val res = routeUseCase.saveRoute(
+                        permanentLocoUseCase.withPermanentLoco(
+                            PartnerUseCase.withPermanentPartner(route, permanentPartner)
+                        )
+                    )
                         .first { it is ResultState.Success || it is ResultState.Error }
                     if (res is ResultState.Success) created++
                 }
