@@ -212,25 +212,21 @@ struct FormLocoView: View {
                     .padding(.horizontal, DSMetrics.rowPadX)
                     .padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            // «Постоянный локомотив»: серия/номер подставляются в новые маршруты.
-            DSCard {
-                Toggle(isOn: Binding(
-                    get: { s.isPermanentLoco },
-                    set: { _ in vm.togglePermanentLoco() }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Постоянный локомотив")
-                            .dsTextStyle(.body)
-                        Text("Подставляется в новые маршруты")
-                            .dsTextStyle(.captionMuted)
+                    Rectangle().fill(DSColor.border).frame(width: 1)
+                    // «Постоянный локомотив» — звезда у номера: серия/номер
+                    // подставляются в новые маршруты.
+                    Button {
+                        vm.togglePermanentLoco()
+                    } label: {
+                        Image(systemName: s.isPermanentLoco ? "star.fill" : "star")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(s.isPermanentLoco ? DSColor.accent : DSColor.textMuted.opacity(0.55))
+                            .frame(width: 34, height: 34)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Постоянный локомотив"))
+                    .padding(.horizontal, 8)
                 }
-                .toggleStyle(.switch)
-                .tint(DSColor.accent)
-                .padding(.horizontal, DSMetrics.rowPadX)
-                .padding(.vertical, 10)
             }
             if showSuggestions && seriesFocused {
                 suggestions

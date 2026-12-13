@@ -1,7 +1,6 @@
 package com.z_company.route.ui
 
 import com.z_company.route.component.HeaderBackTile
-import com.z_company.route.ui.settings.settingsSwitchColors
 import com.z_company.route.component.HeaderTile
 import com.z_company.route.component.HeaderTextTile
 import com.z_company.route.component.ScreenHeader
@@ -59,7 +58,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -636,42 +634,43 @@ fun FormLocoScreen(
                                         singleLine = true,
                                     )
                                 }
-                            }
-                        }
 
-                    }
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(48.dp)
+                                        .background(MaterialTheme.colorScheme.outlineVariant)
+                                )
 
-                    // «Постоянный локомотив»: серия/номер этого локомотива
-                    // подставляются в новые маршруты (как «постоянный напарник»).
-                    item {
-                        MCard {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Постоянный локомотив",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Text(
-                                        text = "Подставляется в новые маршруты",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 2.dp),
+                                // «Постоянный локомотив» — звезда у номера: серия и
+                                // номер этого локомотива подставляются в новые маршруты.
+                                IconButton(
+                                    onClick = {
+                                        viewModel.togglePermanentLoco()
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                if (formUiState.isPermanentLoco) "Локомотив больше не подставляется в новые маршруты"
+                                                else "Серия и номер будут подставляться в новые маршруты"
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        painter = painterResource(
+                                            if (formUiState.isPermanentLoco) com.z_company.core.R.drawable.ic_star
+                                            else com.z_company.core.R.drawable.ic_star_border
+                                        ),
+                                        contentDescription = "Постоянный локомотив",
+                                        tint = if (formUiState.isPermanentLoco) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                        }
                                     )
                                 }
-                                Spacer(Modifier.width(12.dp))
-                                Switch(
-                                    checked = formUiState.isPermanentLoco,
-                                    onCheckedChange = { viewModel.togglePermanentLoco() },
-                                    colors = settingsSwitchColors(),
-                                )
                             }
                         }
+
                     }
 
                     // Время — GroupHead + карточка с TimeSummaryRow
