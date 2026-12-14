@@ -2158,7 +2158,9 @@ internal class ProfileModel(
             !loaded -> ProfileEmpty.LOADING
             summaries.isEmpty() && sections.isEmpty() -> ProfileEmpty.NO_SECTIONS
             section == null && !hasFix -> ProfileEmpty.NO_LOCATION
-            sectionChoice != null -> ProfileEmpty.CHOOSE_SECTION
+            // Предложение выбора не прячет мини-профиль: на перегоне с несколькими участками ближайший показан
+            // как предпросмотр, шторка выбора открывается сама. Пусто — только когда показать нечего.
+            section == null && sectionChoice != null -> ProfileEmpty.CHOOSE_SECTION
             section == null && loadingNear -> ProfileEmpty.LOADING
             section == null && offRails == true -> ProfileEmpty.OFF_RAILS
             section == null -> ProfileEmpty.NO_NEARBY
@@ -2437,13 +2439,16 @@ internal class ProfileModel(
     }
 
     /**
-     * Пользователь выбрал участок («Сменить») - посмотреть другой: автоподбор отключается, пока не вызван [useAuto].
-     * Это только просмотр: участок показывается целиком - без обрезки по плечу и под своим именем; участок плеча
-     * ([legSectionId]) и ДУ-61 поезда остаются на своём участке. Ось незагруженного участка подгружается.
+     * Пользователь выбрал участок («Сменить» или шторкой на карте) - посмотреть другой: автоподбор отключается,
+     * пока не вызван [useAuto]. Это только просмотр: участок показывается целиком - без обрезки по плечу и под своим
+     * именем; участок плеча ([legSectionId]) и ДУ-61 поезда остаются на своём участке. Ось незагруженного участка
+     * подгружается. Выбранный вручную участок GPS больше не подменяет (14.12.2026) - ни предпросмотром перегона,
+     * ни вопросом «несколько участков».
      */
     fun choose(id: String) {
         chooseJob?.cancel()
         chooseError = null
+        sectionChoice = null
         val shown = sections.firstOrNull { it.id == id }
         choosingSection = shown == null
         chooseJob = scope.launch(Dispatchers.Main.immediate) {
@@ -2564,6 +2569,9 @@ internal class ProfileModel(
         }
         refreshTrackChoice()
     }
+
+    /** Показывается участок, выбранный вручную для просмотра — автоподбор выключен до [useAuto] или выбора плеча. */
+    val manualView: Boolean get() = manualId != null
 
     fun useAuto() {
         chooseJob?.cancel()
@@ -3117,8 +3125,14 @@ internal class ProfileModel(
             keepCurrentTrack = inventoryManual?.let { it.first == autoId } == true,
             preferredId = preferredSectionId.takeUnless { byOldFix }, ask = asking, onAsk = { asked = it })
         if (asked != null) {
-            sectionChoice = asked.map { a -> SectionChoice(a.match.sectionId, available.firstOrNull { it.id == a.match.sectionId }?.name.orEmpty()) }
-            if (autoId != null) { autoId = null; motionReversed = null; resetMotion() }
+            sectionChoice = asked.map { a ->
+                val s = available.firstOrNull { it.id == a.match.sectionId }
+                SectionChoice(a.match.sectionId, s?.name.orEmpty(), s?.lengthKm)
+            }
+            // Мини-профиль не прячем (14.12.2026): ближайший участок перегона показывается как предпросмотр,
+            // а выбор предлагается шторкой — она открывается сама; сообщение вместо профиля больше не появляется.
+            val preview = asked.first().match.sectionId
+            if (autoId != preview) { autoId = preview; motionReversed = null; resetMotion() }
             return
         }
         sectionChoice = null

@@ -386,11 +386,25 @@ internal fun TrainMapScreen(
             sectionsAtPosition = { profileModel.sectionsAtPosition() },
             chooseSection = { id ->
                 TrainMapPrefs.setChosenSectionId(context, id)
-                profileModel.chooseSection(id)
+                // Выбранный вручную участок — просмотр: GPS его не подменяет (ни предпросмотром, ни вопросом
+                // «несколько участков»), держится, пока не выберут другой участок или своё плечо.
+                profileModel.choose(id)
             },
             shownSectionId = profileModel.section?.id,
         )
         val legCtx: LegContext? = mapLeg?.context ?: leg
+        // Выбран свой участок (плечо) — ручной просмотр другого участка заканчивается: карта следует плечу.
+        val pickedLegId = legCtx?.phase?.id
+        LaunchedEffect(pickedLegId) {
+            if (pickedLegId != null && profileModel.manualView) profileModel.useAuto()
+        }
+        // На перегоне несколько участков, а своего участка (плеча) нет: мини-профиль остаётся (предпросмотр ближайшего),
+        // выбор предлагается сразу шторкой — той же, что по чипу и блоку; открывается один раз на предложение
+        // (пока выбор не сделают, состояние не меняется и эффект не повторяется).
+        val sectionAsk = profileModel.sectionChoice
+        LaunchedEffect(sectionAsk, mapHintsOpen) {
+            if (!sectionAsk.isNullOrEmpty() && !viewOnly && !mapHintsOpen) legCtx?.onSelect()
+        }
         // У плеча нет координат крайних станций (так у всех, кто обновился с версии без геоданных плеч): определяем плечо целиком.
         val geoPhase = legCtx?.takeIf { it.title != null }?.phase?.takeIf { it.departurePoint == null || it.arrivalPoint == null }
         // Экскурсия идёт первой: шторка «нет координат» появляется после неё. Пока плечо определяется само, шторки нет:
