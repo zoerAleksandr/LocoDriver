@@ -41,7 +41,6 @@ class MapLegBlockTest {
                 country = "RU",
                 picker = LegPicker(phases = { emptyList() }, stationList = { emptyList() }, pick = {}, save = { _, _ -> }, addStationNames = {}),
             ),
-            noLeg = noLeg,
             unresolved = unresolved,
             running = running,
             failure = failure,
@@ -81,9 +80,15 @@ class MapLegBlockTest {
         assertEquals("21 плечо", legsCount(21))
     }
 
-    @Test fun withoutLegTheBlockInvitesToChooseIt() {
-        assertSame(MapLegBlock.Invite, mapLeg(noLeg = true).block(covered = false))
-        assertSame(MapLegBlock.Invite, mapLeg(noLeg = true).block(covered = true))
+    @Test fun withoutLegAndSectionTheBlockInvitesToChooseASectionManually() {
+        // «Участок = плечо» (14.12.2026): без плеча и участка (вне рельсов, положения нет) карта предлагает выбрать
+        // участок вручную — вместо прежнего приглашения выбрать плечо.
+        assertSame(MapLegBlock.InviteSection, mapLeg(noLeg = true).block(covered = false, sectionMissing = true))
+        assertSame(MapLegBlock.InviteSection, mapLeg(noLeg = true).block(covered = true, sectionMissing = true))
+        // Участок показан или ещё может появиться по положению — блока нет.
+        assertNull(mapLeg(noLeg = true).block(covered = false, sectionMissing = false))
+        // С плечом приглашение выбирать участок не выскакивает.
+        assertNull(mapLeg().block(covered = false, sectionMissing = true))
     }
 
     @Test fun determinedLegLeavesTheStationBlockAlone() {

@@ -90,6 +90,60 @@ object LegMatch {
     private const val MIN_LEG_RANGE_KM = 0.3
     private const val EDGE_TOLERANCE_KM = 0.3
 
+    /**
+     * Направление по любым двум станциям плеча, лежащим на оси участка ([stops] — «название → координаты» по порядку
+     * плеча): крайние станции могут быть вне показанного участка (плечо через несколько участков), а промежуточные —
+     * на нём. Порядок первых и последних лежащих на оси станций совпадает с ростом километра — по ходу оси (false),
+     * обратный — true; меньше двух на оси — null.
+     */
+    fun reversedByStops(section: SectionProfile, stops: List<Pair<String, Pair<Double, Double>?>>): Boolean? {
+        val kms = stops.mapNotNull { (name, point) -> endKm(section, name, point) }
+        if (kms.size < 2) return null
+        val first = kms.first()
+        val last = kms.last()
+        return if (first == last) null else first > last
+    }
+
+    /**
+     * Направление по цели: касательная оси в позиции [kmAxis] против направления на точку [goal] — станцию прибытия
+     * плеча, даже когда она не на этой оси (плечо через несколько участков). false — цель по ходу оси, true — против;
+     * null — нет позиции или цели, ось вырождена, цель на месте поезда или сбоку от оси (косинус меньше [MIN_COS] —
+     * направление не решаемо, а не «по ходу»; у узла маршрут поворачивает — тогда решают станции на оси,
+     * [reversedByStops]). Долгота масштабируется косинусом широты: без этого знак скалярного
+     * произведения на северных широтах врёт из-за сплюснутости градусов.
+     */
+    fun directionByGoal(section: SectionProfile, kmAxis: Double?, goal: Pair<Double, Double>?): Boolean? {
+        if (kmAxis == null || goal == null) return null
+        val points = section.axis.points
+        if (points.size < 2) return null
+        val pos = AxisSlice.pointAt(points, kmAxis) ?: return null
+        val km = kmAxis.coerceIn(points.first().km, points.last().km)
+        var l = 0
+        var h = points.size - 1
+        while (h - l > 1) {
+            val m = (l + h) / 2
+            if (points[m].km <= km) l = m else h = m
+        }
+        val scale = kotlin.math.cos(kotlin.math.PI * pos.first / 180.0)
+        fun x(lat: Double, lon: Double) = lon * scale
+        val tx = x(points[h].lat, points[h].lon) - x(points[l].lat, points[l].lon)
+        val ty = points[h].lat - points[l].lat
+        val gx = x(goal.first, goal.second) - x(pos.first, pos.second)
+        val gy = goal.first - pos.first
+        val axisLen = kotlin.math.hypot(tx, ty)
+        val goalLen = kotlin.math.hypot(gx, gy)
+        if (axisLen < 1e-12 || goalLen < MIN_GOAL_DEG) return null
+        val cos = (tx * gx + ty * gy) / (axisLen * goalLen)
+        if (kotlin.math.abs(cos) < MIN_COS) return null
+        return cos < 0
+    }
+
+    /** Цель ближе ~550 м — направление на неё ни о чём не говорит (станция поезда или та же точка). */
+    private const val MIN_GOAL_DEG = 0.005
+
+    /** Цель сбоку от оси (косинус меньше) — направление не решаемо. */
+    private const val MIN_COS = 0.3
+
     private fun kmOf(section: SectionProfile, name: String): Double? =
         section.stations.firstOrNull { SectionPicker.sameStation(it.name, name) }?.km
 

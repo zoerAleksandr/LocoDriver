@@ -16,6 +16,7 @@ import com.z_company.route.component.servicephase.LegSectionResolver
 import com.z_company.route.component.servicephase.TrainMapPrefs
 import com.z_company.route.component.servicephase.bareMapRestore
 import com.z_company.route.component.servicephase.legForSection
+import com.z_company.route.component.servicephase.sectionsNearby
 import com.z_company.route.component.servicephase.trainLeg
 import com.z_company.route.util.DeviceLocation
 import kotlinx.coroutines.Dispatchers
@@ -130,7 +131,12 @@ class TrainMapLegViewModel : ViewModel(), KoinComponent {
             val legSectionId = sectionId?.takeIf {
                 section != null && leg != null && LegSection.fit(section, trainLeg(leg)).ends != LegFit.EndFit.NONE
             }
-            bareMapRestore(leg, legWithin, legSectionId, sectionId, sectionWithin, section?.let { legForSection(it, _phases.value) })
+            // Рядом ли участки вообще (по габаритам справочника): рядом ничего — выбранный вручную участок
+            // держится и вне его пределов («дома» карту открыли посмотреть выбранный участок).
+            val nearby = sectionsNearby(
+                runCatching { repo.summaries(refresh = false) }.getOrDefault(emptyList()), lat, lon,
+            )
+            bareMapRestore(leg, legWithin, legSectionId, sectionId, sectionWithin, section?.let { legForSection(it, _phases.value) }, nearby)
         }
         when (decision) {
             is BareMapRestore.Leg -> { selectedId.value = decision.phase.id; _openSection.value = decision.sectionId }

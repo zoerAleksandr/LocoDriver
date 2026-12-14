@@ -204,7 +204,8 @@ private data class ProfileGpsFix(
 @Composable
 internal fun TrainMapScreen(
     missingStation: () -> String?,
-    stops: List<TrainMapStop>,
+    /** Станции своего участка (плеча) с координатами; без плеча маршрут карты строит показанный участок ([SectionStops]). */
+    legStops: List<TrainMapStop>,
     loadRailLine: suspend (List<Pair<Double, Double>>) -> ServicePhaseAutoFillViewModel.RailLineResult,
     currentFix: suspend () -> GeoFix?,
     loadPlannedRailLine: suspend (List<Pair<Double, Double>>) -> ServicePhaseAutoFillViewModel.RailLineResult = loadRailLine,
@@ -250,8 +251,6 @@ internal fun TrainMapScreen(
     onSelectTrain: (String) -> Unit = {},
     /** Выбор плеча поезда прямо из экрана «Предупреждения» (существующий выбор плеча хозяина карты); null - кнопки нет. */
     leg: LegContext? = null,
-    /** Плечи ещё загружаются (карта без поезда): неизвестно, выбрано ли запомненное плечо — блок «Плечо не выбрано» не показывается. */
-    legReady: Boolean = true,
     /** Карта без поезда: участок, выбранный на перегоне раньше и восстановленный по памяти (экран, открывший карту, проверил, что поезд в его пределах). */
     chosenSectionId: String? = null,
     /** Карта без поезда: выбранный участок держит и показанное плечо - важнее правила о самом свежем участке плеча. */
@@ -292,7 +291,6 @@ internal fun TrainMapScreen(
         // время его поступления неизвестно (receivedAtMs = null), ProfileModel считает его не свежим. Новый фикс
         // поступает из фоновой службы.
         var profileFix by remember { mutableStateOf(cachedGps?.let { ProfileGpsFix(GeoFix(it.latitude, it.longitude, it.accuracyM), it.speedKmh, it.timeMs) }) }
-        val hasRoute = TrainMapRoute.hasRoute(stops)
         var railState by remember { mutableStateOf<ServicePhaseAutoFillViewModel.RailLineResult?>(null) }
         var loadAttempt by remember { mutableStateOf(0) }
         // «Линии по факту» (ActualRails): пути, по которым поезд реально ехал вне линии плеча (соседний/параллельный путь).
@@ -322,7 +320,7 @@ internal fun TrainMapScreen(
         val selectedProfileTrain = profileTrainForMap(profileTrains, profileTrainId)
         val profileModel = rememberProfileModel(
             profileFix?.location, profileFix?.speedKmh, profileFix?.timeMs ?: 0L,
-            stops, selectedProfileTrain, fixReceivedAtMs = profileFix?.receivedAtMs,
+            legStops, selectedProfileTrain, fixReceivedAtMs = profileFix?.receivedAtMs,
             legEnds = leg?.endNames,
             workPeriod = profileWorkPeriod,
             // Без плеча участок на перегоне с несколькими участками карта предлагает выбрать; в просмотре трека выбрать нечем.
@@ -330,6 +328,16 @@ internal fun TrainMapScreen(
             chosenSectionHoldsLeg = chosenSectionHoldsLeg,
             askSectionChoice = !viewOnly,
         )
+        // «Участок = плечо» (§6.9): свой участок (плечо) не выбран, а участок справочника показан — его станции становятся
+        // маршрутом карты на весь участок: линия по оси (без сети), маркеры станций, «Цель» и ETA. Профиль модели при этом
+        // остаётся на плечевых данных (плеча нет — участок показывает сам себя, ДУ-61 тоже по участку).
+        val sectionStops = profileModel.section?.takeIf { it.hasProfile }?.let(com.z_company.domain.track.SectionStops::from).orEmpty()
+        val sectionAsRoute = legStops.size < 2 && sectionStops.size >= 2
+        val stops: List<TrainMapStop> = if (sectionAsRoute) sectionStops else legStops
+        val hasRoute = TrainMapRoute.hasRoute(stops)
+        val sectionAxisLine = remember(profileModel.section) {
+            profileModel.section?.takeIf { it.hasProfile }?.axis?.points?.map { it.lat to it.lon }.orEmpty()
+        }
         val profileSpeedReady = profileTrainReady && (profileTrainId == null || selectedProfileTrain != null) &&
             profileModel.train == selectedProfileTrain && !profileModel.awaitingSpeedCertificate
         val profileSessionManager: com.z_company.route.autorecord.AutoRecordManager = koinInject()
@@ -371,7 +379,7 @@ internal fun TrainMapScreen(
         // определение станций. Пока идёт экскурсия по экрану, определение не начинаем. legCtx — то же плечо для экранов
         // под картой: у него выбор плеча и редактор возвращают на эту карту.
         val mapLeg = rememberMapLeg(
-            leg, enabled = !viewOnly, blocked = mapHintsOpen, ready = legReady,
+            leg, enabled = !viewOnly, blocked = mapHintsOpen,
             // Выбор участка на перегоне, где таких несколько, а плеча нет (§6.9, «Выбор участка на карте»): список дают
             // участки перегона по положению, выбранный показывается и запоминается на устройстве.
             sectionChoice = profileModel.sectionChoice,
@@ -393,7 +401,7 @@ internal fun TrainMapScreen(
         val geoPanelOwns = geoPhase != null && missing != null && !missingDismissed
         // Пока наверху блок «Станции плеча не определены», панель внизу не повторяет ту же ошибку линии плеча
         // («Путь по рельсам не построен…», «Не удалось проложить путь…»): «Повторить» и «В редактор» уже на месте.
-        val legCardShown = mapLeg?.block(covered = geoPanelOwns) is MapLegBlock.Unresolved
+        val legCardShown = mapLeg?.block(covered = geoPanelOwns, sectionMissing = profileModel.noSectionShown) is MapLegBlock.Unresolved
         // «Зоны без GPS» (§6.9): личный переключатель, зоны считаются по локальным трекам.
         val trackRepo: com.z_company.domain.track.TrackRepository = org.koin.compose.koinInject()
         var gnssOn by remember { mutableStateOf(GnssDeadZonePrefs.enabled(context)) }
@@ -891,8 +899,13 @@ internal fun TrainMapScreen(
         // Ключ - и сам маршрут: при входе из Главного поезд/плечо подгружаются уже после открытия карты (stops пусты ->
         // появляются), без этого запрос не повторялся и «Строим путь…» висело бесконечно.
         val routePointsKey = remember(stops) { stops.map { it.latitude to it.longitude } }
-        LaunchedEffect(loadAttempt, routePointsKey) {
-            if (hasRoute) {
+        LaunchedEffect(loadAttempt, routePointsKey, sectionAsRoute, sectionAxisLine) {
+            if (sectionAsRoute) {
+                // Линия маршрута — сама ось участка, без сети и запроса («участок = плечо»).
+                railState = if (sectionAxisLine.size >= 2) {
+                    ServicePhaseAutoFillViewModel.RailLineResult.Ok(sectionAxisLine, fromCache = true, fromOfflineSection = true)
+                } else null
+            } else if (hasRoute) {
                 // Уже показанную линию (из кэша) не убираем на время перезапроса - карта не мигает.
                 if (railState !is ServicePhaseAutoFillViewModel.RailLineResult.Ok) railState = null
                 railState = loadPlannedRailLine(routePointsKey)
@@ -1721,7 +1734,7 @@ internal fun TrainMapScreen(
             val key = "${line?.size}|${myFix != null}|$hasTrack"
             if (fittedKey == key) return@LaunchedEffect
             fittedKey = key
-            val pts = TrainMapRoute.cameraPoints(if (hasRoute) stops else emptyList(), line, myFix) +
+            val pts = TrainMapRoute.cameraPoints(if (hasRoute) stops else emptyList(), line, if (sectionAsRoute) null else myFix) +
                 track?.drawPoints.orEmpty().map { it.latitude to it.longitude }
             val pad = (48 * density).toInt()
             // Сверху плашка, справа кнопки, снизу панели.
@@ -1925,7 +1938,7 @@ internal fun TrainMapScreen(
                 // (§6.9, «Выбор плеча на карте»), а также когда на перегоне несколько участков, а плеча нет — «Выберите участок»
                 // (§6.9, «Выбор участка на карте»). Иначе — ряд: блок «Следующая / Конечная» (только когда позиция на пути
                 // следования, не дальше 50 м от линии) и кнопка «Цель».
-                val legBlock = mapLeg?.block(covered = geoPanelOwns)
+                val legBlock = mapLeg?.block(covered = geoPanelOwns, sectionMissing = profileModel.noSectionShown)
                 if (legBlock != null) {
                     MapLegBlockView(
                         block = legBlock,
@@ -1961,15 +1974,10 @@ internal fun TrainMapScreen(
                         }
                     }
                 }
-                // Чип того, что показывает карта, — справа под «Цель» (§6.9, «Чип плеча»): название плеча, а без плеча —
-                // участка. Нажатие — окно выбора (сменить плечо, создать новое, выбрать участок перегона).
-                val shownLegTitle = mapLeg?.context?.title
-                val shownTitle = shownLegTitle ?: mapLeg?.let { profileModel.section?.name }
-                if (mapLeg != null && shownTitle != null) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        MapLegChip(title = shownTitle, onClick = mapLeg.context.onSelect)
-                    }
-                }
+                // Чип того, что показывает карта, — оверлей правого верхнего угла зоны под «Цель» (§6.9): свой участок
+                // (плечо) или участок справочника. В потоке он не участвует: индикатор GPS и остальные элементы под ним
+                // не сдвигаются, когда чип появляется или исчезает.
+                Box(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(end = 60.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (offNow) {
                     Text(
@@ -2085,6 +2093,12 @@ internal fun TrainMapScreen(
                             }
                         }
                     }
+                }
+                }
+                val shownLegTitle = mapLeg?.context?.title
+                val shownTitle = shownLegTitle ?: mapLeg?.let { profileModel.section?.name }
+                if (mapLeg != null && shownTitle != null) {
+                    MapLegChip(title = shownTitle, onClick = mapLeg.context.onSelect, modifier = Modifier.align(Alignment.TopEnd))
                 }
                 }
             }
@@ -2480,7 +2494,7 @@ internal fun TrainMapScreen(
             val rail = railState
             val railFailed = rail is ServicePhaseAutoFillViewModel.RailLineResult.NoPath ||
                 rail is ServicePhaseAutoFillViewModel.RailLineResult.Failed
-            if (hasRoute && !(planCardVisible || planChipVisible) && !(legCardShown && railFailed) &&
+            if (hasRoute && !sectionAsRoute && !(planCardVisible || planChipVisible) && !(legCardShown && railFailed) &&
                 (rail !is ServicePhaseAutoFillViewModel.RailLineResult.Ok || (rail.fromCache && name == null && savedName == null))
             ) {
                 Row(

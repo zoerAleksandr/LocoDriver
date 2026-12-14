@@ -130,7 +130,7 @@ fun SettingsTrackHistoryContent(viewModel: TrackHistoryViewModel, onRequestSync:
     ui.opened?.let { opened ->
         TrainMapScreen(
             missingStation = { null },
-            stops = emptyList(),
+            legStops = emptyList(),
             loadRailLine = { ServicePhaseAutoFillViewModel.RailLineResult.NoPath },
             currentFix = { null },
             loadTrack = { viewModel.mapTrack(opened) },

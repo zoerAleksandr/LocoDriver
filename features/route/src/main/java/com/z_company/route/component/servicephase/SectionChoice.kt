@@ -12,8 +12,8 @@ import com.z_company.domain.util.TrainMapRoute
  * открывать тот же участок, если поезд в его пределах»). Чистая логика без UI и без сети.
  */
 
-/** Участок в списке выбора: идентификатор и название. */
-internal data class SectionChoice(val id: String, val name: String)
+/** Участок в списке выбора: идентификатор, название и длина (км, для подписи в шторке; null — неизвестна). */
+internal data class SectionChoice(val id: String, val name: String, val lengthKm: Double? = null)
 
 /**
  * Какой участок показать «по факту» (плеча нет) из лежащих рядом с поездом ([near] - по возрастанию расстояния до оси).
@@ -101,6 +101,10 @@ internal fun legForSection(section: SectionProfile, legs: List<ServicePhase>): S
  * Что открыть на карте без поезда по памяти: сначала запомненное плечо ([leg]) - только если поезд в его пределах; иначе
  * участок, выбранный раньше ([sectionId]), - тоже только в пределах; иначе ничего - карта предложит выбрать.
  * В пределах или нет, известно не всегда (нет положения, участка плеча нет в кэше): [legWithin] null - считать, что в пределах.
+ *
+ * Исключение (14.12.2026, «участок = плечо»): выбранный вручную участок держится и вне пределов, когда рядом с положением
+ * участков нет вовсе ([sectionsNearby] false - пользователь не на рельсах, «дома»): карту открыли посмотреть выбранный
+ * участок, а не приглашение выбрать заново.
  */
 internal sealed interface BareMapRestore {
     /** Плечо; [sectionId] - участок, выбранный вместе с ним (показывается он), null - участок плеча определяется по общему правилу. */
@@ -117,8 +121,26 @@ internal fun bareMapRestore(
     sectionId: String?,
     sectionWithin: Boolean?,
     sectionLeg: ServicePhase?,
+    sectionsNearby: Boolean? = null,
 ): BareMapRestore = when {
     leg != null && legWithin != false -> BareMapRestore.Leg(leg, legSectionId)
-    sectionId != null && sectionWithin == true -> BareMapRestore.Section(sectionId, sectionLeg)
+    sectionId != null && (sectionWithin == true || sectionsNearby == false) ->
+        BareMapRestore.Section(sectionId, sectionLeg)
     else -> BareMapRestore.Nothing
 }
+
+/**
+ * Есть ли участки справочника рядом с точкой (до габарита участка не дальше [NEARBY_BOX_M]): по габаритам списка участков,
+ * без загрузки осей. null - решить нельзя (нет положения или списка): старое правило «только в пределах».
+ */
+internal fun sectionsNearby(
+    summaries: List<com.z_company.domain.track.SectionSummary>,
+    lat: Double?,
+    lon: Double?,
+): Boolean? {
+    if (lat == null || lon == null || summaries.isEmpty()) return null
+    return summaries.any { s -> (s.box?.distanceM(lat, lon) ?: Double.MAX_VALUE) <= NEARBY_BOX_M }
+}
+
+/** Радиус «рядом» для габаритов участков, м. */
+private const val NEARBY_BOX_M = 5_000.0

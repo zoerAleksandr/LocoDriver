@@ -83,7 +83,7 @@ internal fun HomeTrainMap(
     val sectionRepo: com.z_company.repository.remote_rest.tracks.SectionProfileRepository = koinInject()
     TrainMapScreen(
         missingStation = { viewModel.trainMapMissingStation() },
-        stops = remember(formUiState.selectedServicePhase, viewModel.fullSelectedPhaseOrNull()) { viewModel.trainMapStops() },
+        legStops = remember(formUiState.selectedServicePhase, viewModel.fullSelectedPhaseOrNull()) { viewModel.trainMapStops() },
         loadRailLine = railVm::railLine,
         loadPlannedRailLine = { points ->
             val phase = viewModel.fullSelectedPhaseOrNull()

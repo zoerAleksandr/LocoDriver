@@ -1289,7 +1289,8 @@ internal class ProfileModel(
             // Поэтому при положении вне плеча берём уже загруженный профиль самого плеча, а не профиль у GPS.
             val s = restrictionSection()
             val key = s?.let(::warningsKeyFor)
-            val stops = stopPoints
+            // Без плеча перегоны ДУ-61 — станции показанного участка («участок = плечо»).
+            val stops = stopPoints.takeIf { it.size >= 2 } ?: s?.let(com.z_company.domain.track.SectionStops::from).orEmpty()
             val result = warningStorage { reconcile(s, key, stops, t, j) }
             if (train?.id != t.id) return
             if (result.entries != journalEntries) journalEntries = result.entries
@@ -1305,10 +1306,14 @@ internal class ProfileModel(
 
     private val requestedSections = HashSet<String>()
 
-    /** Участок, к которому относятся ДУ-61 поезда: участок плеча; пока он определяется - никакого (не первый попавшийся). */
+    /**
+     * Участок, к которому относятся ДУ-61 поезда: участок плеча; без плеча — показанный участок («участок = плечо»,
+     * 14.12.2026: ДУ-61 живут на участке, как переезды и скорости); пока участок плеча определяется — никакого
+     * (не первый попавшийся).
+     */
     private fun restrictionSection(): SectionProfile? {
         val names = restrictionLegNames()
-        if (names.size < 2) return null
+        if (names.size < 2) return section
         legSectionId?.let { id -> warningSection(id)?.let { return it } }
         if (legSectionPending()) return null
         val from = stopPoints.firstOrNull { com.z_company.domain.track.SectionPicker.sameStation(it.name, names.first()) }
@@ -2162,6 +2167,14 @@ internal class ProfileModel(
             section?.hasProfile != true -> ProfileEmpty.NO_DATA
             else -> null
         }
+
+    /**
+     * Участка на карте нет и по положению он не появится (вне рельсов, положения нет, участков рядом нет или справочник
+     * пуст): карта предлагает выбрать участок вручную — шторкой («участок = плечо», §6.9).
+     */
+    val noSectionShown: Boolean
+        get() = emptyReason == ProfileEmpty.NO_LOCATION || emptyReason == ProfileEmpty.OFF_RAILS ||
+            emptyReason == ProfileEmpty.NO_NEARBY || emptyReason == ProfileEmpty.NO_SECTIONS
 
     /** Список участков: сначала с диска (мгновенно, без сети), затем обновление. Оси подгружаются по положению ([ensureNear]). */
     suspend fun load() {
@@ -3115,12 +3128,32 @@ internal class ProfileModel(
 
     /**
      * Пользователь выбрал участок на перегоне, где таких несколько (без плеча): показать и запомнить ([preferredSectionId]).
-     * Когда поезд с него уедет, подбор «по факту» продолжается сам.
+     * Когда поезд с него уедет, подбор «по факту» продолжается сам. Дальний участок справочника (ось не загружена,
+     * выбрали вручную из шторки) подгружается и показывается так же.
      */
     fun chooseSection(id: String) {
         preferredSectionId = id
         sectionChoice = null
-        if (sections.none { it.id == id }) return
+        if (sections.none { it.id == id }) {
+            choosingSection = true
+            chooseJob = scope.launch {
+                val loaded = withContext(Dispatchers.Default) {
+                    runCatching { repo.section(id, refresh = false) }.getOrNull()
+                }
+                choosingSection = false
+                if (loaded == null) {
+                    chooseError = if (repo.rateLimited) "Сервер временно ограничил загрузку профилей путей. Повторите через несколько минут."
+                    else "Не удалось загрузить участок. Проверьте интернет."
+                } else if (preferredSectionId == id) {
+                    merge(listOf(loaded))
+                    autoId = id
+                    motionReversed = null
+                    resetMotion()
+                    refreshTrackChoice()
+                }
+            }
+            return
+        }
         autoId = id
         motionReversed = null
         resetMotion()
@@ -3133,7 +3166,8 @@ internal class ProfileModel(
         val available = sections
         val (near, _) = withContext(Dispatchers.Default) { nearSections(fix, available, emptyList()) }
         val atStretch = sectionsAtStretch(near).mapNotNull { located ->
-            available.firstOrNull { it.id == located.match.sectionId }?.let { SectionChoice(it.id, it.name) to it }
+            available.firstOrNull { it.id == located.match.sectionId }
+                ?.let { SectionChoice(it.id, it.name, it.lengthKm) to it }
         }
         // По названию: у участков перегона общая ось, и «ближайший» меняется от фикса к фиксу на сантиметры.
         return sectionsByName(atStretch) { it.first.name }
@@ -3142,7 +3176,29 @@ internal class ProfileModel(
     private fun currentId(): String? = manualId ?: autoId
 
     private fun knownDirection(section: SectionProfile): Boolean? =
-        manualReversed ?: legReversed(section, legStopNames()) ?: motionReversed
+        manualReversed ?: legReversed(section, legStopNames()) ?: directionByStops(section)
+            ?: directionByGoal(section) ?: motionReversed
+
+    /**
+     * Направление по станциям плеча на оси показанного участка ([LegMatch.reversedByStops]): крайние станции плеча могут
+     * быть вне участка (плечо через несколько участков — тогда [legReversed] null), а промежуточные на нём: их порядок
+     * и задаёт направление.
+     */
+    private fun directionByStops(section: SectionProfile): Boolean? {
+        if (stopPoints.size < 2) return null
+        return LegMatch.reversedByStops(section, stopPoints.map { it.name to (it.latitude to it.longitude) })
+    }
+
+    /**
+     * Направление по цели ([LegMatch.directionByGoal]): станция прибытия плеча против касательной оси в текущей позиции —
+     * работает и когда плечо идёт через несколько участков и его концы не оба на оси показанного (тогда [legReversed] — null),
+     * и когда поезд стоит (движение направления ещё не дало).
+     */
+    private fun directionByGoal(section: SectionProfile): Boolean? {
+        val names = legStopNames()
+        if (names.size < 2) return null
+        return LegMatch.directionByGoal(section, live?.position?.kmAxis, legEndPoint(names.last()))
+    }
 
     private fun reversedNow(section: SectionProfile): Boolean = knownDirection(section) ?: false
 

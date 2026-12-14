@@ -479,11 +479,9 @@ fun HomeScreen(
         // Плечо на карте без поезда: выбирается прямо на карте (TrainMapLeg.kt), хранится среди общих плеч; сам выбор
         // относится только к карте (поезду его приписать нечего) и запоминается между её открытиями — с 11.12.2026 карта
         // открывается с запомненным плечом, только пока поезд в его пределах, иначе предлагает выбрать участок перегона
-        // (§6.9, «Выбор участка на карте»). Пока плечи не загружены и решение по памяти не принято, неизвестно, выбрано ли
-        // плечо, — блок «Плечо не выбрано» не показываем.
+        // (§6.9, «Выбор участка на карте»).
         val legVm: com.z_company.route.viewmodel.TrainMapLegViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
         val legPhase by legVm.selected.collectAsState()
-        val legLoaded by legVm.loaded.collectAsState()
         val legPhases by legVm.phases.collectAsState()
         val legStationNames by legVm.stationNames.collectAsState()
         val legCountry by legVm.country.collectAsState()
@@ -492,7 +490,7 @@ fun HomeScreen(
         val sectionRepo: com.z_company.repository.remote_rest.tracks.SectionProfileRepository = org.koin.compose.koinInject()
         TrainMapScreen(
             missingStation = { null },
-            stops = remember(legPhase) { legPhase?.let(com.z_company.domain.util.TrainMapRoute::stops).orEmpty() },
+            legStops = remember(legPhase) { legPhase?.let(com.z_company.domain.util.TrainMapRoute::stops).orEmpty() },
             loadRailLine = { railVm.railLine(it) },
             loadPlannedRailLine = { points ->
                 val phase = legPhase
@@ -525,7 +523,6 @@ fun HomeScreen(
                     pickSection = { id, leg -> legVm.showSection(id, leg) },
                 ),
             ),
-            legReady = legLoaded,
             // Участок, выбранный на этом перегоне раньше (восстановлен, только пока поезд в его пределах), держит и плечо карты.
             chosenSectionId = legSection,
             chosenSectionHoldsLeg = legSection != null,

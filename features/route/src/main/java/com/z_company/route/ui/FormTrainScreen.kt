@@ -421,7 +421,7 @@ fun FormTrainScreen(
             val sectionRepo: com.z_company.repository.remote_rest.tracks.SectionProfileRepository = org.koin.compose.koinInject()
             com.z_company.route.component.servicephase.TrainMapScreen(
                 missingStation = { viewModel.trainMapMissingStation() },
-                stops = remember(formUiState.selectedServicePhase, viewModel.fullSelectedPhaseOrNull()) { viewModel.trainMapStops() },
+                legStops = remember(formUiState.selectedServicePhase, viewModel.fullSelectedPhaseOrNull()) { viewModel.trainMapStops() },
                 loadRailLine = railVm::railLine,
                 loadPlannedRailLine = { points ->
                     val phase = viewModel.fullSelectedPhaseOrNull()

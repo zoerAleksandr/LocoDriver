@@ -100,6 +100,35 @@ class SectionChoiceTest {
         assertNull(section.leg)
     }
 
+    @Test fun chosenSectionIsKeptWhenNothingIsNearbyEvenOutsideIt() {
+        // «Дома» (14.12.2026): выбранный вручную участок держится и вне пределов, когда рядом участков нет.
+        val section = assertIs<BareMapRestore.Section>(
+            bareMapRestore(null, legWithin = null, legSectionId = null, sectionId = DETOUR, sectionWithin = false, sectionLeg = null, sectionsNearby = false),
+        )
+        assertEquals(DETOUR, section.sectionId)
+        // Рядом есть участки (на рельсах) или неизвестно - прежнее правило: только в пределах.
+        assertEquals(
+            BareMapRestore.Nothing,
+            bareMapRestore(null, null, null, DETOUR, sectionWithin = false, sectionLeg = null, sectionsNearby = true),
+        )
+        assertEquals(
+            BareMapRestore.Nothing,
+            bareMapRestore(null, null, null, DETOUR, sectionWithin = false, sectionLeg = null, sectionsNearby = null),
+        )
+    }
+
+    @Test fun sectionsNearbyIsDecidedBySummaryBoxes() {
+        val near = listOf(summary(box = com.z_company.domain.track.SectionBox(55.0, 36.0, 56.0, 37.0)))
+        val far = listOf(summary(box = com.z_company.domain.track.SectionBox(50.0, 40.0, 51.0, 41.0)))
+        assertEquals(true, sectionsNearby(near, 55.5, 36.5))
+        assertEquals(true, sectionsNearby(far + near, 55.5, 36.5))
+        assertEquals(false, sectionsNearby(far, 55.5, 36.5))
+        // Нет положения или списка — решать нечем; габарита нет — участок не рядом.
+        assertNull(sectionsNearby(near, null, 36.5))
+        assertNull(sectionsNearby(emptyList(), 55.5, 36.5))
+        assertEquals(false, sectionsNearby(listOf(summary(box = null)), 55.5, 36.5))
+    }
+
     @Test fun stretchChoicePrefersCurrentThenChosenThenTheOnlyOne() {
         val nearest = located(DETOUR, 3.0)
         val other = located(ALONG, 5.0)
@@ -146,6 +175,10 @@ class SectionChoiceTest {
     }
 
     private fun choice(s: SectionProfile) = SectionChoice(s.id, s.name)
+
+    private fun summary(box: com.z_company.domain.track.SectionBox?) = com.z_company.domain.track.SectionSummary(
+        id = "sum", name = "Сводный", fromStation = "А", toStation = "В", lengthKm = 10.0, hasProfile = true, updatedAt = 1L, box = box,
+    )
 
     private fun located(id: String, distanceM: Double): LocatedSection {
         val axis = SectionAxis(id, id, listOf(AxisPoint(0.0, 55.0, 37.0), AxisPoint(40.0, 55.4, 37.0)))

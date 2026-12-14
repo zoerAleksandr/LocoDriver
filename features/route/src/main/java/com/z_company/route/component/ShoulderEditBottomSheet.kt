@@ -168,6 +168,8 @@ fun ShoulderEditBottomSheet(
      * автоподбор, индикатор и сохранение, что при нажатии «Подобрать станции» в справочнике; запускается, только если станций ещё нет.
      */
     autoStartAutoFill: Boolean = false,
+    /** Заголовок шторки с карты («Свой участок»); null — обычные «Плечо» / «Новое плечо». */
+    titleOverride: String? = null,
 ) {
     val focusManager = LocalFocusManager.current
     val isNew = phase == null
@@ -737,6 +739,10 @@ fun ShoulderEditBottomSheet(
                     arrival = value
                     arrPoint = newPoint ?: arrPoint?.takeIf { sameName(it.second, newName) }
                 }
+                // Уточнённое место станции — и в карточку станции: справочник остаётся единым источником координат.
+                if (saved.hasCoordinates) {
+                    measureScope.launch { stationDirectory.updateCoordinates(newName, saved.latitude!!, saved.longitude!!) }
+                }
             },
             onDelete = null,
             onDismiss = { editingTerminal = null },
@@ -760,6 +766,10 @@ fun ShoulderEditBottomSheet(
                     idx >= 0 -> stations[idx] = saved
                     insertAt != null -> stations.add(insertAt!!.coerceIn(0, stations.size), saved)
                     else -> stations.add(positionByKm(stations, saved.kmFromStart), saved)
+                }
+                // Уточнённое место станции — и в карточку станции: справочник остаётся единым источником координат.
+                if (saved.hasCoordinates) {
+                    measureScope.launch { stationDirectory.updateCoordinates(saved.name.trim(), saved.latitude!!, saved.longitude!!) }
                 }
             },
             onDelete = editingStation?.let { st -> { stations.removeAll { it.id == st.id } } },
@@ -1078,7 +1088,7 @@ fun ShoulderEditBottomSheet(
             EditorTopBar(
                 anchors = tourAnchors,
                 onHelp = { tourOpen = true },
-                title = if (isNew) "Новое плечо" else "Плечо",
+                title = titleOverride ?: if (isNew) "Новое плечо" else "Плечо",
                 onBack = ::close,
                 // Карта открывается всегда - и без координат станций (там можно указать станции нажатием на карте).
                 onMap = { showRouteMap = true },
