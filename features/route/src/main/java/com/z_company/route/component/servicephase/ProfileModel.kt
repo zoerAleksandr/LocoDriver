@@ -2165,7 +2165,10 @@ internal class ProfileModel(
             section == null && offRails == true -> ProfileEmpty.OFF_RAILS
             section == null -> ProfileEmpty.NO_NEARBY
             inventoryUnavailable && !viewingBaseWhileChoosingTrack -> ProfileEmpty.TRACK_UNAVAILABLE
-            (unresolvedTrackInside || trackChoiceView?.available == false) && !viewingBaseWhileChoosingTrack -> ProfileEmpty.TRACK_CHOICE
+            // Путь уже выбран (по умолчанию за базовым или вручную) — полосу не прячем: чипы 1/2 остаются для смены,
+            // «выберите путь» просят, только когда пути действительно нет.
+            (unresolvedTrackInside || trackChoiceView?.available == false) && inventoryView?.selected == null &&
+                !viewingBaseWhileChoosingTrack -> ProfileEmpty.TRACK_CHOICE
             section?.hasProfile != true -> ProfileEmpty.NO_DATA
             else -> null
         }
@@ -3191,7 +3194,16 @@ internal class ProfileModel(
 
     private fun knownDirection(section: SectionProfile): Boolean? =
         manualReversed ?: legReversed(section, legStopNames()) ?: directionByStops(section)
-            ?: directionByGoal(section) ?: motionReversed
+            ?: directionByGoal(section) ?: motionReversed ?: sectionAsRouteDirection()
+
+    /**
+     * Без своего участка (плеча) показанный участок сам — маршрут карты («участок = плечо», §6.9): станции и ETA
+     * показываются в порядке оси, и путь выбирается по этому же направлению — чёт/нечёт по росту километража
+     * ([parityByKmMarks]): «в Будогощь — чётное» даёт путь 2 без ожидания движения. Движение, когда появится,
+     * скорректирует ([motionReversed] стоит раньше в цепочке). С плечом направление не угадываем — его дают плечо
+     * или движение.
+     */
+    private fun sectionAsRouteDirection(): Boolean? = if (legStopNames().size < 2) false else null
 
     /**
      * Направление по станциям плеча на оси показанного участка ([LegMatch.reversedByStops]): крайние станции плеча могут

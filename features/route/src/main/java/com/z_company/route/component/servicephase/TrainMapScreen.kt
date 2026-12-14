@@ -5,6 +5,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import com.z_company.core.ui.component.LoadingSphere
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.draw.alpha
 import androidx.activity.compose.BackHandler
@@ -338,6 +341,22 @@ internal fun TrainMapScreen(
         val sectionAxisLine = remember(profileModel.section) {
             profileModel.section?.takeIf { it.hasProfile }?.axis?.points?.map { it.lat to it.lon }.orEmpty()
         }
+        // Лоадинг открытия карты (§6.9, 14.12.2026): пока положение и участок не определились, экран закрывает сфера —
+        // минимум [LOCATING_MIN_MS] (не мигает), не дольше [LOCATING_MAX_MS]; блок «Выберите участок» появляется только
+        // когда участка действительно нет, а не на миг загрузки.
+        val openedAtMs = remember { System.currentTimeMillis() }
+        var locating by remember { mutableStateOf(!viewOnly) }
+        LaunchedEffect(viewOnly, profileModel.section) {
+            if (!locating) return@LaunchedEffect
+            if (!viewOnly && profileModel.section == null) return@LaunchedEffect
+            val elapsed = System.currentTimeMillis() - openedAtMs
+            if (elapsed < LOCATING_MIN_MS) delay(LOCATING_MIN_MS - elapsed)
+            locating = false
+        }
+        LaunchedEffect(Unit) {
+            delay(LOCATING_MAX_MS)
+            locating = false
+        }
         val profileSpeedReady = profileTrainReady && (profileTrainId == null || selectedProfileTrain != null) &&
             profileModel.train == selectedProfileTrain && !profileModel.awaitingSpeedCertificate
         val profileSessionManager: com.z_company.route.autorecord.AutoRecordManager = koinInject()
@@ -415,7 +434,7 @@ internal fun TrainMapScreen(
         val geoPanelOwns = geoPhase != null && missing != null && !missingDismissed
         // Пока наверху блок «Станции плеча не определены», панель внизу не повторяет ту же ошибку линии плеча
         // («Путь по рельсам не построен…», «Не удалось проложить путь…»): «Повторить» и «В редактор» уже на месте.
-        val legCardShown = mapLeg?.block(covered = geoPanelOwns, sectionMissing = profileModel.noSectionShown) is MapLegBlock.Unresolved
+        val legCardShown = mapLeg?.block(covered = geoPanelOwns, sectionMissing = profileModel.noSectionShown && !locating) is MapLegBlock.Unresolved
         // «Зоны без GPS» (§6.9): личный переключатель, зоны считаются по локальным трекам.
         val trackRepo: com.z_company.domain.track.TrackRepository = org.koin.compose.koinInject()
         var gnssOn by remember { mutableStateOf(GnssDeadZonePrefs.enabled(context)) }
@@ -1952,7 +1971,7 @@ internal fun TrainMapScreen(
                 // (§6.9, «Выбор плеча на карте»), а также когда на перегоне несколько участков, а плеча нет — «Выберите участок»
                 // (§6.9, «Выбор участка на карте»). Иначе — ряд: блок «Следующая / Конечная» (только когда позиция на пути
                 // следования, не дальше 50 м от линии) и кнопка «Цель».
-                val legBlock = mapLeg?.block(covered = geoPanelOwns, sectionMissing = profileModel.noSectionShown)
+                val legBlock = mapLeg?.block(covered = geoPanelOwns, sectionMissing = profileModel.noSectionShown && !locating)
                 if (legBlock != null) {
                     MapLegBlockView(
                         block = legBlock,
@@ -2504,6 +2523,29 @@ internal fun TrainMapScreen(
                 )
             }
 
+            // Лоадинг открытия: сфера на весь экран, пока участок и положение определяются (нажатия под ней не проходят).
+            if (locating && !mapHintsOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Pst.bg.copy(alpha = 0.94f))
+                        .pointerInput(Unit) { detectTapGestures { } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        LoadingSphere(diameter = 96.dp)
+                        Text(
+                            "Определяем положение и участок…",
+                            style = Pst.sans.copy(fontSize = 15.sp),
+                            color = Pst.textMuted,
+                        )
+                    }
+                }
+            }
+
             // (Шторка «нет координат» и плечо без геоданных — geoPhase и name — объявлены наверху, у блока плеча.)
             val rail = railState
             val railFailed = rail is ServicePhaseAutoFillViewModel.RailLineResult.NoPath ||
@@ -3015,6 +3057,12 @@ private const val MIN_REFRESH_GAP_MS = 1_000L
 
 /** Поздняя дозагрузка тайлов: повторяем запрос реже, чтобы не терять привязку предупреждений после долгой сети. */
 private const val LATE_TILE_REFRESH_GAP_MS = 5_000L
+
+/** Минимальное время показа лоадинга открытия карты (сфера на весь экран), мс: не мигает на быстрых данных. */
+private const val LOCATING_MIN_MS = 800L
+
+/** Максимум лоадинга открытия карты, мс: дольше ждём молча — экран не должен висеть вечно без участка. */
+private const val LOCATING_MAX_MS = 6_000L
 
 /** Состояние пересчёта подписей станций: прошлая подпись источника, признаки камеры и отложенный запуск. */
 private class StopRefreshState {
