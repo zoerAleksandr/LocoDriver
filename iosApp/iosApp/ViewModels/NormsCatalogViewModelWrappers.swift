@@ -9,16 +9,32 @@ final class SeriesListViewModelWrapper: ObservableObject {
     private let viewModel = IosViewModelHelper.shared.createSeriesListViewModel()
     /// nil — ещё не загружено.
     @Published var rows: [NormsSeriesRowUi]?
+    /// Постоянный локомотив: (серия, номер); пустая серия — не задан.
+    @Published var permanentSeries = ""
+    @Published var permanentNumber = ""
 
     init() {
         viewModel.watchRows { [weak self] list in
             DispatchQueue.main.async { self?.rows = list as? [NormsSeriesRowUi] }
+        }
+        viewModel.watchPermanent { [weak self] series, number in
+            DispatchQueue.main.async {
+                self?.permanentSeries = series
+                self?.permanentNumber = number
+            }
         }
     }
 
     deinit { viewModel.dispose() }
 
     func delete(_ id: String) { viewModel.delete(id: id) }
+
+    /// Пустая серия не сохраняется (защита от пустых данных).
+    func savePermanent(series: String, number: String) {
+        viewModel.savePermanent(series: series, number: number)
+    }
+
+    func clearPermanent() { viewModel.clearPermanent() }
 }
 
 @MainActor

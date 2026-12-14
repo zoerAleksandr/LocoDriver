@@ -644,14 +644,25 @@ fun FormLocoScreen(
 
                                 // «Постоянный локомотив» — звезда у номера: серия и
                                 // номер этого локомотива подставляются в новые маршруты.
+                                // Сохранить можно только с непустой серией (номер
+                                // необязателен).
                                 IconButton(
                                     onClick = {
-                                        viewModel.togglePermanentLoco()
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar(
-                                                if (formUiState.isPermanentLoco) "Локомотив больше не подставляется в новые маршруты"
-                                                else "Серия и номер будут подставляться в новые маршруты"
-                                            )
+                                        val turningOn = !formUiState.isPermanentLoco
+                                        val seriesBlank =
+                                            viewModel.currentLoco.value?.series.isNullOrBlank()
+                                        if (turningOn && seriesBlank) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Сначала укажите серию локомотива")
+                                            }
+                                        } else {
+                                            viewModel.togglePermanentLoco()
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    if (formUiState.isPermanentLoco) "Локомотив больше не подставляется в новые маршруты"
+                                                    else "Серия и номер будут подставляться в новые маршруты"
+                                                )
+                                            }
                                         }
                                     }
                                 ) {

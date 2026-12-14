@@ -256,7 +256,7 @@ val iosUseCaseModule = module {
         )
     }
     // Справочники норм §17.4: списки — factory на экран (редакторы создаёт IosViewModelHelper).
-    factory { SeriesListIosViewModel(repository = get(), settingsUseCase = get()) }
+    factory { SeriesListIosViewModel(repository = get(), settingsUseCase = get(), sharedPrefs = get()) }
     factory { StationListIosViewModel(repository = get(), settingsUseCase = get()) }
     single { TrainFormIosViewModel(get()) }
     // Экран «Поезд» §6: factory — по экземпляру на открытый экран.

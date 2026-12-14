@@ -9,6 +9,7 @@ import com.z_company.domain.entities.norma_time.SectionNumberingType
 import com.z_company.domain.entities.norma_time.StationNorm
 import com.z_company.domain.entities.route.LocoType
 import com.z_company.domain.repositories.LocomotiveSeriesRepository
+import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.repositories.StationNormRepository
 import com.z_company.domain.use_cases.SettingsUseCase
 import com.z_company.domain.use_cases.StationDirectoryUseCase
@@ -55,19 +56,49 @@ data class NormsStationRowUi(
 class SeriesListIosViewModel(
     private val repository: LocomotiveSeriesRepository,
     private val settingsUseCase: SettingsUseCase,
+    private val sharedPrefs: SharedPreferencesRepositories,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val rows = MutableStateFlow<List<NormsSeriesRowUi>?>(null)
 
+    /** Постоянный локомотив: серия (обязательна) и номер; пусто — не задан. */
+    private val permanent = MutableStateFlow<Pair<String, String>>( "" to "")
+
     init {
         scope.launch {
             repository.getAllFlow().collect { list -> rows.value = list.map { it.toRow() } }
+        }
+        scope.launch {
+            settingsUseCase.getUserSettingFlow().collect {
+                permanent.value = (it.permanentLocoSeries.orEmpty()) to (it.permanentLocoNumber.orEmpty())
+            }
         }
     }
 
     /** `null` — ещё не загружено. */
     fun watchRows(callback: (List<NormsSeriesRowUi>?) -> Unit) {
         scope.launch { rows.collect { callback(it) } }
+    }
+
+    fun watchPermanent(callback: (String, String) -> Unit) {
+        scope.launch { permanent.collect { callback(it.first, it.second) } }
+    }
+
+    /** Сохранить постоянный локомотив. Пустая серия не сохраняется (no-op). */
+    fun savePermanent(series: String, number: String) {
+        val trimmed = series.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            settingsUseCase.setPermanentLoco(trimmed, number.trim()).collect {}
+            sharedPrefs.setSettingsSyncPending(true)
+        }
+    }
+
+    fun clearPermanent() {
+        scope.launch {
+            settingsUseCase.setPermanentLoco(null, null).collect {}
+            sharedPrefs.setSettingsSyncPending(true)
+        }
     }
 
     fun delete(id: String) {

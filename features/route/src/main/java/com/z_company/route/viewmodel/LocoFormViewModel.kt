@@ -471,12 +471,16 @@ class LocoFormViewModel(
     }
 
     /**
-     * Тумблер «Постоянный локомотив»: запоминает серию/номер этого локомотива
-     * в настройках (null — снять). Пока тумблер включён, каждое сохранение
+     * Звезда «Постоянный локомотив»: запоминает серию/номер этого локомотива
+     * в настройках (null — снять). Пока звезда включена, каждое сохранение
      * обновляет настройку — правка серии/номера не «отваливается».
+     *
+     * Защита от пустых данных: включить можно только с непустой серией
+     * (номер необязателен). Без серии вызов — no-op.
      */
     fun togglePermanentLoco() {
         val enabled = !_uiState.value.isPermanentLoco
+        if (enabled && _currentLoco.value?.series.isNullOrBlank()) return
         _uiState.update { it.copy(isPermanentLoco = enabled) }
         viewModelScope.launch {
             if (enabled) {
@@ -493,11 +497,17 @@ class LocoFormViewModel(
     /** Держит настройку «постоянный локомотив» в актуальном виде при автосейве. */
     private fun syncPermanentLocoSetting() {
         if (!_uiState.value.isPermanentLoco) return
-        _currentLoco.value?.let { loco ->
-            viewModelScope.launch {
+        val loco = _currentLoco.value ?: return
+        viewModelScope.launch {
+            if (loco.series.isNullOrBlank()) {
+                // Серию очистили при включённой звезде — постоянный локомотив
+                // больше не определён, пустые данные не сохраняем.
+                _uiState.update { it.copy(isPermanentLoco = false) }
+                settingsUseCase.setPermanentLoco(null, null).collect {}
+            } else {
                 settingsUseCase.setPermanentLoco(loco.series, loco.number).collect {}
-                sharedPreferenceStorage.setSettingsSyncPending(true)
             }
+            sharedPreferenceStorage.setSettingsSyncPending(true)
         }
     }
 
@@ -1613,8 +1623,9 @@ class LocoFormViewModel(
                     settingsUseCase.setLocomotiveSeries(series)
                 }
                 saveSectionNumberingForExistingSeries(updatedLoco.series)
-                if (_uiState.value.isPermanentLoco) {
+                if (_uiState.value.isPermanentLoco && !updatedLoco.series.isNullOrBlank()) {
                     // NonCancellable-контекст: настройка переживает очистку VM.
+                    // Пустую серию не сохраняем (защита от пустых данных).
                     try {
                         settingsUseCase.setPermanentLoco(updatedLoco.series, updatedLoco.number)
                             .collect {}

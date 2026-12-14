@@ -283,12 +283,15 @@ class LocoScreenIosViewModel(
         changesHave()
     }
 
-    /** Тумблер «Постоянный локомотив»: серия/номер этого локо подставляются
-     *  в новые маршруты; пока включён — следует за правками серии/номера. */
+    /** Звезда «Постоянный локомотив»: серия/номер этого локо подставляются
+     *  в новые маршруты; пока включена — следует за правками серии/номера.
+     *  Защита от пустых данных: включить можно только с непустой серией. */
     fun togglePermanentLoco() {
-        isPermanentLoco = !isPermanentLoco
+        val enabled = !isPermanentLoco
+        if (enabled && loco?.series.isNullOrBlank()) return
+        isPermanentLoco = enabled
         scope.launch {
-            if (isPermanentLoco) {
+            if (enabled) {
                 loco?.let { settingsUseCase.setPermanentLoco(it.series, it.number).collect {} }
             } else {
                 settingsUseCase.setPermanentLoco(null, null).collect {}
@@ -703,10 +706,15 @@ class LocoScreenIosViewModel(
         if (registerSeries) {
             updated.series?.takeIf { it.isNotBlank() }?.let { settingsUseCase.setLocomotiveSeries(it) }
         }
-        // Пока тумблер включён — настройка «постоянного локомотива» следует
-        // за правками серии/номера в форме.
+        // Пока звезда включена — настройка «постоянного локомотива» следует
+        // за правками серии/номера в форме. Пустую серию не сохраняем.
         if (isPermanentLoco) {
-            settingsUseCase.setPermanentLoco(updated.series, updated.number).collect {}
+            if (updated.series.isNullOrBlank()) {
+                isPermanentLoco = false
+                settingsUseCase.setPermanentLoco(null, null).collect {}
+            } else {
+                settingsUseCase.setPermanentLoco(updated.series, updated.number).collect {}
+            }
             sharedPrefs.setSettingsSyncPending(true)
         }
         saveNumberingForExistingSeries(updated.series)

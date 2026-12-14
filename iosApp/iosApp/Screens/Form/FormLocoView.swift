@@ -214,9 +214,22 @@ struct FormLocoView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Rectangle().fill(DSColor.border).frame(width: 1)
                     // «Постоянный локомотив» — звезда у номера: серия/номер
-                    // подставляются в новые маршруты.
+                    // подставляются в новые маршруты. Сохранить можно только
+                    // с непустой серией (номер необязателен).
                     Button {
-                        vm.togglePermanentLoco()
+                        let turningOn = !s.isPermanentLoco
+                        let seriesBlank = (vm.state?.series ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        if turningOn && seriesBlank {
+                            ToastCenter.shared.show("Сначала укажите серию локомотива")
+                        } else {
+                            vm.togglePermanentLoco()
+                            ToastCenter.shared.show(
+                                turningOn
+                                    ? "Серия и номер будут подставляться в новые маршруты"
+                                    : "Локомотив больше не подставляется в новые маршруты"
+                            )
+                        }
                     } label: {
                         Image(systemName: s.isPermanentLoco ? "star.fill" : "star")
                             .font(.system(size: 20, weight: .semibold))
