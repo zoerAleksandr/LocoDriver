@@ -14,9 +14,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
@@ -41,9 +46,10 @@ import com.z_company.core.ui.theme.MonoFont
 import com.z_company.core.ui.theme.Shapes
 import com.z_company.domain.entities.norma_time.LocomotiveSeries
 import com.z_company.domain.entities.route.LocoType
+import com.z_company.domain.entities.setting.PermanentLoco
 import com.z_company.route.component.ScrollHidingBottomBar
+import com.z_company.route.component.StationDropdownMenu
 import com.z_company.route.component.rememberBottomBarScrollState
-import com.z_company.route.ui.SeriesPickerSheet
 import com.z_company.route.viewmodel.SeriesListViewModel
 import kotlinx.coroutines.launch
 
@@ -55,14 +61,13 @@ fun SettingsSeriesListContent(
     onOpenLegacy: (String) -> Unit,
 ) {
     val series by viewModel.seriesFlow.collectAsState()
-    val permanentSeries by viewModel.permanentSeries.collectAsState()
-    val permanentNumber by viewModel.permanentNumber.collectAsState()
+    val permanentLocos by viewModel.permanentLocos.collectAsState()
 
-    // Блок «Постоянный локомотив»: выбор серией из списка + номер (необязательно).
+    // Блок «Постоянный локомотив»: список с выбранным + шторка добавления
+    // (серия с выпадающим списком, номер необязателен).
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    var showPermanentPicker by remember { mutableStateOf(false) }
-    var numberDialogSeries by remember { mutableStateOf<LocomotiveSeries?>(null) }
+    var showPermanentSheet by remember { mutableStateOf(false) }
 
     // Серия «с нормой» = задана приёмка и/или сдача. Только такие идут в группы
     // по типу тяги. Записи без норм считаем такими же «старыми», как имена из
@@ -108,44 +113,38 @@ fun SettingsSeriesListContent(
             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
             modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 4.dp)
         )
-        PermanentLocoCard(
-            series = permanentSeries,
-            number = permanentNumber,
-            onChange = { showPermanentPicker = true },
-            onClear = {
-                viewModel.clearPermanent()
-                scope.launch { snackbarHostState.showSnackbar("Постоянный локомотив убран") }
+        PermanentLocosCard(
+            items = permanentLocos,
+            onSelect = { item ->
+                viewModel.selectPermanent(item)
+                scope.launch { snackbarHostState.showSnackbar("${item.label()} будет подставляться в новые маршруты") }
             },
+            onRemove = { item ->
+                viewModel.removePermanent(item)
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (item.selected) "Постоянный локомотив убран"
+                        else "${item.label()} убран из списка"
+                    )
+                }
+            },
+            onAdd = { showPermanentSheet = true },
         )
 
-        if (showPermanentPicker) {
-            SeriesPickerSheet(
-                onSelect = { selected ->
-                    numberDialogSeries = selected
-                    showPermanentPicker = false
-                },
-                onClose = { showPermanentPicker = false },
-                onNavigateToSettings = {},
-            )
-        }
-
-        numberDialogSeries?.let { selected ->
-            PermanentLocoNumberDialog(
-                series = selected,
-                initialNumber = permanentNumber.takeIf {
-                    permanentSeries.equals(selected.name.trim(), ignoreCase = true)
-                }.orEmpty(),
-                onSave = { number ->
-                    viewModel.savePermanent(selected.name, number)
-                    numberDialogSeries = null
+        if (showPermanentSheet) {
+            PermanentLocoSheet(
+                seriesNames = series.map { it.name.trim() }.filter { it.isNotBlank() } +
+                    legacyNames.map { it.trim() }.filter { it.isNotBlank() },
+                onSave = { seriesName, number ->
+                    viewModel.addPermanent(seriesName, number)
+                    showPermanentSheet = false
                     scope.launch {
                         snackbarHostState.showSnackbar(
-                            if (number.isBlank()) "Серия ${selected.name} будет подставляться в новые маршруты"
-                            else "${selected.name} · ${number.trim()} будет подставляться в новые маршруты"
+                            "$seriesName${number.trim().ifEmpty { "" }.let { if (it.isEmpty()) "" else " · №$it" }} будет подставляться в новые маршруты"
                         )
                     }
                 },
-                onDismiss = { numberDialogSeries = null },
+                onClose = { showPermanentSheet = false },
             )
         }
         // ── Конец блока «Постоянный локомотив» ──────────────────────────────
@@ -262,103 +261,219 @@ fun SettingsSeriesListContent(
     }
 }
 
-/** Карточка «Постоянный локомотив» вверху справочника серий. */
+private fun PermanentLoco.label(): String =
+    if (number.isNullOrBlank()) series else "$series · №$number"
+
+/** Карточка «Постоянный локомотив» вверху справочника серий: список
+ *  постоянных, тап по строке выбирает её, × убирает из списка. */
 @Composable
-private fun PermanentLocoCard(
-    series: String,
-    number: String,
-    onChange: () -> Unit,
-    onClear: () -> Unit,
+private fun PermanentLocosCard(
+    items: List<PermanentLoco>,
+    onSelect: (PermanentLoco) -> Unit,
+    onRemove: (PermanentLoco) -> Unit,
+    onAdd: () -> Unit,
 ) {
-    val isSet = series.isNotBlank()
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .shadow(elevation = 2.dp, shape = Shapes.medium)
             .background(color = MaterialTheme.colorScheme.secondary, shape = Shapes.medium)
-            .clickable(onClick = onChange)
-            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            painter = painterResource(
-                if (isSet) com.z_company.core.R.drawable.ic_star
-                else com.z_company.core.R.drawable.ic_star_border
-            ),
-            contentDescription = null,
-            tint = if (isSet) MaterialTheme.colorScheme.tertiary
-            else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(Modifier.size(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (isSet) {
-                    if (number.isBlank()) series else "$series · №$number"
-                } else "Не выбран",
-                style = MaterialTheme.typography.bodyLarge.copy(fontFamily = MonoFont),
-                color = if (isSet) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-            )
-            Text(
-                text = "Подставляется в новые маршруты",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-            )
-        }
-        if (isSet) {
-            TextButton(onClick = onClear) {
-                Text("Убрать", color = MaterialTheme.colorScheme.error)
+        if (items.isEmpty()) {
+            // Пустое значение: тап открывает шторку добавления.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onAdd)
+                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    painter = painterResource(com.z_company.core.R.drawable.ic_star_border),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.size(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Не выбран",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontFamily = MonoFont),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                    )
+                    Text(
+                        text = "Нажмите, чтобы добавить постоянный локомотив",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                    )
+                }
+                Icon(
+                    painter = painterResource(com.z_company.core.R.drawable.keyboard_arrow_right_24px),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        } else {
+            items.forEachIndexed { idx, item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(item) }
+                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (item.selected) com.z_company.core.R.drawable.ic_star
+                            else com.z_company.core.R.drawable.ic_star_border
+                        ),
+                        contentDescription = if (item.selected) "Выбран" else null,
+                        tint = if (item.selected) MaterialTheme.colorScheme.tertiary
+                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.size(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.label(),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontFamily = MonoFont),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = if (item.selected) "Подставляется в новые маршруты"
+                            else "Нажмите, чтобы выбрать",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                        )
+                    }
+                    IconButton(onClick = { onRemove(item) }) {
+                        Icon(
+                            painter = painterResource(com.z_company.core.R.drawable.ic_clear),
+                            contentDescription = "Убрать из списка",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (idx < items.lastIndex) {
+                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                }
             }
         }
-        Icon(
-            painter = painterResource(com.z_company.core.R.drawable.keyboard_arrow_right_24px),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
-            modifier = Modifier.size(20.dp)
-        )
+        // Строка добавления — как «Добавить серию» внизу списка серий.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onAdd)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                painter = painterResource(com.z_company.core.R.drawable.ic_add),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "  Добавить локомотив",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.tertiary
+            )
+        }
     }
 }
 
-/** Номер постоянного локомотива после выбора серии (номер необязателен). */
+/** Шторка добавления постоянного локомотива: серия с выпадающим списком
+ *  и номер (необязателен). Сохранить можно только с непустой серией. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PermanentLocoNumberDialog(
-    series: LocomotiveSeries,
-    initialNumber: String,
-    onSave: (String) -> Unit,
-    onDismiss: () -> Unit,
+private fun PermanentLocoSheet(
+    seriesNames: List<String>,
+    onSave: (series: String, number: String) -> Unit,
+    onClose: () -> Unit,
 ) {
-    var number by remember { mutableStateOf(initialNumber) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    var seriesText by remember { mutableStateOf("") }
+    var numberText by remember { mutableStateOf("") }
+    var menuExpanded by remember { mutableStateOf(false) }
+    val suggestions = remember(seriesText) {
+        if (seriesText.isBlank()) seriesNames.distinctBy { it.lowercase() }
+        else seriesNames.filter { it.startsWith(seriesText.trim(), ignoreCase = true) }
+            .distinctBy { it.lowercase() }
+    }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.background,
-        title = {
+        dragHandle = { Spacer(Modifier.height(6.dp)) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Text(
-                text = "Локомотив ${series.name}",
+                text = "Постоянный локомотив",
                 style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(bottom = 4.dp)
             )
-        },
-        text = {
+            ExposedDropdownMenuBox(
+                expanded = menuExpanded,
+                onExpandedChange = { menuExpanded = it }
+            ) {
+                OutlinedTextField(
+                    value = seriesText,
+                    onValueChange = {
+                        seriesText = it
+                        menuExpanded = suggestions.isNotEmpty()
+                    },
+                    label = { Text("Серия") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable, true),
+                )
+                StationDropdownMenu(
+                    expanded = menuExpanded,
+                    currentText = seriesText,
+                    stations = suggestions,
+                    onSelect = { selection ->
+                        seriesText = selection
+                        menuExpanded = false
+                    },
+                    onDelete = {},
+                    onDismiss = { menuExpanded = false },
+                )
+            }
             OutlinedTextField(
-                value = number,
-                onValueChange = { number = it },
+                value = numberText,
+                onValueChange = { numberText = it },
                 label = { Text("Номер (необязательно)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(number) }) {
-                Text("Сохранить", color = MaterialTheme.colorScheme.tertiary)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Отмена", color = MaterialTheme.colorScheme.primary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onClose) {
+                    Text("Отмена", color = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(Modifier.size(8.dp))
+                TextButton(
+                    onClick = { onSave(seriesText, numberText) },
+                    enabled = seriesText.isNotBlank()
+                ) {
+                    Text("Сохранить", color = MaterialTheme.colorScheme.tertiary)
+                }
             }
         }
-    )
+    }
 }
 
 /** Строка без норм: существующая запись (id != null) или «старое» имя (id == null). */

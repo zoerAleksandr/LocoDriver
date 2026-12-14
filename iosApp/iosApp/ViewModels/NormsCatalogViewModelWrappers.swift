@@ -9,19 +9,15 @@ final class SeriesListViewModelWrapper: ObservableObject {
     private let viewModel = IosViewModelHelper.shared.createSeriesListViewModel()
     /// nil — ещё не загружено.
     @Published var rows: [NormsSeriesRowUi]?
-    /// Постоянный локомотив: (серия, номер); пустая серия — не задан.
-    @Published var permanentSeries = ""
-    @Published var permanentNumber = ""
+    /// Постоянные локомотивы: выбранный (selected) подставляется в новые маршруты.
+    @Published var permanentLocos: [PermanentLoco] = []
 
     init() {
         viewModel.watchRows { [weak self] list in
             DispatchQueue.main.async { self?.rows = list as? [NormsSeriesRowUi] }
         }
-        viewModel.watchPermanent { [weak self] series, number in
-            DispatchQueue.main.async {
-                self?.permanentSeries = series
-                self?.permanentNumber = number
-            }
+        viewModel.watchPermanent { [weak self] list in
+            DispatchQueue.main.async { self?.permanentLocos = list as? [PermanentLoco] ?? [] }
         }
     }
 
@@ -30,11 +26,13 @@ final class SeriesListViewModelWrapper: ObservableObject {
     func delete(_ id: String) { viewModel.delete(id: id) }
 
     /// Пустая серия не сохраняется (защита от пустых данных).
-    func savePermanent(series: String, number: String) {
-        viewModel.savePermanent(series: series, number: number)
+    func addPermanent(series: String, number: String) {
+        viewModel.addPermanent(series: series, number: number)
     }
 
-    func clearPermanent() { viewModel.clearPermanent() }
+    func selectPermanent(_ item: PermanentLoco) { viewModel.selectPermanent(item: item) }
+
+    func removePermanent(_ item: PermanentLoco) { viewModel.removePermanent(item: item) }
 }
 
 @MainActor

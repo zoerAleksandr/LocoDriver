@@ -7,6 +7,7 @@ import com.z_company.domain.entities.Day
 import com.z_company.domain.entities.MonthOfYear
 import com.z_company.domain.entities.setting.CrossMonthTimezone
 import com.z_company.domain.entities.setting.NightTime
+import com.z_company.domain.entities.setting.PermanentLoco
 import com.z_company.domain.entities.setting.ServicePhase
 import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.entities.setting.uniqueServicePhasesById
@@ -26,6 +27,7 @@ internal object SettingsMapper {
     fun encodeStringList(list: List<String>): String = settingsJson.encodeToString(list)
     fun encodeLongList(list: List<Long>): String = settingsJson.encodeToString(list)
     fun encodeServicePhaseList(list: List<ServicePhase>): String = settingsJson.encodeToString(list)
+    fun encodePermanentLocos(list: List<PermanentLoco>): String = settingsJson.encodeToString(list)
 
     private fun decodeNightTime(v: String): NightTime =
         runCatching { settingsJson.decodeFromString<NightTime>(v) }.getOrElse { NightTime() }
@@ -48,6 +50,9 @@ internal object SettingsMapper {
         runCatching {
             settingsJson.decodeFromString<List<Long>>(v.replace("_", ""))
         }.getOrElse { listOf(8 * 3_600_000L, 20 * 3_600_000L) }
+
+    private fun decodePermanentLocos(v: String): List<PermanentLoco> =
+        runCatching { settingsJson.decodeFromString<List<PermanentLoco>>(v) }.getOrElse { emptyList() }
 
     private fun decodeServicePhaseList(v: String): List<ServicePhase> =
         runCatching { settingsJson.decodeFromString<List<ServicePhase>>(v).uniqueServicePhasesById() }
@@ -96,8 +101,7 @@ internal object SettingsMapper {
         otherWorkTypeList = runCatching { decodeStringList(row.otherWorkTypeList) }.getOrElse { emptyList() },
         isShowPartner = row.isShowPartner != 0L,
         passengerWagonLengthMeters = row.passengerWagonLengthMeters,
-        permanentLocoSeries = row.permanentLocoSeries,
-        permanentLocoNumber = row.permanentLocoNumber,
+        permanentLocos = decodePermanentLocos(row.permanentLocos),
     )
 }
 

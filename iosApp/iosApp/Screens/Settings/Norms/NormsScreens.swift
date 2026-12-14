@@ -10,10 +10,9 @@ struct SeriesListView: View {
     @State private var query = ""
     @State private var deleteRequest: DSDeleteRequest?
     // «Постоянный локомотив» — блок вверху справочника.
-    @State private var showPermanentPicker = false
-    @State private var permanentQuery = ""
-    @State private var numberFor: NormsSeriesRowUi?
-    @State private var numberText = ""
+    @State private var showPermanentSheet = false
+    @State private var sheetSeries = ""
+    @State private var sheetNumber = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,112 +44,170 @@ struct SeriesListView: View {
         .dsHideSystemNavBar()
         .navigationBarBackButtonHidden(true)
         .dsDeleteAlert($deleteRequest)
-        .sheet(isPresented: $showPermanentPicker) { permanentPickerSheet }
-        .alert(
-            "Локомотив \(numberFor?.name ?? "")",
-            isPresented: Binding(get: { numberFor != nil }, set: { if !$0 { numberFor = nil } })
-        ) {
-            TextField("Номер (необязательно)", text: $numberText)
-            Button("Сохранить") {
-                if let row = numberFor {
-                    vm.savePermanent(series: row.name, number: numberText)
-                    ToastCenter.shared.show(
-                        numberText.trimmingCharacters(in: .whitespaces).isEmpty
-                            ? "Серия \(row.name) будет подставляться в новые маршруты"
-                            : "\(row.name) · \(numberText.trimmingCharacters(in: .whitespaces)) будет подставляться в новые маршруты"
-                    )
-                }
-                numberFor = nil
-            }
-            Button("Отмена", role: .cancel) { numberFor = nil }
-        } message: {
-            Text("Номер необязателен — можно сохранить только серию.")
-        }
+        .sheet(isPresented: $showPermanentSheet) { permanentAddSheet }
     }
 
     // ── Постоянный локомотив ────────────────────────────────────────────────
 
-    private var permanentTitle: String {
-        if vm.permanentSeries.isEmpty { return "Не выбран" }
-        return vm.permanentNumber.isEmpty
-            ? vm.permanentSeries
-            : "\(vm.permanentSeries) · №\(vm.permanentNumber)"
+    private func permanentLabel(_ item: PermanentLoco) -> String {
+        let number = item.number ?? ""
+        return number.isEmpty ? item.series : "\(item.series) · №\(number)"
     }
 
+    /// Блок «Постоянный локомотив»: список с выбранным; тап — выбрать,
+    /// × — убрать; пустое значение и «Добавить» открывают шторку с полями.
     private var permanentLocoCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             DSGroupHeader("ПОСТОЯННЫЙ ЛОКОМОТИВ")
             DSCard {
-                HStack(spacing: 14) {
-                    Image(systemName: vm.permanentSeries.isEmpty ? "star" : "star.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(vm.permanentSeries.isEmpty ? DSColor.textFaint : DSColor.accent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(permanentTitle)
-                            .font(DSFont.mono(15, .medium))
-                            .foregroundColor(vm.permanentSeries.isEmpty ? DSColor.textMuted : DSColor.text)
-                        Text("Подставляется в новые маршруты")
-                            .font(DSFont.sans(12))
-                            .foregroundColor(DSColor.textMuted)
-                    }
-                    Spacer()
-                    if !vm.permanentSeries.isEmpty {
-                        Button {
-                            vm.clearPermanent()
-                            ToastCenter.shared.show("Постоянный локомотив убран")
-                        } label: {
-                            Text("Убрать")
-                                .font(DSFont.sans(14, .semibold))
-                                .foregroundColor(DSColor.danger)
+                if vm.permanentLocos.isEmpty {
+                    HStack(spacing: 14) {
+                        Image(systemName: "star")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(DSColor.textFaint)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Не выбран")
+                                .font(DSFont.mono(15, .medium))
+                                .foregroundColor(DSColor.textMuted)
+                            Text("Нажмите, чтобы добавить постоянный локомотив")
+                                .font(DSFont.sans(12))
+                                .foregroundColor(DSColor.textMuted)
                         }
-                        .buttonStyle(.plain)
+                        Spacer()
+                        DSIcon.chevronRight.image
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(DSColor.textFaint)
                     }
-                    DSIcon.chevronRight.image
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(DSColor.textFaint)
+                    .padding(.horizontal, 18).padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                    .onTapGesture { openPermanentSheet() }
+                } else {
+                    ForEach(Array(vm.permanentLocos.enumerated()), id: \.offset) { _, item in
+                        HStack(spacing: 14) {
+                            Image(systemName: item.selected ? "star.fill" : "star")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(item.selected ? DSColor.accent : DSColor.textFaint)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(permanentLabel(item))
+                                    .font(DSFont.mono(15, .medium))
+                                    .foregroundColor(DSColor.text)
+                                Text(item.selected ? "Подставляется в новые маршруты" : "Нажмите, чтобы выбрать")
+                                    .font(DSFont.sans(12))
+                                    .foregroundColor(DSColor.textMuted)
+                            }
+                            Spacer()
+                            Button {
+                                vm.removePermanent(item)
+                                ToastCenter.shared.show(
+                                    item.selected ? "Постоянный локомотив убран" : "\(permanentLabel(item)) убран из списка"
+                                )
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(DSColor.danger)
+                                    .frame(width: 30, height: 30)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 18).padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            vm.selectPermanent(item)
+                            ToastCenter.shared.show("\(permanentLabel(item)) будет подставляться в новые маршруты")
+                        }
+                    }
                 }
-                .padding(.horizontal, 18).padding(.vertical, 14)
-                .contentShape(Rectangle())
-                .onTapGesture { showPermanentPicker = true }
+                Button { openPermanentSheet() } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("Добавить локомотив")
+                            .font(DSFont.sans(15, .medium))
+                    }
+                    .foregroundColor(DSColor.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18).padding(.vertical, 14)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
 
-    private var permanentPickerSheet: some View {
+    private func openPermanentSheet() {
+        sheetSeries = ""
+        sheetNumber = ""
+        showPermanentSheet = true
+    }
+
+    /// Шторка добавления: серия с выпадающим списком + номер (необязателен).
+    private var permanentAddSheet: some View {
         VStack(spacing: 0) {
-            DSNavBar(title: "Постоянный локомотив", style: .text(backLabel: "Отмена"), onBack: { showPermanentPicker = false })
+            DSNavBar(title: "Постоянный локомотив", style: .text(backLabel: "Отмена"), onBack: { showPermanentSheet = false })
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    NormsSearchField(placeholder: "Поиск серии...", text: $permanentQuery).padding(.top, 12)
-                    if let rows = vm.rows {
-                        let filtered = rows.filter { permanentQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(permanentQuery) }
-                        if filtered.isEmpty {
-                            Text("Нет подходящих серий.").font(DSFont.sans(14)).foregroundColor(DSColor.textMuted).padding(.top, 20)
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("СЕРИЯ").dsTextStyle(.group)
+                        TextField("Серия", text: $sheetSeries)
+                            .font(DSFont.mono(17, .medium))
+                            .foregroundColor(DSColor.text)
+                            .autocorrectionDisabled()
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(DSColor.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    // Выпадающий список серий.
+                    if !sheetSeries.isEmpty {
+                        let matches = (vm.rows ?? []).filter {
+                            $0.name.localizedCaseInsensitiveContains(sheetSeries) && $0.name != sheetSeries
                         }
-                        ForEach(Array(filtered.enumerated()), id: \.element.id) { _, row in
-                            Button {
-                                numberText = row.name == vm.permanentSeries ? vm.permanentNumber : ""
-                                numberFor = row
-                                showPermanentPicker = false
-                            } label: {
-                                HStack(spacing: 14) {
-                                    Text(row.name)
-                                        .font(DSFont.mono(13, .bold)).foregroundColor(DSColor.accent)
-                                        .padding(.horizontal, 8).padding(.vertical, 4)
-                                        .frame(minWidth: 56)
-                                        .background(DSColor.accentSoft)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    Text(row.normsText)
-                                        .font(DSFont.mono(13))
-                                        .foregroundColor(row.hasNorms ? DSColor.text : DSColor.warning)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if !matches.isEmpty {
+                            VStack(spacing: 0) {
+                                ForEach(Array(matches.prefix(5).enumerated()), id: \.offset) { _, row in
+                                    Button {
+                                        sheetSeries = row.name
+                                    } label: {
+                                        Text(row.name)
+                                            .font(DSFont.mono(15))
+                                            .foregroundColor(DSColor.text)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.horizontal, 14).padding(.vertical, 10)
+                                    }
+                                    .buttonStyle(.plain)
+                                    Divider()
                                 }
-                                .padding(.horizontal, 18).padding(.vertical, 14)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(DSRowPressStyle())
+                            .background(DSColor.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("НОМЕР").dsTextStyle(.group)
+                        TextField("Номер (необязательно)", text: $sheetNumber)
+                            .font(DSFont.mono(17, .medium))
+                            .foregroundColor(DSColor.text)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(DSColor.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    DSTonalButton(
+                        title: "Сохранить",
+                        icon: .check,
+                        tone: .accent
+                    ) {
+                        let series = sheetSeries.trimmingCharacters(in: .whitespaces)
+                        let number = sheetNumber.trimmingCharacters(in: .whitespaces)
+                        guard !series.isEmpty else { return }
+                        vm.addPermanent(series: series, number: number)
+                        showPermanentSheet = false
+                        ToastCenter.shared.show(
+                            number.isEmpty
+                                ? "Серия \(series) будет подставляться в новые маршруты"
+                                : "\(series) · №\(number) будет подставляться в новые маршруты"
+                        )
+                    }
+                    .opacity(sheetSeries.trimmingCharacters(in: .whitespaces).isEmpty ? 0.4 : 1)
+                    .disabled(sheetSeries.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .padding(.top, 8)
                 }
                 .padding(.horizontal, DSMetrics.screenPadX)
                 .padding(.top, 12).padding(.bottom, 32)
@@ -159,8 +216,9 @@ struct SeriesListView: View {
         .background(DSColor.bg.ignoresSafeArea())
         .dsHideSystemNavBar()
         .navigationBarBackButtonHidden(true)
-        .presentationDetents([.large])
+        .presentationDetents([.medium, .large])
     }
+
 
     @ViewBuilder
     private func group(_ title: String, _ rows: [NormsSeriesRowUi]) -> some View {

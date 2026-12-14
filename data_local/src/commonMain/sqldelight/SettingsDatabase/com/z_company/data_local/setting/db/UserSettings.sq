@@ -39,13 +39,12 @@ CREATE TABLE IF NOT EXISTS UserSettings (
     isShowPartner INTEGER NOT NULL DEFAULT 1,
     passengerWagonLengthMeters REAL NOT NULL DEFAULT 24.5,
     workStartOffsetMinutes INTEGER NOT NULL DEFAULT 1,
-    permanentLocoSeries TEXT DEFAULT NULL,
-    permanentLocoNumber TEXT DEFAULT NULL
+    permanentLocos TEXT NOT NULL DEFAULT '[]'
 );
 
 insertOrReplace:
-INSERT OR REPLACE INTO UserSettings (settingsKey, minTimeRest, minTimeRestSecond, minTimeHomeRest, lastEnteredDieselCoefficient, nightTime, updateAt, defaultLocoType, defaultWorkTime, usingDefaultWorkTime, isConsiderFutureRoute, monthOfYear, stationList, timeZone, locomotiveSeriesList, servicePhases, standardTimesStartWork, subscriptionPeriod, isDecimalTime, isShowBreak, isShowOnePersonSwitch, isShowLocoHeating, isShowLocoAuxiliary, isConsiderLocoHeatingInTotal, isConsiderLocoAuxiliaryInTotal, isShowLocoStatistics, isShowLocoNorma, isShowOtherCurrent, country, crossMonthTimezone, useStandardTimePicker, region, isShowTrain, isShowOtherWork, otherWorkTypeList, isShowLocomotive, isShowPassenger, isShowPartner, passengerWagonLengthMeters, workStartOffsetMinutes, permanentLocoSeries, permanentLocoNumber)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO UserSettings (settingsKey, minTimeRest, minTimeRestSecond, minTimeHomeRest, lastEnteredDieselCoefficient, nightTime, updateAt, defaultLocoType, defaultWorkTime, usingDefaultWorkTime, isConsiderFutureRoute, monthOfYear, stationList, timeZone, locomotiveSeriesList, servicePhases, standardTimesStartWork, subscriptionPeriod, isDecimalTime, isShowBreak, isShowOnePersonSwitch, isShowLocoHeating, isShowLocoAuxiliary, isConsiderLocoHeatingInTotal, isConsiderLocoAuxiliaryInTotal, isShowLocoStatistics, isShowLocoNorma, isShowOtherCurrent, country, crossMonthTimezone, useStandardTimePicker, region, isShowTrain, isShowOtherWork, otherWorkTypeList, isShowLocomotive, isShowPassenger, isShowPartner, passengerWagonLengthMeters, workStartOffsetMinutes, permanentLocos)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 getByKey:
 SELECT * FROM UserSettings WHERE settingsKey = :settingsKey;

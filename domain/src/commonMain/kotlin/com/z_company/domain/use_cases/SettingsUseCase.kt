@@ -3,6 +3,7 @@ package com.z_company.domain.use_cases
 import com.z_company.core.ResultState
 import com.z_company.domain.entities.MonthOfYear
 import com.z_company.domain.entities.setting.NightTime
+import com.z_company.domain.entities.setting.PermanentLoco
 import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.repositories.SettingsRepository
 import kotlinx.coroutines.Dispatchers
@@ -86,9 +87,9 @@ class SettingsUseCase(private val settingsRepository: SettingsRepository) {
         return settingsRepository.setWorkStartOffsetMinutes(minutes)
     }
 
-    /** Постоянный локомотив (null/пустая серия — снять). */
-    fun setPermanentLoco(series: String?, number: String?): Flow<ResultState<Unit>> {
-        return settingsRepository.setPermanentLoco(series, number)
+    /** Список постоянных локомотивов целиком (выбранный — [PermanentLoco.selected]). */
+    fun setPermanentLocos(list: List<PermanentLoco>): Flow<ResultState<Unit>> {
+        return settingsRepository.setPermanentLocos(list)
     }
 
     fun updateSubscriptionPeriod(time: Long): Flow<ResultState<Unit>> {

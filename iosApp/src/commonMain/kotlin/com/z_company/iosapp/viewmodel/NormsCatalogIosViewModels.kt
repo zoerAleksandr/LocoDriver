@@ -8,6 +8,8 @@ import com.z_company.domain.entities.norma_time.LocomotiveSeries
 import com.z_company.domain.entities.norma_time.SectionNumberingType
 import com.z_company.domain.entities.norma_time.StationNorm
 import com.z_company.domain.entities.route.LocoType
+import com.z_company.domain.entities.setting.PermanentLoco
+import com.z_company.domain.entities.setting.selectLoco
 import com.z_company.domain.repositories.LocomotiveSeriesRepository
 import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.repositories.StationNormRepository
@@ -61,8 +63,8 @@ class SeriesListIosViewModel(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val rows = MutableStateFlow<List<NormsSeriesRowUi>?>(null)
 
-    /** Постоянный локомотив: серия (обязательна) и номер; пусто — не задан. */
-    private val permanent = MutableStateFlow<Pair<String, String>>( "" to "")
+    /** Постоянные локомотивы: выбранный подставляется в новые маршруты. */
+    private val permanent = MutableStateFlow<List<PermanentLoco>>(emptyList())
 
     init {
         scope.launch {
@@ -70,7 +72,7 @@ class SeriesListIosViewModel(
         }
         scope.launch {
             settingsUseCase.getUserSettingFlow().collect {
-                permanent.value = (it.permanentLocoSeries.orEmpty()) to (it.permanentLocoNumber.orEmpty())
+                permanent.value = it.permanentLocos
             }
         }
     }
@@ -80,23 +82,38 @@ class SeriesListIosViewModel(
         scope.launch { rows.collect { callback(it) } }
     }
 
-    fun watchPermanent(callback: (String, String) -> Unit) {
-        scope.launch { permanent.collect { callback(it.first, it.second) } }
+    fun watchPermanent(callback: (List<PermanentLoco>) -> Unit) {
+        scope.launch { permanent.collect { callback(it) } }
     }
 
-    /** Сохранить постоянный локомотив. Пустая серия не сохраняется (no-op). */
-    fun savePermanent(series: String, number: String) {
+    /** Добавить постоянный и сделать выбранным. Пустая серия — no-op. */
+    fun addPermanent(series: String, number: String) {
         val trimmed = series.trim()
         if (trimmed.isEmpty()) return
         scope.launch {
-            settingsUseCase.setPermanentLoco(trimmed, number.trim()).collect {}
+            val current = settingsUseCase.getUserSetting().permanentLocos
+            settingsUseCase.setPermanentLocos(
+                current.selectLoco(trimmed, number.trim().ifEmpty { null })
+            ).collect {}
             sharedPrefs.setSettingsSyncPending(true)
         }
     }
 
-    fun clearPermanent() {
+    /** Быстро выбрать другой локомотив из списка. */
+    fun selectPermanent(item: PermanentLoco) {
         scope.launch {
-            settingsUseCase.setPermanentLoco(null, null).collect {}
+            val current = settingsUseCase.getUserSetting().permanentLocos
+            settingsUseCase.setPermanentLocos(current.selectLoco(item.series, item.number)).collect {}
+            sharedPrefs.setSettingsSyncPending(true)
+        }
+    }
+
+    fun removePermanent(item: PermanentLoco) {
+        scope.launch {
+            val current = settingsUseCase.getUserSetting().permanentLocos
+            settingsUseCase.setPermanentLocos(
+                current.filterNot { it.sameLoco(item.series, item.number) }
+            ).collect {}
             sharedPrefs.setSettingsSyncPending(true)
         }
     }

@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.z_company.domain.entities.norma_time.LocomotiveSeries
 import com.z_company.domain.entities.route.LocoType
+import com.z_company.domain.entities.setting.PermanentLoco
+import com.z_company.domain.entities.setting.selectLoco
 import com.z_company.domain.repositories.LocomotiveSeriesRepository
 import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.use_cases.SettingsUseCase
@@ -23,11 +25,9 @@ class SeriesListViewModel : ViewModel(), KoinComponent {
     private val _series = MutableStateFlow<List<LocomotiveSeries>>(emptyList())
     val seriesFlow = _series.asStateFlow()
 
-    /** Постоянный локомотив (серия обязательна, номер — нет; пусто — не задан). */
-    private val _permanentSeries = MutableStateFlow("")
-    val permanentSeries = _permanentSeries.asStateFlow()
-    private val _permanentNumber = MutableStateFlow("")
-    val permanentNumber = _permanentNumber.asStateFlow()
+    /** Постоянные локомотивы: выбранный подставляется в новые маршруты. */
+    private val _permanentLocos = MutableStateFlow<List<PermanentLoco>>(emptyList())
+    val permanentLocos = _permanentLocos.asStateFlow()
 
     val electricSeries get() = _series.value.filter { it.type == LocoType.ELECTRIC }
     val dieselSeries get() = _series.value.filter { it.type == LocoType.DIESEL }
@@ -37,26 +37,42 @@ class SeriesListViewModel : ViewModel(), KoinComponent {
             .onEach { _series.value = it }
             .launchIn(viewModelScope)
         settingsUseCase.getUserSettingFlow()
-            .onEach {
-                _permanentSeries.value = it.permanentLocoSeries.orEmpty()
-                _permanentNumber.value = it.permanentLocoNumber.orEmpty()
-            }
+            .onEach { _permanentLocos.value = it.permanentLocos }
             .launchIn(viewModelScope)
     }
 
-    /** Сохранить постоянный локомотив. Пустая серия не сохраняется (no-op). */
-    fun savePermanent(series: String, number: String) {
+    /** Добавить постоянный локомотив и сделать его выбранным.
+     *  Пустая серия не сохраняется (защита от пустых данных). */
+    fun addPermanent(series: String, number: String) {
         val trimmed = series.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            settingsUseCase.setPermanentLoco(trimmed, number.trim()).collect {}
+            val current = settingsUseCase.getUserSetting().permanentLocos
+            settingsUseCase.setPermanentLocos(
+                current.selectLoco(trimmed, number.trim().ifEmpty { null })
+            ).collect {}
             sharedPreferenceStorage.setSettingsSyncPending(true)
         }
     }
 
-    fun clearPermanent() {
+    /** Быстро выбрать другой локомотив из списка постоянных. */
+    fun selectPermanent(item: PermanentLoco) {
         viewModelScope.launch {
-            settingsUseCase.setPermanentLoco(null, null).collect {}
+            val current = settingsUseCase.getUserSetting().permanentLocos
+            settingsUseCase.setPermanentLocos(
+                current.selectLoco(item.series, item.number)
+            ).collect {}
+            sharedPreferenceStorage.setSettingsSyncPending(true)
+        }
+    }
+
+    /** Убрать из списка; удаление выбранного снимает подстановку. */
+    fun removePermanent(item: PermanentLoco) {
+        viewModelScope.launch {
+            val current = settingsUseCase.getUserSetting().permanentLocos
+            settingsUseCase.setPermanentLocos(
+                current.filterNot { it.sameLoco(item.series, item.number) }
+            ).collect {}
             sharedPreferenceStorage.setSettingsSyncPending(true)
         }
     }

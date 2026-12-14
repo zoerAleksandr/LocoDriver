@@ -13,6 +13,7 @@ import com.z_company.data_local.setting.mapping.SettingsMapper
 import com.z_company.domain.entities.MonthOfYear
 import com.z_company.domain.entities.setting.NightTime
 import com.z_company.domain.entities.setting.SETTINGS_KEY
+import com.z_company.domain.entities.setting.PermanentLoco
 import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.repositories.SettingsRepository
 import kotlinx.coroutines.Dispatchers
@@ -67,8 +68,7 @@ class SqlDelightSettingRepository : SettingsRepository, KoinComponent {
             isShowPassenger = if (us.isShowPassenger) 1L else 0L,
             isShowPartner = if (us.isShowPartner) 1L else 0L,
             passengerWagonLengthMeters = us.passengerWagonLengthMeters,
-            permanentLocoSeries = us.permanentLocoSeries,
-            permanentLocoNumber = us.permanentLocoNumber,
+            permanentLocos = SettingsMapper.encodePermanentLocos(us.permanentLocos),
         )
     }
 
@@ -152,17 +152,9 @@ class SqlDelightSettingRepository : SettingsRepository, KoinComponent {
         return flowRequest { editLocally { it.copy(lastEnteredWorkStartOffsetMinutes = value) } }
     }
 
-    override fun setPermanentLoco(series: String?, number: String?): Flow<ResultState<Unit>> {
+    override fun setPermanentLocos(list: List<PermanentLoco>): Flow<ResultState<Unit>> {
         return flowRequest {
-            editLocally {
-                // Пустая строка (а не null) — «снято»: клиентский JSON опускает
-                // null-поля (explicitNulls = false), и сброс настройки не доехал
-                // бы до сервера. Пустая строка сериализуется и очищает значение.
-                it.copy(
-                    permanentLocoSeries = series?.trim().orEmpty(),
-                    permanentLocoNumber = number?.trim().orEmpty(),
-                )
-            }
+            editLocally { it.copy(permanentLocos = list) }
         }
     }
 

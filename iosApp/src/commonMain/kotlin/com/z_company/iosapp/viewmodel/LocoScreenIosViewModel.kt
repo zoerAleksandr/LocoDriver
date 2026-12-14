@@ -7,6 +7,8 @@ import com.z_company.domain.entities.route.Locomotive
 import com.z_company.domain.entities.route.SectionDiesel
 import com.z_company.domain.entities.route.SectionElectric
 import com.z_company.domain.entities.setting.UserSettings
+import com.z_company.domain.entities.setting.selectLoco
+import com.z_company.domain.entities.setting.updateSelected
 import com.z_company.domain.repositories.LocomotiveSeriesRepository
 import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.use_cases.LocomotiveUseCase
@@ -154,7 +156,8 @@ class LocoScreenIosViewModel(
                 isNewLoco = true
                 // Постоянный локомотив: если задан и в маршруте ещё нет
                 // локомотивов — предзаполняем серию/номер/вид тяги по справочнику.
-                val permanentSeries = sett.permanentLocoSeries?.trim().orEmpty()
+                val permanentSelected = sett.selectedPermanentLoco
+                val permanentSeries = permanentSelected?.series?.trim().orEmpty()
                 val prefillPermanent = permanentSeries.isNotEmpty() && !routeHasLocomotives
                 val permanentReference = if (prefillPermanent) {
                     seriesRepository.getAll()
@@ -163,7 +166,7 @@ class LocoScreenIosViewModel(
                 loco = Locomotive(
                     basicId = basicId,
                     series = if (prefillPermanent) permanentSeries else null,
-                    number = sett.permanentLocoNumber?.trim()
+                    number = permanentSelected?.number?.trim()
                         ?.takeIf { prefillPermanent && it.isNotEmpty() },
                     type = permanentReference?.type ?: sett.defaultLocoType,
                 )
@@ -283,19 +286,22 @@ class LocoScreenIosViewModel(
         changesHave()
     }
 
-    /** Звезда «Постоянный локомотив»: серия/номер этого локо подставляются
-     *  в новые маршруты; пока включена — следует за правками серии/номера.
-     *  Защита от пустых данных: включить можно только с непустой серией. */
+    /** Звезда «Постоянный локомотив»: добавляет этот локо в список постоянных
+     *  и делает выбранным; снятие — убирает из списка. Защита от пустых
+     *  данных: включить можно только с непустой серией. */
     fun togglePermanentLoco() {
         val enabled = !isPermanentLoco
-        if (enabled && loco?.series.isNullOrBlank()) return
+        val current = loco ?: return
+        if (enabled && current.series.isNullOrBlank()) return
         isPermanentLoco = enabled
         scope.launch {
-            if (enabled) {
-                loco?.let { settingsUseCase.setPermanentLoco(it.series, it.number).collect {} }
+            val list = settingsUseCase.getUserSetting().permanentLocos
+            val updated = if (enabled) {
+                list.selectLoco(current.series!!.trim(), current.number)
             } else {
-                settingsUseCase.setPermanentLoco(null, null).collect {}
+                list.filterNot { it.sameLoco(current.series, current.number) }
             }
+            settingsUseCase.setPermanentLocos(updated).collect {}
             sharedPrefs.setSettingsSyncPending(true)
             publish()
         }
@@ -706,15 +712,18 @@ class LocoScreenIosViewModel(
         if (registerSeries) {
             updated.series?.takeIf { it.isNotBlank() }?.let { settingsUseCase.setLocomotiveSeries(it) }
         }
-        // Пока звезда включена — настройка «постоянного локомотива» следует
-        // за правками серии/номера в форме. Пустую серию не сохраняем.
+        // Пока звезда включена — выбранный постоянный следует за правками
+        // серии/номера в форме. Пустую серию не сохраняем.
         if (isPermanentLoco) {
-            if (updated.series.isNullOrBlank()) {
+            val list = settingsUseCase.getUserSetting().permanentLocos
+            val seriesText = updated.series
+            val updatedList = if (seriesText.isNullOrBlank()) {
                 isPermanentLoco = false
-                settingsUseCase.setPermanentLoco(null, null).collect {}
+                list.filterNot { it.selected }
             } else {
-                settingsUseCase.setPermanentLoco(updated.series, updated.number).collect {}
+                list.updateSelected(seriesText.trim(), updated.number)
             }
+            settingsUseCase.setPermanentLocos(updatedList).collect {}
             sharedPrefs.setSettingsSyncPending(true)
         }
         saveNumberingForExistingSeries(updated.series)

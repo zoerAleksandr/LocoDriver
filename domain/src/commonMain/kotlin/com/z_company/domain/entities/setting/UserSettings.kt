@@ -68,12 +68,16 @@ data class UserSettings(
     /** Синхронизируемая средняя длина пассажирского вагона для расчёта длины поезда. */
     val passengerWagonLengthMeters: Double = 24.5,
     /**
-     * Постоянный локомотив пользователя: серия и номер. Подставляются в новые
-     * маршруты (как «постоянный напарник»). Null/пусто — не задан.
+     * Постоянные локомотивы пользователя (справочник в Настройках → Серии):
+     * список «серия (+ номер)»; выбранный ([PermanentLoco.selected])
+     * подставляется в новые маршруты. Синхронизируется как остальные настройки.
      */
-    val permanentLocoSeries: String? = null,
-    val permanentLocoNumber: String? = null,
-)
+    val permanentLocos: List<PermanentLoco> = emptyList(),
+) {
+    /** Выбранный постоянный локомотив — он подставляется в новые маршруты. */
+    val selectedPermanentLoco: PermanentLoco?
+        get() = permanentLocos.firstOrNull { it.selected }
+}
 
 @Serializable
 data class ServicePhase(
