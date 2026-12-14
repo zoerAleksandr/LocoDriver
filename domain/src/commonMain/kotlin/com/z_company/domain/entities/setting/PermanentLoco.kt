@@ -35,25 +35,7 @@ fun List<PermanentLoco>.selectLoco(series: String, number: String?): List<Perman
     }
 }
 
-/** Обновить выбранный элемент новыми серией/номером (на его месте), убрав
- *  возможный дубликат; если выбранного нет — добавить его выбранным. */
-fun List<PermanentLoco>.updateSelected(series: String, number: String?): List<PermanentLoco> {
-    val fresh = PermanentLoco(
-        series = series.trim(),
-        number = number?.trim().orEmpty().ifEmpty { null },
-        selected = true,
-    )
-    var replaced = false
-    val result = mapNotNull { item ->
-        when {
-            item.selected && !replaced -> {
-                replaced = true
-                fresh
-            }
-            // Дубликат нового значения среди невыбранных не нужен.
-            item.sameLoco(fresh.series, fresh.number) -> null
-            else -> item.copy(selected = false)
-        }
-    }
-    return if (replaced) result else (map { it.copy(selected = false) } + fresh)
-}
+/** Снять выбор с этого локомотива, оставив его в списке постоянных:
+ *  снятие звезды и правки данных в форме не удаляют элемент из списка. */
+fun List<PermanentLoco>.deselectLoco(series: String?, number: String?): List<PermanentLoco> =
+    map { if (it.sameLoco(series, number)) it.copy(selected = false) else it }

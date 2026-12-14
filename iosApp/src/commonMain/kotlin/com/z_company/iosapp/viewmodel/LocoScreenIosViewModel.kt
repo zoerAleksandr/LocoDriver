@@ -6,9 +6,10 @@ import com.z_company.domain.entities.route.LocoType
 import com.z_company.domain.entities.route.Locomotive
 import com.z_company.domain.entities.route.SectionDiesel
 import com.z_company.domain.entities.route.SectionElectric
+import com.z_company.domain.entities.setting.PermanentLoco
 import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.entities.setting.selectLoco
-import com.z_company.domain.entities.setting.updateSelected
+import com.z_company.domain.entities.setting.deselectLoco
 import com.z_company.domain.repositories.LocomotiveSeriesRepository
 import com.z_company.domain.repositories.SharedPreferencesRepositories
 import com.z_company.domain.use_cases.LocomotiveUseCase
@@ -83,6 +84,10 @@ class LocoScreenIosViewModel(
     private var isNewLoco = true
     private var routeHasLocomotives = false
     private var isPermanentLoco = false
+
+    /** Серия/номер на момент включения звезды: правки, из-за которых данные
+     *  перестали совпадать с ними, снимают звезду — элемент списка остаётся. */
+    private var starredLocoValues: Pair<String, String?>? = null
     private var loco: Locomotive? = null
     private var diesel: List<DieselForm> = emptyList()
     private var electric: List<ElectricForm> = emptyList()
@@ -173,6 +178,8 @@ class LocoScreenIosViewModel(
                 if (prefillPermanent) {
                     permanentReference?.sectionNumberingType?.let { numbering = it }
                     isPermanentLoco = true
+                    starredLocoValues = permanentSeries to
+                        (permanentSelected?.number?.trim()?.takeIf { it.isNotEmpty() })
                 }
                 electric = listOf(ElectricForm(id = SectionElectric().sectionId))
                 diesel = listOf(newDieselForm())
@@ -197,6 +204,8 @@ class LocoScreenIosViewModel(
         }
         loco = data
         isPermanentLoco = PermanentLocoUseCase.isPermanent(settings, data.series, data.number)
+        starredLocoValues =
+            if (isPermanentLoco) data.series?.trim().orEmpty() to data.number else null
         seriesRepository.getAll()
             .find { it.name.equals(data.series?.trim(), ignoreCase = true) }
             ?.sectionNumberingType
@@ -278,32 +287,61 @@ class LocoScreenIosViewModel(
 
     fun setSeries(value: String) {
         loco = loco?.copy(series = value)
+        refreshPermanentStarAfterEdit()
         changesHave()
     }
 
     fun setNumber(value: String) {
         loco = loco?.copy(number = value)
+        refreshPermanentStarAfterEdit()
         changesHave()
     }
 
     /** Звезда «Постоянный локомотив»: добавляет этот локо в список постоянных
-     *  и делает выбранным; снятие — убирает из списка. Защита от пустых
-     *  данных: включить можно только с непустой серией. */
+     *  и делает выбранным; снятие — только убирает выбор, элемент остаётся
+     *  в списке. Защита от пустых данных: включить можно только с непустой
+     *  серией. */
     fun togglePermanentLoco() {
         val enabled = !isPermanentLoco
         val current = loco ?: return
         if (enabled && current.series.isNullOrBlank()) return
+        val series = current.series?.trim().orEmpty()
+        val starred = if (enabled) series to current.number
+        else starredLocoValues ?: (series to current.number)
+        starredLocoValues = if (enabled) starred else null
         isPermanentLoco = enabled
         scope.launch {
             val list = settingsUseCase.getUserSetting().permanentLocos
             val updated = if (enabled) {
-                list.selectLoco(current.series!!.trim(), current.number)
+                list.selectLoco(series, current.number)
             } else {
-                list.filterNot { it.sameLoco(current.series, current.number) }
+                list.deselectLoco(starred.first, starred.second)
             }
             settingsUseCase.setPermanentLocos(updated).collect {}
             sharedPrefs.setSettingsSyncPending(true)
             publish()
+        }
+    }
+
+    /** Правки серии/номера при включённой звезде: если данные перестали
+     *  совпадать с запомненными при включении — звезда просто снимается,
+     *  выбор убирается, а элемент остаётся в списке. Правки формы список
+     *  постоянных не переписывают. */
+    private fun refreshPermanentStarAfterEdit() {
+        if (!isPermanentLoco) return
+        val starred = starredLocoValues ?: return
+        val current = loco ?: return
+        if (!PermanentLoco(starred.first, starred.second).sameLoco(current.series, current.number)) {
+            starredLocoValues = null
+            isPermanentLoco = false
+            scope.launch {
+                settingsUseCase.setPermanentLocos(
+                    settingsUseCase.getUserSetting().permanentLocos
+                        .deselectLoco(starred.first, starred.second)
+                ).collect {}
+                sharedPrefs.setSettingsSyncPending(true)
+                publish()
+            }
         }
     }
 
@@ -320,6 +358,7 @@ class LocoScreenIosViewModel(
         shouldSaveNumberingForSeries = false
         loco = loco?.let { it.copy(series = name, type = selected?.type ?: it.type) }
         ensureOneSection()
+        refreshPermanentStarAfterEdit()
         changesHave()
     }
 
@@ -712,20 +751,9 @@ class LocoScreenIosViewModel(
         if (registerSeries) {
             updated.series?.takeIf { it.isNotBlank() }?.let { settingsUseCase.setLocomotiveSeries(it) }
         }
-        // Пока звезда включена — выбранный постоянный следует за правками
-        // серии/номера в форме. Пустую серию не сохраняем.
-        if (isPermanentLoco) {
-            val list = settingsUseCase.getUserSetting().permanentLocos
-            val seriesText = updated.series
-            val updatedList = if (seriesText.isNullOrBlank()) {
-                isPermanentLoco = false
-                list.filterNot { it.selected }
-            } else {
-                list.updateSelected(seriesText.trim(), updated.number)
-            }
-            settingsUseCase.setPermanentLocos(updatedList).collect {}
-            sharedPrefs.setSettingsSyncPending(true)
-        }
+        // Правки серии/номера список постоянных не переписывают: звезда
+        // снимается при расхождении (refreshPermanentStarAfterEdit),
+        // элементы списка из формы не удаляются и не перезаписываются.
         saveNumberingForExistingSeries(updated.series)
         locomotiveUseCase.saveLocomotive(updated).collect { result ->
             if (result is ResultState.Error) {

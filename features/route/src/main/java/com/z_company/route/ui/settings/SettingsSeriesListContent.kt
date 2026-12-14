@@ -2,6 +2,7 @@ package com.z_company.route.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +24,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -40,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.z_company.core.ui.theme.MonoFont
@@ -48,6 +50,7 @@ import com.z_company.domain.entities.norma_time.LocomotiveSeries
 import com.z_company.domain.entities.route.LocoType
 import com.z_company.domain.entities.setting.PermanentLoco
 import com.z_company.route.component.ScrollHidingBottomBar
+import com.z_company.route.component.OutlinedTextFieldApp
 import com.z_company.route.component.StationDropdownMenu
 import com.z_company.route.component.rememberBottomBarScrollState
 import com.z_company.route.viewmodel.SeriesListViewModel
@@ -409,11 +412,17 @@ private fun PermanentLocoSheet(
         containerColor = MaterialTheme.colorScheme.background,
         dragHandle = { Spacer(Modifier.height(6.dp)) },
     ) {
+        // Поля — в общем стиле приложения: скругление 14.dp, фон secondary,
+        // рамка outlineVariant (как в форме локомотива и поезда).
+        val fieldShape = RoundedCornerShape(14.dp)
+        val fieldTextStyle = MaterialTheme.typography.bodyLarge.copy(
+            fontFamily = com.z_company.core.ui.theme.MonoFont
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
@@ -426,17 +435,29 @@ private fun PermanentLocoSheet(
                 expanded = menuExpanded,
                 onExpandedChange = { menuExpanded = it }
             ) {
-                OutlinedTextField(
+                OutlinedTextFieldApp(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable, true),
                     value = seriesText,
                     onValueChange = {
                         seriesText = it
                         menuExpanded = suggestions.isNotEmpty()
                     },
-                    label = { Text("Серия") },
+                    placeholder = {
+                        Text(
+                            text = "Серия",
+                            style = LocalTextStyle.current.copy(fontWeight = FontWeight.Light),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    textStyle = fieldTextStyle,
                     singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable, true),
+                    fieldElevation = 0.dp,
+                    shape = fieldShape,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                    colorBackgroundEmptyField = MaterialTheme.colorScheme.secondary,
+                    colorBackgroundNotEmptyField = MaterialTheme.colorScheme.secondary,
                 )
                 StationDropdownMenu(
                     expanded = menuExpanded,
@@ -450,12 +471,24 @@ private fun PermanentLocoSheet(
                     onDismiss = { menuExpanded = false },
                 )
             }
-            OutlinedTextField(
+            OutlinedTextFieldApp(
+                modifier = Modifier.fillMaxWidth(),
                 value = numberText,
                 onValueChange = { numberText = it },
-                label = { Text("Номер (необязательно)") },
+                placeholder = {
+                    Text(
+                        text = "Номер (необязательно)",
+                        style = LocalTextStyle.current.copy(fontWeight = FontWeight.Light),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                textStyle = fieldTextStyle,
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                fieldElevation = 0.dp,
+                shape = fieldShape,
+                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                colorBackgroundEmptyField = MaterialTheme.colorScheme.secondary,
+                colorBackgroundNotEmptyField = MaterialTheme.colorScheme.secondary,
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),

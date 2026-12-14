@@ -8,7 +8,7 @@ import com.z_company.domain.entities.route.Route
 import com.z_company.domain.entities.setting.PermanentLoco
 import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.entities.setting.selectLoco
-import com.z_company.domain.entities.setting.updateSelected
+import com.z_company.domain.entities.setting.deselectLoco
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
@@ -136,7 +136,7 @@ class PermanentLocoTest {
         assertEquals(false, PermanentLocoUseCase.isPermanent(settings(), "2ТЭ10У", "0123"))
     }
 
-    // ── Список постоянных: selectLoco / updateSelected ─────────────────────
+    // ── Список постоянных: selectLoco / deselectLoco ───────────────────────
 
     @Test
     fun selectLocoPicksExistingInPlace() {
@@ -162,24 +162,17 @@ class PermanentLocoTest {
     }
 
     @Test
-    fun updateSelectedReplacesInPlaceAndDropsDuplicate() {
+    fun deselectLocoKeepsElementInList() {
         val list = listOf(
-            PermanentLoco(series = "ТЭМ2", number = "18"),
+            PermanentLoco(series = "ВЛ80"),
             selected("2ТЭ10У", "0123"),
         )
-        val result = list.updateSelected("ТЭМ2", "18")
-        assertEquals(1, result.size)
-        assertEquals("ТЭМ2", result[0].series)
-        assertTrue(result[0].selected)
-    }
-
-    @Test
-    fun updateSelectedAppendsWhenNothingSelected() {
-        val list = listOf(PermanentLoco(series = "ВЛ80"))
-        val result = list.updateSelected(" 2ТЭ10У ", "")
+        val result = list.deselectLoco("2тэ10у", "0123")
+        // Снятие звезды не удаляет элемент — только выбор.
         assertEquals(2, result.size)
         assertEquals("2ТЭ10У", result[1].series)
-        assertEquals(null, result[1].number)
-        assertTrue(result[1].selected)
+        assertEquals("0123", result[1].number)
+        assertEquals(false, result[1].selected)
+        assertEquals(false, result[0].selected)
     }
 }

@@ -10,7 +10,7 @@ import com.z_company.core.ResultState
 import com.z_company.core.util.DateAndTimeConverter
 import com.z_company.domain.entities.setting.PermanentLoco
 import com.z_company.domain.entities.setting.selectLoco
-import com.z_company.domain.entities.setting.updateSelected
+import com.z_company.domain.entities.setting.deselectLoco
 import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.brake.LocoSeriesDefaults
 import com.z_company.domain.entities.norma_time.SectionNumberingType
@@ -108,6 +108,10 @@ class LocoFormViewModel(
     private val _sectionNumberingType = MutableStateFlow(SectionNumberingType.NUMERIC)
     val sectionNumberingType = _sectionNumberingType.asStateFlow()
     private var shouldSaveSectionNumberingForSeries = false
+
+    /** Серия/номер на момент включения звезды: правки, из-за которых данные
+     *  перестали совпадать с ними, снимают звезду — элемент списка остаётся. */
+    private var starredLocoValues: Pair<String, String?>? = null
 
     init {
         _sectionNumberingType.value = sharedPreferenceStorage.getDefaultLocoSectionNumberingType()
@@ -254,6 +258,9 @@ class LocoFormViewModel(
                 _uiState.update {
                     it.copy(isPermanentLoco = prefillPermanent)
                 }
+                starredLocoValues = if (prefillPermanent) {
+                    permanentSeries to (permanentSelected?.number?.trim()?.takeIf { it.isNotEmpty() })
+                } else null
             } else {
                 isNewLoco = false
                 loadLoco(locoId!!)
@@ -275,12 +282,13 @@ class LocoFormViewModel(
             if (result is ResultState.Success) {
                 result.data?.let { loco ->
                     _currentLoco.value = loco
+                    val isPermanent = PermanentLocoUseCase.isPermanent(
+                        _settings.value, loco.series, loco.number
+                    )
+                    starredLocoValues =
+                        if (isPermanent) loco.series?.trim().orEmpty() to loco.number else null
                     _uiState.update {
-                        it.copy(
-                            isPermanentLoco = PermanentLocoUseCase.isPermanent(
-                                _settings.value, loco.series, loco.number
-                            )
-                        )
+                        it.copy(isPermanentLoco = isPermanent)
                     }
                     locomotiveSeriesRepository.getAll()
                         .find { it.name.equals(loco.series?.trim(), ignoreCase = true) }
@@ -427,11 +435,13 @@ class LocoFormViewModel(
 
     fun setNumber(number: String) {
         _currentLoco.update { it?.copy(number = number) }
+        refreshPermanentStarAfterEdit()
         changesHave()
     }
 
     fun setSeries(series: String) {
         _currentLoco.update { it?.copy(series = series) }
+        refreshPermanentStarAfterEdit()
         changesHave()
     }
 
@@ -452,6 +462,7 @@ class LocoFormViewModel(
             LocoType.ELECTRIC -> fitElectricSections(count)
             null -> Unit
         }
+        refreshPermanentStarAfterEdit()
         changesHave()
     }
 
@@ -477,7 +488,8 @@ class LocoFormViewModel(
     /**
      * Звезда «Постоянный локомотив»: добавляет этот локомотив в список
      * постоянных и делает выбранным (снимая выбор с остальных); снятие —
-     * убирает его из списка. Выбранный подставляется в новые маршруты.
+     * только убирает выбор, элемент остаётся в списке. Выбранный
+     * подставляется в новые маршруты.
      *
      * Защита от пустых данных: включить можно только с непустой серией
      * (номер необязателен). Без серии вызов — no-op.
@@ -486,37 +498,41 @@ class LocoFormViewModel(
         val enabled = !_uiState.value.isPermanentLoco
         val loco = _currentLoco.value ?: return
         if (enabled && loco.series.isNullOrBlank()) return
+        val series = loco.series?.trim().orEmpty()
+        val starred = if (enabled) series to loco.number
+        else starredLocoValues ?: (series to loco.number)
+        starredLocoValues = if (enabled) starred else null
         _uiState.update { it.copy(isPermanentLoco = enabled) }
         viewModelScope.launch {
             val current = settingsUseCase.getUserSetting().permanentLocos
             val updated = if (enabled) {
-                current.selectLoco(loco.series!!.trim(), loco.number)
+                current.selectLoco(series, loco.number)
             } else {
-                current.filterNot { it.sameLoco(loco.series, loco.number) }
+                current.deselectLoco(starred.first, starred.second)
             }
             settingsUseCase.setPermanentLocos(updated).collect {}
             sharedPreferenceStorage.setSettingsSyncPending(true)
         }
     }
 
-    /** Держит выбранный постоянный в актуальном виде при автосейве:
-     *  правки серии/номера уходят в него; очистка серии — убирает выбранный. */
-    private fun syncPermanentLocoSetting() {
+    /** Правки серии/номера при включённой звезде: если данные перестали
+     *  совпадать с запомненными при включении — звезда просто снимается,
+     *  выбор убирается, а элемент остаётся в списке. Правки формы список
+     *  постоянных не переписывают. */
+    private fun refreshPermanentStarAfterEdit() {
         if (!_uiState.value.isPermanentLoco) return
+        val starred = starredLocoValues ?: return
         val loco = _currentLoco.value ?: return
-        viewModelScope.launch {
-            val current = settingsUseCase.getUserSetting().permanentLocos
-            val updated = if (loco.series.isNullOrBlank()) {
-                // Серию очистили при включённой звезде — выбранный постоянный
-                // больше не определён, пустые данные не сохраняем.
-                _uiState.update { it.copy(isPermanentLoco = false) }
-                current.filterNot { it.selected }
-            } else {
-                val series = loco.series?.trim().orEmpty()
-                current.updateSelected(series, loco.number)
+        if (!PermanentLoco(starred.first, starred.second).sameLoco(loco.series, loco.number)) {
+            starredLocoValues = null
+            _uiState.update { it.copy(isPermanentLoco = false) }
+            viewModelScope.launch {
+                settingsUseCase.setPermanentLocos(
+                    settingsUseCase.getUserSetting().permanentLocos
+                        .deselectLoco(starred.first, starred.second)
+                ).collect {}
+                sharedPreferenceStorage.setSettingsSyncPending(true)
             }
-            settingsUseCase.setPermanentLocos(updated).collect {}
-            sharedPreferenceStorage.setSettingsSyncPending(true)
         }
     }
 
@@ -1533,7 +1549,6 @@ class LocoFormViewModel(
                 // срабатывает через 500 мс после каждого изменения, и при наборе туда попадали бы
                 // промежуточные значения («В», «ВЛ», «ВЛ8»). Добавляет onCleared() — при уходе с экрана.
                 saveSectionNumberingForExistingSeries(updatedLoco.series)
-                syncPermanentLocoSetting()
                 locomotiveUseCase.saveLocomotive(updatedLoco).collect { result ->
                     Log.d("zzz", "save loco result $result")
                     _uiState.update { it.copy(saveLocoState = result) }
@@ -1632,24 +1647,6 @@ class LocoFormViewModel(
                     settingsUseCase.setLocomotiveSeries(series)
                 }
                 saveSectionNumberingForExistingSeries(updatedLoco.series)
-                if (_uiState.value.isPermanentLoco) {
-                    // NonCancellable-контекст: список постоянных переживает
-                    // очистку VM. Пустую серию не сохраняем (защита от пустых
-                    // данных): выбранный убирается.
-                    try {
-                        val current = settingsUseCase.getUserSetting().permanentLocos
-                        val list = if (updatedLoco.series.isNullOrBlank()) {
-                            current.filterNot { it.selected }
-                        } else {
-                            val series = updatedLoco.series?.trim().orEmpty()
-                            current.updateSelected(series, updatedLoco.number)
-                        }
-                        settingsUseCase.setPermanentLocos(list).collect {}
-                        sharedPreferenceStorage.setSettingsSyncPending(true)
-                    } catch (e: Exception) {
-                        // Non-critical
-                    }
-                }
                 locomotiveUseCase.saveLocomotive(updatedLoco).collect {}
             }
         }
