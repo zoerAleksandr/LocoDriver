@@ -124,6 +124,18 @@ internal fun ProfileFooterButton(
     }
 }
 
+/** Геометрия ряда панелей инструментов профиля: панель цели встаёт в тот же ряд, числа знает и профиль. */
+internal val MEASUREMENT_ROW_MAX_WIDTH = 480.dp
+internal val MEASUREMENT_DISTANCE_WIDTH = 260.dp
+internal val MEASUREMENT_STOPWATCH_WIDTH = 172.dp
+internal val MEASUREMENT_GAP = 8.dp
+
+/** Ширина ряда внутри горизонтальных отступов контейнера (12 + 12). */
+internal val MEASUREMENT_ROW_WIDTH = MEASUREMENT_ROW_MAX_WIDTH - 24.dp
+
+/** Минимальная ширина панели цели в общем ряду: теснее - панель уходит к правому краю экрана. */
+internal val TARGET_MIN_ROW_WIDTH = 176.dp
+
 @Composable
 internal fun ProfileMeasurementPanels(
     model: ProfileModel,
@@ -136,13 +148,13 @@ internal fun ProfileMeasurementPanels(
     val enter = slideInVertically(tween(durationMs, easing = easing)) { it } + fadeIn(tween(durationMs))
     val exit = slideOutVertically(tween(durationMs, easing = easing)) { it } + fadeOut(tween(durationMs))
     BoxWithConstraints(
-        modifier.widthIn(max = 480.dp).fillMaxWidth().clipToBounds()
+        modifier.widthIn(max = MEASUREMENT_ROW_MAX_WIDTH).fillMaxWidth().clipToBounds()
             .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
     ) {
-        val gap = 8.dp.coerceAtMost(maxWidth)
+        val gap = MEASUREMENT_GAP.coerceAtMost(maxWidth)
         val panelSpace = maxWidth - gap
-        val distanceWidth = minOf(260.dp, panelSpace * 0.6f)
-        val stopwatchWidth = minOf(172.dp, panelSpace - distanceWidth)
+        val distanceWidth = minOf(MEASUREMENT_DISTANCE_WIDTH, panelSpace * 0.6f)
+        val stopwatchWidth = minOf(MEASUREMENT_STOPWATCH_WIDTH, panelSpace - distanceWidth)
         val stopwatchOffset by animateDpAsState(
             targetValue = if (showDistance) distanceWidth + gap else 0.dp,
             animationSpec = tween(durationMs, easing = easing),

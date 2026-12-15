@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Spacer
@@ -107,6 +108,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -1695,6 +1697,15 @@ internal fun ProfileFullScreen(
                     }
                     ProfileMeasurementPanels(model, showDistance, showStopwatch, Modifier.align(Alignment.BottomStart))
                     if (showPlanPanel && onSavePlan != null) {
+                        // Панель цели - в одном ряду с замером и секундомером: одна открыта - слева, открытые
+                        // соседи смещают её правее (как секундомер смещается от замера); тесно в ряду - к правому краю.
+                        val targetShift by animateDpAsState(
+                            targetValue = (if (showDistance) MEASUREMENT_DISTANCE_WIDTH + MEASUREMENT_GAP else 0.dp) +
+                                (if (showStopwatch) MEASUREMENT_STOPWATCH_WIDTH + MEASUREMENT_GAP else 0.dp),
+                            animationSpec = tween(160, easing = LinearOutSlowInEasing),
+                            label = "target-panel-shift",
+                        )
+                        val fitsRow = MEASUREMENT_ROW_WIDTH - targetShift >= TARGET_MIN_ROW_WIDTH
                         ProfileTargetPanel(
                             plan = plan,
                             distanceM = planDistanceM,
@@ -1707,7 +1718,14 @@ internal fun ProfileFullScreen(
                             zonesNote = planZonesNote,
                             onAdd = { showPlanPanel = false; showPlanEditor = true },
                             onEdit = { showPlanPanel = false; showPlanEditor = true },
-                            modifier = Modifier.align(Alignment.BottomEnd),
+                            modifier = if (fitsRow) {
+                                // База та же, что у карточек ряда: левый край контейнера + его отступы.
+                                Modifier.align(Alignment.BottomStart)
+                                    .padding(start = 12.dp, bottom = 4.dp)
+                                    .offset { IntOffset(targetShift.roundToPx(), 0) }
+                            } else {
+                                Modifier.align(Alignment.BottomEnd)
+                            },
                         )
                     }
                     profileNotes?.let {
