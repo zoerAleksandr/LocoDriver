@@ -29,6 +29,7 @@ class MapLegBlockTest {
         noLeg: Boolean = false,
         unresolved: Boolean = false,
         running: Boolean = false,
+        loadingStep: Int = 0,
         failure: String? = null,
         editor: (() -> Unit)? = null,
         dismiss: () -> Unit = noop,
@@ -43,6 +44,7 @@ class MapLegBlockTest {
             ),
             unresolved = unresolved,
             running = running,
+            loadingStep = loadingStep,
             failure = failure,
             start = noop,
             openEditor = editor,
@@ -60,7 +62,7 @@ class MapLegBlockTest {
 
     @Test fun sectionChoiceYieldsToLegDeterminationAndItsFailure() {
         // Плечо выбрано и определяется: без участка перегона не обойтись только когда плеча нет.
-        assertSame(MapLegBlock.Loading, mapLeg(running = true, sectionChoice = stretch).block(covered = false))
+        assertEquals(MapLegBlock.Loading(0), mapLeg(running = true, sectionChoice = stretch).block(covered = false))
         assertIs<MapLegBlock.Unresolved>(mapLeg(unresolved = true, failure = "нет сети", sectionChoice = stretch).block(covered = false))
     }
 
@@ -96,8 +98,13 @@ class MapLegBlockTest {
     }
 
     @Test fun determinationInProgressShowsTheSphere() {
-        assertSame(MapLegBlock.Loading, mapLeg(running = true).block(covered = false))
-        assertSame(MapLegBlock.Loading, mapLeg(running = true, unresolved = true).block(covered = true))
+        assertEquals(MapLegBlock.Loading(0), mapLeg(running = true).block(covered = false))
+        assertEquals(MapLegBlock.Loading(0), mapLeg(running = true, unresolved = true).block(covered = true))
+    }
+
+    @Test fun determinationStepReachesTheBlockForTheChangingCaption() {
+        // Подпись под сферой меняется по шагу конвейера (0-2): блок доносит шаг до представления.
+        assertEquals(MapLegBlock.Loading(2), mapLeg(running = true, loadingStep = 2).block(covered = false))
     }
 
     @Test fun failedAttemptIsExplainedByTheBlockUnlessTheBottomPanelDoesIt() {

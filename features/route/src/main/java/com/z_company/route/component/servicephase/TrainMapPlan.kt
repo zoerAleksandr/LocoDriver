@@ -31,6 +31,13 @@ import com.z_company.domain.util.PlanTarget
 import com.z_company.domain.util.TimeMask
 
 /** Локальное хранилище плана прибытия (SharedPreferences, ключ - поезд); на сервер не уходит (SCREEN_SPECS §6.9, состояние 7). */
+/**
+ * Ключ хранения плана прибытия (15.12.2026): у карты поезда — её поезд; без поезда — показанный участок
+ * («section:<id>»), чтобы цель на пустой карте переживала переоткрытия и следовала за выбором участка.
+ */
+internal fun arrivalPlanKey(trainId: String?, sectionId: String?): String? =
+    trainId ?: sectionId?.let { "section:$it" }
+
 internal object TrainMapPlanStore {
     private const val PREFS = "train_map_prefs"
     private fun key(trainId: String) = "arrival_plan_$trainId"

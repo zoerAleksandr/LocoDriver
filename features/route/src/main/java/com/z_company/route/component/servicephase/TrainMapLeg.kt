@@ -27,7 +27,6 @@ import androidx.compose.ui.Modifier
 import android.widget.Toast
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -112,8 +111,8 @@ internal sealed interface MapLegBlock {
      */
     data object InviteSection : MapLegBlock
 
-    /** Станции плеча определяются на карте. */
-    data object Loading : MapLegBlock
+    /** Станции плеча определяются на карте; [step] — шаг конвейера (0–2), подпись под сферой меняется. */
+    data class Loading(val step: Int) : MapLegBlock
 
     /**
      * Плечо выбрано, но его станции на карте не определились; [message] — почему (null — попытки не было или её отменили).
@@ -136,6 +135,8 @@ internal class MapLeg internal constructor(
     val context: LegContext,
     private val unresolved: Boolean,
     val running: Boolean,
+    /** Шаг конвейера определения (0–2) для подписи в блоке [MapLegBlock.Loading]. */
+    val loadingStep: Int = 0,
     /** Почему последняя попытка не получилась (null — попытку отменили или попытки не было). */
     val failure: String?,
     /** Начать (повторить) определение станций выбранного плеча. */
@@ -153,7 +154,7 @@ internal class MapLeg internal constructor(
      * [sectionMissing] — карта без своего участка (плеча) и без участка вообще: предложить выбрать вручную.
      */
     fun block(covered: Boolean, sectionMissing: Boolean = false): MapLegBlock? = when {
-        running -> MapLegBlock.Loading
+        running -> MapLegBlock.Loading(loadingStep)
         unresolved && !covered -> MapLegBlock.Unresolved(failure, start, openEditor, dismiss)
         // Без участка на этом перегоне профиль не показать: выбор участка важнее.
         sectionChoice != null -> MapLegBlock.ChooseSection(sectionChoice)
@@ -260,6 +261,8 @@ internal fun rememberMapLeg(
     var created by remember { mutableStateOf<ServicePhase?>(null) }
     var runId by remember { mutableIntStateOf(0) }
     var runningPhase by remember { mutableStateOf<ServicePhase?>(null) }
+    /** Шаг конвейера (0–2) — подпись в блоке «Определяем плечо» меняется по нему. */
+    var loadingStep by remember { mutableIntStateOf(0) }
     var failure by remember { mutableStateOf<String?>(null) }
     /** Станциями нужно заняться в редакторе (пользователь отложил «В редактор»): кнопка блока ведёт туда. */
     var pendingEditor by remember { mutableStateOf<MapLegEditor?>(null) }
@@ -288,6 +291,7 @@ internal fun rememberMapLeg(
     fun stop() {
         vm.cancel()
         runId = 0
+        loadingStep = 0
         chooseRoute = null
         clarify = null
         change = null
@@ -440,6 +444,7 @@ internal fun rememberMapLeg(
         vm.state.collect { raw ->
             val p = runningPhase ?: return@collect
             val st = raw
+            if (st is AutoFillState.Loading) loadingStep = st.step
             val routeChange = change
             val fixable = st is AutoFillState.Failed &&
                 st.failure != AutoFillFailure.STATION_NOT_FOUND && st.failure != AutoFillFailure.NO_PATH
@@ -668,6 +673,7 @@ internal fun rememberMapLeg(
         context = context,
         unresolved = needs && noResult && !dismissed,
         running = runId > 0,
+        loadingStep = loadingStep,
         failure = failure,
         start = { phase?.let { start(it) } },
         openEditor = pending?.let { e -> { openEditor(e) } },
@@ -711,26 +717,13 @@ internal fun MapLegBlockView(
             PstIcon(PstIcons.ChevronRight, 18.dp, Pst.textFaint)
         }
 
-        MapLegBlock.Loading -> Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .shadow(4.dp, RoundedCornerShape(16.dp))
-                .background(Pst.surface, RoundedCornerShape(16.dp))
-                .padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // Новый индикатор загрузки (сфера): карта остаётся видимой и рабочей, пока станции определяются.
-            LoadingSphere(diameter = 64.dp)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text("Определяем плечо", style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
-                Text(
-                    "Ищем станции по маршруту на карте…",
-                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
-                )
-            }
-            PstButton("Отмена", onCancel, kind = PstButtonKind.TEXT, height = 36.dp, fontSize = 13)
-        }
+        is MapLegBlock.Loading -> MapDeterminationLoading(
+            title = "Определяем плечо",
+            captions = LegDeterminationCaptions,
+            step = block.step,
+            modifier = modifier,
+            onCancel = onCancel,
+        )
 
         // На перегоне разные участки, а плеча нет: карта не выбирает сама - пользователь выбирает из списка.
         is MapLegBlock.ChooseSection -> Row(
@@ -811,33 +804,3 @@ internal fun legsCount(n: Int): String = "$n " + when {
     else -> "плеч"
 }
 
-/**
- * Чип того, что показывает карта, — справа под кнопкой «Цель»: название своего участка (плеча) или участка справочника.
- * По размеру и стилю — как кнопка «Цель» (одна строка кнопок наверху), без стрелки: чип показывает выбор, а не раскрывает
- * список. Нажатие — шторка выбора участка, то же, что открывает блок «Выберите участок».
- */
-@Composable
-internal fun MapLegChip(title: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier
-            .height(40.dp)
-            // Длинное название («Лужская — Гатчина Товарная Балтийская») помещается целиком; длиннее — обрезается.
-            .widthIn(max = 340.dp)
-            .shadow(4.dp, RoundedCornerShape(16.dp))
-            .background(Pst.surface, RoundedCornerShape(16.dp))
-            .clickable(role = Role.Button, onClickLabel = "Сменить участок", onClick = onClick)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        PstIcon(PstIcons.Shoulder, 16.dp, Pst.accent)
-        Text(
-            title,
-            style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-            color = Pst.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-    }
-}

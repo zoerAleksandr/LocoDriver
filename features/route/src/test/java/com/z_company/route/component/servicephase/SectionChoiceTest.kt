@@ -148,6 +148,13 @@ class SectionChoiceTest {
         assertEquals(ALONG, (factChoiceForFix(near, ALONG, null, oldFix = false) as FactChoice.Show).section.match.sectionId)
     }
 
+    @Test fun arrivalPlanKeyFollowsTheTrainThenTheShownSection() {
+        // Цель хранится по поезду; без поезда — по показанному участку («участок = плечо»): переживает переоткрытия карты.
+        assertEquals("t1", arrivalPlanKey(trainId = "t1", sectionId = "s9"))
+        assertEquals("section:s9", arrivalPlanKey(trainId = null, sectionId = "s9"))
+        assertNull(arrivalPlanKey(trainId = null, sectionId = null))
+    }
+
     @Test fun byTheOldFixTheStripStillShowsAPreviewImmediately() {
         // Полоса не ждёт живого фикса в «Загружаем профили участков…» (карта поезда из раздела «Поезд», 15.12.2026):
         // предпросмотр - выбранный раньше участок перегона, без выбранного - ближайший, нечего показать - ничего.

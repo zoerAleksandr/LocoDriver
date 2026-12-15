@@ -1369,6 +1369,18 @@ internal fun ProfileFullScreen(
     leg: LegContext? = null,
     gnss: com.z_company.domain.gnss.GnssQuality? = null,
     speedKmh: Double? = null,
+    // Цель прибытия (15.12.2026): те же данные, что на карте, — просмотр и правка в двух местах, хранение одно.
+    plan: com.z_company.domain.util.ArrivalPlanData? = null,
+    planDistanceM: Double? = null,
+    planNote: String? = null,
+    planAhead: () -> List<com.z_company.domain.util.ArrivalPlan.TargetStop> = { emptyList() },
+    planEtaSpeedKmh: Double? = null,
+    planShownSpeedKmh: Double? = null,
+    planZones: List<com.z_company.domain.util.ArrivalPlan.SpeedZone> = emptyList(),
+    planZonesNote: String? = null,
+    planZone: String = "GMT+3",
+    onSavePlan: ((com.z_company.domain.util.ArrivalPlanData) -> Unit)? = null,
+    onCancelPlan: (() -> Unit)? = null,
 ) {
     var showPicker by rememberSaveable { mutableStateOf(false) }
     val downloadViewModel: OfflineSectionsViewModel = koinViewModel()
@@ -1408,6 +1420,9 @@ internal fun ProfileFullScreen(
         utilityPanel = if (utilityPanel == panel) null else panel
     }
     val showTrackPanel = utilityPanel == ProfileUtilityPanel.TRACKS
+    // Цель в профиле: карточка под шапкой скрывается на «Скрыть», экран правки — тот же, что на карте.
+    var planCardHidden by rememberSaveable { mutableStateOf(false) }
+    var showPlanEditor by rememberSaveable { mutableStateOf(false) }
     val showWarningsPanel = utilityPanel == ProfileUtilityPanel.WARNINGS
     val showTrainLength = utilityPanel == ProfileUtilityPanel.TRAIN_LENGTH
     val showCalibrate = utilityPanel == ProfileUtilityPanel.CALIBRATION
@@ -1575,6 +1590,44 @@ internal fun ProfileFullScreen(
                     PstIcon(if (voiceEnabled) PstIcons.Speaker else PstIcons.SpeakerOff, 20.dp, Pst.text,
                         description = if (voiceEnabled) "Звук включён" else "Звук выключен")
                 }
+                // Цель прибытия: активна, когда план задан; правка и просмотр — те же данные, что на карте.
+                if (onSavePlan != null) {
+                    Box(
+                        modifier = Modifier
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (plan != null) Pst.accent else Pst.bgSubtle)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = TrainMapPlanTexts.TARGET_TITLE,
+                            ) { planCardHidden = false; showPlanEditor = true }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            PstIcon(PstIcons.MapPin, 16.dp, if (plan != null) Pst.onAccent else Pst.text)
+                            Text(TrainMapPlanTexts.TARGET_TITLE, style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                                color = if (plan != null) Pst.onAccent else Pst.text, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            // Карточка расчёта цели (как на карте): те же данные, «Скрыть» прячет до следующего показа/правки.
+            if (plan != null && !planCardHidden && onSavePlan != null) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    ArrivalPlanCard(
+                        plan = plan,
+                        distanceM = planDistanceM,
+                        note = planNote,
+                        nowMs = System.currentTimeMillis(),
+                        zone = planZone,
+                        speedKmh = planEtaSpeedKmh,
+                        shownSpeedKmh = planShownSpeedKmh,
+                        zones = planZones,
+                        zonesNote = planZonesNote,
+                        onHide = { planCardHidden = true },
+                    )
+                }
             }
             val updates = model.sectionsWithUpdate
             val refreshing = refreshableProfileId != null && downloadState.refreshingProfileId == refreshableProfileId
@@ -1730,6 +1783,26 @@ internal fun ProfileFullScreen(
                 PstButton(text = "Понятно", onClick = { showSpeedHint = false }, kind = PstButtonKind.TONAL, height = 42.dp)
             }
         }
+    }
+    // Экран правки цели — тот же, что на карте (TrainMapTargetScreen): данные одни, два места изменения.
+    if (showPlanEditor && onSavePlan != null) {
+        TrainMapTargetScreen(
+            ahead = planAhead(),
+            plan = plan,
+            preselect = null,
+            distanceM = planDistanceM,
+            note = planNote,
+            nowMs = System.currentTimeMillis(),
+            zone = planZone,
+            speedKmh = planEtaSpeedKmh,
+            shownSpeedKmh = planShownSpeedKmh,
+            zones = planZones,
+            zonesNote = planZonesNote,
+            onSave = { np -> onSavePlan(np); planCardHidden = false },
+            onCancelTarget = { onCancelPlan?.invoke(); planCardHidden = false },
+            onDismiss = { showPlanEditor = false },
+            leg = leg,
+        )
     }
     if (showPicker) SectionPickerDialog(model, onDismiss = { showPicker = false })
     else OfflineSectionDownloadDialogs(downloadViewModel)

@@ -10,6 +10,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import com.z_company.core.ui.component.LoadingSphere
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.activity.compose.BackHandler
 import kotlin.math.abs
 import androidx.compose.ui.draw.rotate
@@ -50,6 +51,7 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -343,6 +345,28 @@ internal fun TrainMapScreen(
         val sectionAxisLine = remember(profileModel.section) {
             profileModel.section?.axis?.points?.map { it.lat to it.lon }.orEmpty()
         }
+        // Загрузка выбранного участка (15.12.2026): блок определения в слоте блока плеча — сфера и подписи, меняющиеся
+        // по таймеру; минимум [SECTION_LOADING_MIN_MS] (быстрая загрузка из кэша не мигает блоком).
+        var sectionLoadStep by remember { mutableIntStateOf(0) }
+        var sectionLoadShownSinceMs by remember { mutableStateOf<Long?>(null) }
+        LaunchedEffect(profileModel.loadingSection) {
+            if (profileModel.loadingSection) {
+                sectionLoadStep = 0
+                sectionLoadShownSinceMs = System.currentTimeMillis()
+                while (true) {
+                    delay(2_500)
+                    sectionLoadStep++
+                }
+            } else {
+                val since = sectionLoadShownSinceMs
+                if (since != null) {
+                    val rest = SECTION_LOADING_MIN_MS - (System.currentTimeMillis() - since)
+                    if (rest > 0) delay(rest)
+                    sectionLoadShownSinceMs = null
+                }
+            }
+        }
+        val sectionLoading = sectionLoadShownSinceMs != null
         // Лоадинг открытия карты (§6.9, 14.12.2026): пока положение и участок не определились, экран закрывает сфера —
         // минимум [LOCATING_MIN_MS] (не мигает), не дольше [LOCATING_MAX_MS]; блок «Выберите участок» появляется только
         // когда участка действительно нет, а не на миг загрузки.
@@ -507,8 +531,10 @@ internal fun TrainMapScreen(
         // Функции, которым нужен интернет (перестроение линии), без сети показывают диалог «Нет интернета».
         val networkGate = rememberNetworkGate()
         // Планирование прибытия (этап 5, §6.9 п.7): сохранённый план, экран «Цель» и пояснение «недоступно».
-        var plan by remember(planKey) {
-            mutableStateOf(TrainMapPlanStore.load(context, planKey)?.takeIf { !ArrivalPlan.isStale(it, System.currentTimeMillis()) })
+        // Ключ — поезд, а без поезда показанный участок: цель живёт per-участок и переживает переоткрытия карты.
+        val arrivalKey = arrivalPlanKey(planKey, profileModel.section?.id)
+        var plan by remember(arrivalKey) {
+            mutableStateOf(TrainMapPlanStore.load(context, arrivalKey)?.takeIf { !ArrivalPlan.isStale(it, System.currentTimeMillis()) })
         }
         // Экран «Цель»: открыт ли и точка, выбранная тапом на карте (сразу шаг 2).
         var showTarget by remember { mutableStateOf(false) }
@@ -1841,7 +1867,7 @@ internal fun TrainMapScreen(
                     d == ArrivalPlan.PlanDistance.Arrived || d == ArrivalPlan.PlanDistance.TargetNotOnLine)
             ) {
                 plan = null
-                TrainMapPlanStore.clear(context, planKey)
+                TrainMapPlanStore.clear(context, arrivalKey)
             }
         }
 
@@ -1986,11 +2012,29 @@ internal fun TrainMapScreen(
                     .padding(start = 12.dp, end = 12.dp, top = if (chipsShown) 64.dp + MapTrainChipsHeight else 64.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // Селектор того, что показывает карта (15.12.2026): полноширинная строка под шапкой с «Сменить»,
+                // как заголовок участка в профиле пути. Своё плечо или участок справочника; нажатие — та же шторка выбора.
+                if (!viewOnly) {
+                    val shownLegTitle = mapLeg?.context?.title
+                    MapSectionHeaderRow(
+                        title = shownLegTitle ?: profileModel.section?.name ?: "Выбрать участок",
+                        onChange = { legCtx?.onSelect() },
+                    )
+                }
+                // Выбранный участок подгружается (дальний из справочника): определение с меняющимися подписями —
+                // маршрут, станции и расстояния появятся сразу после загрузки (15.12.2026).
+                if (sectionLoading) {
+                    MapDeterminationLoading(
+                        title = "Собираем участок",
+                        captions = SectionLoadingCaptions,
+                        step = sectionLoadStep,
+                    )
+                }
                 // Блок плеча — на месте блока станций, когда плечо не выбрано, определяется или не определилось
                 // (§6.9, «Выбор плеча на карте»), а также когда на перегоне несколько участков, а плеча нет — «Выберите участок»
                 // (§6.9, «Выбор участка на карте»). Иначе — ряд: блок «Следующая / Конечная» (только когда позиция на пути
                 // следования, не дальше 50 м от линии) и кнопка «Цель».
-                val legBlock = mapLeg?.block(covered = geoPanelOwns, sectionMissing = profileModel.noSectionShown && !locating)
+                val legBlock = if (sectionLoading) null else mapLeg?.block(covered = geoPanelOwns, sectionMissing = profileModel.noSectionShown && !locating)
                 if (legBlock != null) {
                     MapLegBlockView(
                         block = legBlock,
@@ -2000,21 +2044,29 @@ internal fun TrainMapScreen(
                     )
                 } else if ((progress != null && !offNow) || (!viewOnly && hasRoute)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
-                        if (progress != null && !offNow) {
+                        // Блок станций виден при любом маршруте, даже когда положение ещё не определилось (15.12.2026,
+                        // по слову владельца): нажатие — список станций со временем прибытия на каждую; без позиции
+                        // лента показывает маршрут (крайние станции), времена появятся с положением.
+                        if (hasRoute && stops.size >= 2 && !viewOnly) {
                             val nowEta = System.currentTimeMillis()
-                            val nextEta = TrainMapRoute.Eta.arrivalMs(nowEta, progress.nextDistanceM, etaSpeed)
-                            val termEta = TrainMapRoute.Eta.arrivalMs(nowEta, progress.terminalDistanceM, etaSpeed)
+                            val next = progress?.takeIf { !offNow }
                             Box(Modifier.weight(1f).coachAnchor(tourAnchors.getValue(com.z_company.domain.onboarding.MapTourStep.NEXT_STATION))) {
-                                EtaRibbon(
-                                    nextName = stops[progress.nextIndex].name,
-                                    nextDistanceM = progress.nextDistanceM,
-                                    nextEtaMs = nextEta,
-                                    terminalName = stops.last().name.takeIf { progress.nextIndex != stops.lastIndex },
-                                    terminalDistanceM = progress.terminalDistanceM,
-                                    terminalEtaMs = termEta,
-                                    zone = zone,
-                                    onClick = { showSpeedEta = true },
-                                )
+                                if (next != null) {
+                                    EtaRibbon(
+                                        nextName = stops[next.nextIndex].name,
+                                        nextDistanceM = next.nextDistanceM,
+                                        nextEtaMs = TrainMapRoute.Eta.arrivalMs(nowEta, next.nextDistanceM, etaSpeed),
+                                        terminalName = stops.last().name.takeIf { next.nextIndex != stops.lastIndex },
+                                        terminalDistanceM = next.terminalDistanceM,
+                                        terminalEtaMs = TrainMapRoute.Eta.arrivalMs(nowEta, next.terminalDistanceM, etaSpeed),
+                                        zone = zone,
+                                        onClick = { showSpeedEta = true },
+                                    )
+                                } else {
+                                    // Положение не определено: блок станций всё равно виден — нажатие открывает список
+                                    // со временем прибытия на каждую (времена появятся, когда положение определится).
+                                    StationsRibbon(count = stops.size, fromName = stops.first().name, toName = stops.last().name) { showSpeedEta = true }
+                                }
                             }
                         }
                         if (!viewOnly && hasRoute) {
@@ -2026,11 +2078,8 @@ internal fun TrainMapScreen(
                         }
                     }
                 }
-                // Чип того, что показывает карта, — оверлей правого верхнего угла зоны под «Цель» (§6.9): свой участок
-                // (плечо) или участок справочника. В потоке он не участвует: индикатор GPS и остальные элементы под ним
-                // не сдвигаются, когда чип появляется или исчезает.
-                Box(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(end = 60.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Индикатор GPS и остальное — во всю ширину (раньше справа резервировалось место под чип участка).
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (offNow) {
                     Text(
                         text = "Вне путей",
@@ -2145,12 +2194,6 @@ internal fun TrainMapScreen(
                             }
                         }
                     }
-                }
-                }
-                val shownLegTitle = mapLeg?.context?.title
-                val shownTitle = shownLegTitle ?: mapLeg?.let { profileModel.section?.name }
-                if (mapLeg != null && shownTitle != null) {
-                    MapLegChip(title = shownTitle, onClick = mapLeg.context.onSelect, modifier = Modifier.align(Alignment.TopEnd))
                 }
                 }
             }
@@ -2372,6 +2415,34 @@ internal fun TrainMapScreen(
                 profileModel, onDismiss = { showProfileFull = false }, leg = legCtx, gnss = gnssNow,
                 speedKmh = if (!viewOnly && liveFreshTop) liveSpeed else null,
                 speedReady = profileSpeedReady,
+                // Цель в профиле пути (15.12.2026): те же данные, что на карте, — просмотр и правка в двух местах.
+                plan = plan,
+                planDistanceM = (planDistance as? ArrivalPlan.PlanDistance.Ahead)?.meters,
+                planNote = when (planDistance) {
+                    ArrivalPlan.PlanDistance.OffRail -> TrainMapPlanTexts.OFF_RAIL
+                    ArrivalPlan.PlanDistance.NoFix -> TrainMapPlanTexts.NO_FIX
+                    ArrivalPlan.PlanDistance.NoLine -> TrainMapPlanTexts.NO_LINE
+                    else -> null
+                },
+                planAhead = {
+                    val byLine = ArrivalPlan.targetStops(stops, railLineNow, alongFix)
+                    if (byLine.any { it.distanceM != null }) byLine
+                    else profileModel.axisStopsAhead(stops).map { ArrivalPlan.TargetStop(it.target, it.distanceM) }.ifEmpty { byLine }
+                },
+                planEtaSpeedKmh = etaSpeed,
+                planShownSpeedKmh = speedNow,
+                planZones = speedZones,
+                planZonesNote = speedZonesRes.note,
+                planZone = zone,
+                onSavePlan = { np ->
+                    plan = np
+                    TrainMapPlanStore.save(context, arrivalKey, np)
+                    planOpen = np.showOnMap
+                },
+                onCancelPlan = {
+                    plan = null
+                    TrainMapPlanStore.clear(context, arrivalKey)
+                },
             )
             WarningOfferDialog(profileModel)
             if (!showProfileFull) WarningEditDialog(profileModel)
@@ -2493,8 +2564,11 @@ internal fun TrainMapScreen(
 
             if (showSpeedEta && !viewOnly) {
                 val etaAhead = remember(stops, railLineNow, nowMs, alongFix) {
-                    // Линия плеча не дала расстояний (положение дальше 50 м от неё, линии нет) - считаем по режимной карте.
-                    ArrivalPlan.stopsAhead(stops, railLineNow, alongFix).ifEmpty { profileModel.axisStopsAhead(stops) }
+                    // Линия плеча не дала расстояний (положение дальше 50 м от неё, линии нет) - считаем по режимной карте;
+                    // без положения вовсе (просмотр участка) - от начала маршрута: список со временем прибытия доступен всегда.
+                    ArrivalPlan.stopsAhead(stops, railLineNow, alongFix)
+                        .ifEmpty { profileModel.axisStopsAhead(stops) }
+                        .ifEmpty { ArrivalPlan.stopsFromRouteStart(stops, railLineNow) }
                 }
                 val openSpeed = remember { if (liveFresh) liveSpeed else null }
                 TrainMapSpeedEtaScreen(
@@ -2530,13 +2604,13 @@ internal fun TrainMapScreen(
                     zonesNote = speedZonesRes.note,
                     onSave = { np ->
                         plan = np
-                        TrainMapPlanStore.save(context, planKey, np)
+                        TrainMapPlanStore.save(context, arrivalKey, np)
                         planOpen = np.showOnMap
                     },
                     leg = legCtx,
                     onCancelTarget = {
                         plan = null
-                        TrainMapPlanStore.clear(context, planKey)
+                        TrainMapPlanStore.clear(context, arrivalKey)
                     },
                     onDismiss = { showTarget = false; targetPreselect = null },
                 )
@@ -2858,6 +2932,41 @@ internal fun TrainMapScreen(
 }
 
 /** Кнопка «Цель» в верхнем ряду карты; [active] - цель задана (акцентный фон). */
+/**
+ * Строка селектора участка/плеча под шапкой карты (15.12.2026): во всю ширину, с «Сменить» — как заголовок участка
+ * в профиле пути. Показывает своё плечо или участок справочника; нажатие — шторка выбора.
+ */
+@Composable
+private fun MapSectionHeaderRow(title: String, onChange: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .shadow(4.dp, RoundedCornerShape(16.dp))
+            .background(Pst.surface, RoundedCornerShape(16.dp))
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Сменить участок", onClick = onChange)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PstIcon(PstIcons.Shoulder, 16.dp, Pst.accent)
+        Text(
+            text = title,
+            style = Pst.sans.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+            color = Pst.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "Сменить",
+            style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+            color = Pst.accent,
+            maxLines = 1,
+        )
+    }
+}
+
 @Composable
 private fun TargetButton(active: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Row(
@@ -2877,6 +2986,41 @@ private fun TargetButton(active: Boolean, onClick: () -> Unit, modifier: Modifie
             color = if (active) Pst.onAccent else Pst.text,
             maxLines = 1,
         )
+    }
+}
+
+/**
+ * Блок станций маршрута без определённого положения (15.12.2026): «От — До · N станций», нажатие — список станций
+ * со временем прибытия на каждую. Стиль — как лента ETA, место в ряду — то же.
+ */
+@Composable
+private fun StationsRibbon(count: Int, fromName: String, toName: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(4.dp, RoundedCornerShape(16.dp))
+            .background(Pst.surface, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                "$fromName — $toName",
+                style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                color = Pst.text,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            Text(
+                "$count станций · время прибытия",
+                style = Pst.sans.copy(fontSize = 12.sp),
+                color = Pst.textMuted,
+                maxLines = 1,
+            )
+        }
+        PstIcon(PstIcons.ChevronRight, 18.dp, Pst.textFaint)
     }
 }
 
@@ -3082,6 +3226,9 @@ private const val LOCATING_MIN_MS = 800L
 
 /** Максимум лоадинга открытия карты, мс: дольше ждём молча — экран не должен висеть вечно без участка. */
 private const val LOCATING_MAX_MS = 6_000L
+
+/** Минимум показа блока загрузки выбранного участка, мс: быстрая загрузка из кэша не мигает блоком (как лоадинг открытия). */
+private const val SECTION_LOADING_MIN_MS = 1_000L
 
 /** Состояние пересчёта подписей станций: прошлая подпись источника, признаки камеры и отложенный запуск. */
 private class StopRefreshState {
