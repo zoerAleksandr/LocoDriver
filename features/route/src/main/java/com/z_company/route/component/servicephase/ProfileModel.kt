@@ -313,6 +313,9 @@ internal class ProfileModel(
     private var choosingSection by mutableStateOf(false)
     private var chooseJob: Job? = null
 
+    /** Предпросмотр участка по старой точке (правило 11.12: вопрос задаёт только живой фикс): живой фикс пересмотрит его. */
+    private var oldFixPreviewId: String? = null
+
     private var selectedTrain by mutableStateOf<ProfileTrain?>(null)
     /** Поезд, с которым открыта карта. */
     val train: ProfileTrain? get() = selectedTrain
@@ -2210,25 +2213,29 @@ internal class ProfileModel(
         }
         if (System.currentTimeMillis() < nearRetryAtMs) return
         loadingNear = true
+        // Сбой внутри загрузки (данные, разбор) не оставляет полосу в «Загружаем профили участков…» навсегда - флаг гасится всегда.
         scope.launch {
-            // Сначала то, что уже сохранено на устройстве (мгновенно, без сети), потом - докачка/обновление: при слабой сети профиль
-            // появляется сразу из кэша, а не после таймаута запроса.
-            val cachedNear = runCatching { withContext(Dispatchers.Default) { repo.sectionsNear(fix.latitude, fix.longitude, cacheOnly = true) } }
-                .getOrDefault(emptyList())
-            if (cachedNear.isNotEmpty()) {
-                merge(cachedNear)
-                rebuildAfterNearLoad()
+            try {
+                // Сначала то, что уже сохранено на устройстве (мгновенно, без сети), потом - докачка/обновление: при слабой сети профиль
+                // появляется сразу из кэша, а не после таймаута запроса.
+                val cachedNear = runCatching { withContext(Dispatchers.Default) { repo.sectionsNear(fix.latitude, fix.longitude, cacheOnly = true) } }
+                    .getOrDefault(emptyList())
+                if (cachedNear.isNotEmpty()) {
+                    merge(cachedNear)
+                    rebuildAfterNearLoad()
+                }
+                val found = runCatching { withContext(Dispatchers.Default) {
+                    repo.sectionsNear(fix.latitude, fix.longitude, refresh = true)
+                } }.getOrDefault(emptyList())
+                runCatching { merge(found) }
+                // Пусто (сбой сети/сервера или правда нет участков рядом): центр не запоминаем - через 30 с попробуем снова, а не ждём
+                // сдвига на 2 км (раньше сбой оставлял профиль пустым до повторного входа в карту).
+                if (found.isNotEmpty() || cachedNear.isNotEmpty()) { nearCenter = fix; nearRetryAtMs = 0L }
+                else nearRetryAtMs = System.currentTimeMillis() + NEAR_RETRY_MS
+            } finally {
+                loadingNear = false
+                runCatching { rebuildAfterNearLoad() }
             }
-            val found = runCatching { withContext(Dispatchers.Default) {
-                repo.sectionsNear(fix.latitude, fix.longitude, refresh = true)
-            } }.getOrDefault(emptyList())
-            merge(found)
-            // Пусто (сбой сети/сервера или правда нет участков рядом): центр не запоминаем - через 30 с попробуем снова, а не ждём
-            // сдвига на 2 км (раньше сбой оставлял профиль пустым до повторного входа в карту).
-            if (found.isNotEmpty() || cachedNear.isNotEmpty()) { nearCenter = fix; nearRetryAtMs = 0L }
-            else nearRetryAtMs = System.currentTimeMillis() + NEAR_RETRY_MS
-            loadingNear = false
-            rebuildAfterNearLoad()
         }
     }
 
@@ -2451,6 +2458,7 @@ internal class ProfileModel(
     fun choose(id: String) {
         chooseJob?.cancel()
         chooseError = null
+        oldFixPreviewId = null
         sectionChoice = null
         val shown = sections.firstOrNull { it.id == id }
         choosingSection = shown == null
@@ -2580,6 +2588,7 @@ internal class ProfileModel(
         chooseJob?.cancel()
         choosingSection = false
         chooseError = null
+        oldFixPreviewId = null
         manualId = null
         manualReversed = null
         motionReversed = null
@@ -3105,7 +3114,8 @@ internal class ProfileModel(
     private suspend fun autoPick(fix: GeoFix, force: Boolean = false) {
         // Превью выбранной ветки держим до входа на неё - GPS-подбор его не подменяет.
         if (branchPreview != null) return
-        if (!force && autoId != null && live?.position?.offRoute != true && sections === lastAutoPickSections) return
+        // Предпросмотр по старой точке - не решение: первый живой фикс пересматривает подбор (и может спросить шторкой).
+        if (!force && autoId != null && autoId != oldFixPreviewId && live?.position?.offRoute != true && sections === lastAutoPickSections) return
         // Участок плеча ещё определяется (по кэшу - миллисекунды): подождём его недолго, иначе под плечо попадает
         // первый попавшийся участок с общей осью - без путей и разметки участка плеча.
         legSectionJob?.takeIf { it.isActive && legSectionPending() }?.let { withTimeoutOrNull(LEG_SECTION_WAIT_MS) { it.join() } }
@@ -3115,7 +3125,7 @@ internal class ProfileModel(
         if (manualId != null || branchPreview != null || lastFix !== fix || sections !== available) return
         lastAutoPickSections = available
         // Вне оси держимся за плечо или виртуальный участок.
-        if (near.isEmpty()) { sectionChoice = null; autoId = legSectionId ?: firstLoadedLegSection() ?: virtualSection?.id ?: autoId; return }
+        if (near.isEmpty()) { sectionChoice = null; oldFixPreviewId = null; autoId = legSectionId ?: firstLoadedLegSection() ?: virtualSection?.id ?: autoId; return }
         // Карта без поезда: участок, выбранный вместе с показанным плечом, важнее правила о самом свежем участке плеча.
         val legSection = if (chosenSectionHoldsLeg && preferredSectionId in legIds) preferredSectionId else legSectionId
         var asked: List<LocatedSection>? = null
@@ -3123,7 +3133,15 @@ internal class ProfileModel(
         val asking = askSectionChoice && names.size < 2
         // По точке из прошлой сессии выбранный участок не подставляется и выбор не предлагается - решит первый живой фикс.
         val byOldFix = asking && !lastFixLive
-        if (byOldFix && factChoiceForFix(near, preferredSectionId, autoId, oldFix = true) == null) return
+        if (byOldFix && factChoiceForFix(near, preferredSectionId, autoId, oldFix = true) == null) {
+            // …но полоса не ждёт живого фикса в «Загружаем профили участков…» (карта поезда из раздела «Поезд», 15.12.2026):
+            // сразу показываем предпросмотр - выбранный раньше на этом перегоне участок, иначе ближайший. Живой фикс
+            // пересмотрит ([oldFixPreviewId] не даёт предпросмотру считаться решением) и при необходимости спросит шторкой.
+            val preview = oldFixPreviewSection(near, preferredSectionId)
+            if (preview != null && autoId != preview) { autoId = preview; motionReversed = null; resetMotion() }
+            oldFixPreviewId = preview
+            return
+        }
         val chosen = pickNearSection(near, legIds, legSection, autoId, selectedBranchSectionId,
             keepCurrentTrack = inventoryManual?.let { it.first == autoId } == true,
             preferredId = preferredSectionId.takeUnless { byOldFix }, ask = asking, onAsk = { asked = it })
@@ -3135,11 +3153,13 @@ internal class ProfileModel(
             // Мини-профиль не прячем (14.12.2026): ближайший участок перегона показывается как предпросмотр,
             // а выбор предлагается шторкой — она открывается сама; сообщение вместо профиля больше не появляется.
             val preview = asked.first().match.sectionId
+            oldFixPreviewId = null
             if (autoId != preview) { autoId = preview; motionReversed = null; resetMotion() }
             return
         }
         sectionChoice = null
         if (chosen == null) return
+        oldFixPreviewId = null
         if (chosen.sectionId != autoId) { autoId = chosen.sectionId; motionReversed = null; resetMotion() }
     }
 

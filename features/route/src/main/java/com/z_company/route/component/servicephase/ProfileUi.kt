@@ -602,6 +602,9 @@ internal fun ProfileStrip(
             .fillMaxWidth()
             .height(height)
             .background(Pst.surface)
+            // Профиль открывает любое место блока (15.12.2026, по слову владельца), не только значок «развернуть»:
+            // клики по местам без своих обработчиков (знаки скорости, поля, сообщения пустых состояний) падают сюда.
+            .clickable(onClickLabel = "Профиль пути на весь экран") { onExpand() }
             .padding(start = 16.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

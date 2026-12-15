@@ -43,6 +43,15 @@ internal fun factSectionChoice(near: List<LocatedSection>, preferredId: String?,
  * с перегона, где осталась точка, и список предлагал бы участки не того места. Решит первый живой фикс. Текущий и
  * единственный участок однозначны и по старой точке.
  */
+/**
+ * Предпросмотр участка по старой точке GPS (когда правило 11.12 запрещает подставлять и спрашивать до живого фикса):
+ * выбранный раньше участок этого перегона, иначе ближайший. Полоса показывает его сразу, живой фикс пересмотрит.
+ */
+internal fun oldFixPreviewSection(near: List<LocatedSection>, preferredId: String?): String? {
+    val stretch = sectionsAtStretch(near)
+    return (stretch.firstOrNull { it.match.sectionId == preferredId } ?: stretch.firstOrNull())?.match?.sectionId
+}
+
 internal fun factChoiceForFix(near: List<LocatedSection>, preferredId: String?, currentId: String?, oldFix: Boolean): FactChoice? {
     val choice = factSectionChoice(near, if (oldFix) null else preferredId, currentId)
     return if (oldFix && choice is FactChoice.Ask) null else choice

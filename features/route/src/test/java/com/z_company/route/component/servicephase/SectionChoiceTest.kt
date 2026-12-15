@@ -148,6 +148,15 @@ class SectionChoiceTest {
         assertEquals(ALONG, (factChoiceForFix(near, ALONG, null, oldFix = false) as FactChoice.Show).section.match.sectionId)
     }
 
+    @Test fun byTheOldFixTheStripStillShowsAPreviewImmediately() {
+        // Полоса не ждёт живого фикса в «Загружаем профили участков…» (карта поезда из раздела «Поезд», 15.12.2026):
+        // предпросмотр - выбранный раньше участок перегона, без выбранного - ближайший, нечего показать - ничего.
+        val near = listOf(located(DETOUR, 3.0), located(ALONG, 5.0))
+        assertEquals(ALONG, oldFixPreviewSection(near, preferredId = ALONG))
+        assertEquals(DETOUR, oldFixPreviewSection(near, preferredId = null))
+        assertNull(oldFixPreviewSection(emptyList(), preferredId = ALONG))
+    }
+
     @Test fun byTheOldFixTheCurrentOrTheOnlySectionIsStillShown() {
         val both = listOf(located(DETOUR, 3.0), located(ALONG, 5.0))
         assertEquals(DETOUR, (factChoiceForFix(both, ALONG, DETOUR, oldFix = true) as FactChoice.Show).section.match.sectionId)
