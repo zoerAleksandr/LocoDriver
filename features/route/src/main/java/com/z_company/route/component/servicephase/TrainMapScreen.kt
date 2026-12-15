@@ -334,12 +334,14 @@ internal fun TrainMapScreen(
         // «Участок = плечо» (§6.9): свой участок (плечо) не выбран, а участок справочника показан — его станции становятся
         // маршрутом карты на весь участок: линия по оси (без сети), маркеры станций, «Цель» и ETA. Профиль модели при этом
         // остаётся на плечевых данных (плеча нет — участок показывает сам себя, ДУ-61 тоже по участку).
-        val sectionStops = profileModel.section?.takeIf { it.hasProfile }?.let(com.z_company.domain.track.SectionStops::from).orEmpty()
+        // Участок = маршрут и без данных профиля (15.12.2026): у дальнего участка без профиля (черновик) ось и станции
+        // есть - карту показываем целиком на нём, а не центрируем на текущей локации («выбираю участок вне локации»).
+        val sectionStops = profileModel.section?.let(com.z_company.domain.track.SectionStops::from).orEmpty()
         val sectionAsRoute = legStops.size < 2 && sectionStops.size >= 2
         val stops: List<TrainMapStop> = if (sectionAsRoute) sectionStops else legStops
         val hasRoute = TrainMapRoute.hasRoute(stops)
         val sectionAxisLine = remember(profileModel.section) {
-            profileModel.section?.takeIf { it.hasProfile }?.axis?.points?.map { it.lat to it.lon }.orEmpty()
+            profileModel.section?.axis?.points?.map { it.lat to it.lon }.orEmpty()
         }
         // Лоадинг открытия карты (§6.9, 14.12.2026): пока положение и участок не определились, экран закрывает сфера —
         // минимум [LOCATING_MIN_MS] (не мигает), не дольше [LOCATING_MAX_MS]; блок «Выберите участок» появляется только
@@ -1177,7 +1179,8 @@ internal fun TrainMapScreen(
                 val h = heading.update(f.latitude, f.longitude, f.speedKmh, f.bearing)
                 headingDeg = h
                 val shown = setMe(m, f.latitude, f.longitude, h)
-                if (follow && (moving || (ride && h != null))) {
+                // Дальний участок: камера стоит на участке, живые фикты её не уводят к текущей локации (15.12.2026).
+                if (follow && !profileModel.farSectionView && (moving || (ride && h != null))) {
                     // Масштаб — выбранный пользователем (кнопки «+»/«−»), иначе не меньше 14; в режиме «еду по карте»
                     // карта поворачивается по ходу движения.
                     val zoom = userZoom ?: maxOf(m.cameraPosition.zoom, 14.0)
@@ -1757,7 +1760,7 @@ internal fun TrainMapScreen(
         }
         // Камера охватывает маршрут (линию или станции), пройденный путь и текущее место; повторно — когда пришла линия,
         // трек или первая точка.
-        LaunchedEffect(styleGen, styleReady, railState, myFix != null, track != null) {
+        LaunchedEffect(styleGen, styleReady, railState, myFix != null, track != null, profileModel.farSectionView) {
             val hasTrack = track != null
             if (!styleReady || (!hasRoute && !hasTrack)) return@LaunchedEffect
             // В движении при включённом следовании камеру ведёт положение, а не охват маршрута.
@@ -1767,11 +1770,26 @@ internal fun TrainMapScreen(
             val key = "${line?.size}|${myFix != null}|$hasTrack"
             if (fittedKey == key) return@LaunchedEffect
             fittedKey = key
-            val pts = TrainMapRoute.cameraPoints(if (hasRoute) stops else emptyList(), line, if (sectionAsRoute) null else myFix) +
-                track?.drawPoints.orEmpty().map { it.latitude to it.longitude }
+            // Дальний участок: охват - только он сам, без текущей локации и записанного трека (иначе камеру тянет домой).
+            val farView = profileModel.farSectionView
+            val pts = TrainMapRoute.cameraPoints(if (hasRoute) stops else emptyList(), line, if (sectionAsRoute || farView) null else myFix) +
+                (if (farView) emptyList() else track?.drawPoints.orEmpty().map { it.latitude to it.longitude })
             val pad = (48 * density).toInt()
             // Сверху плашка, справа кнопки, снизу панели.
             fitCameraTo(m, pts, pad, pad * 2, pad * 2, pad * 3, animate = true, userZoom = userZoom)
+        }
+        // Дальний участок (15.12.2026, по слову владельца): карта показывают его целиком - охват по станциям и оси,
+        // без перемещения к текущей локации. Общий охват выше исключает локацию и трек, но мог уже «уместиться» раньше -
+        // здесь летим к участку при каждом его выборе.
+        val farSectionId = profileModel.section?.id?.takeIf { profileModel.farSectionView }
+        LaunchedEffect(farSectionId, styleReady) {
+            if (farSectionId == null || !styleReady) return@LaunchedEffect
+            val m = map ?: return@LaunchedEffect
+            val pts = stops.map { it.latitude to it.longitude } + sectionAxisLine
+            if (pts.size >= 2) {
+                val pad = (48 * density).toInt()
+                fitCameraTo(m, pts, pad, pad * 2, pad * 2, pad * 3, animate = true)
+            }
         }
         DisposableEffect(Unit) {
             mapView.onStart()
@@ -1855,8 +1873,9 @@ internal fun TrainMapScreen(
         val followBlocked = selection != null || showChart || showSettings || showProfileFull || showTarget || planNote != null ||
             (plan?.showOnMap == true && planOpen)
         LaunchedEffect(followBlocked) { lastInteractionMs = System.currentTimeMillis() }
-        LaunchedEffect(follow, followBlocked, fingerDown, lastInteractionMs, viewOnly) {
-            if (follow || viewOnly || followBlocked || fingerDown) return@LaunchedEffect
+        LaunchedEffect(follow, followBlocked, fingerDown, lastInteractionMs, viewOnly, profileModel.farSectionView) {
+            // Просмотр участка вне локации: камера остаётся на участке, к текущему положению не возвращается.
+            if (follow || viewOnly || followBlocked || fingerDown || profileModel.farSectionView) return@LaunchedEffect
             delay(FollowReturn.remainingMs(System.currentTimeMillis(), lastInteractionMs))
             if (!FollowReturn.shouldReturn(follow, viewOnly, followBlocked, fingerDown, System.currentTimeMillis(), lastInteractionMs)) {
                 return@LaunchedEffect

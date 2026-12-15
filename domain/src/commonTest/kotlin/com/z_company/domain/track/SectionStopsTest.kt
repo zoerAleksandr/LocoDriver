@@ -76,6 +76,20 @@ class SectionStopsTest {
         assertNull(LegMatch.directionByGoal(s, kmAxis = 20.0, goal = null))
     }
 
+    @Test fun windowFromStartsAtTheSectionBeginningRegardlessOfPosition() {
+        // Дальний участок (15.12.2026): окно профиля — от начала участка, положение не участвует.
+        val live = LiveProfile(section(), reversed = false)
+        live.onFix(0L, latAt(20.0), LON, 60.0, 5f)
+        assertEquals(0.0, live.windowFrom(6.0).fromX)
+        assertEquals(6.0, live.windowFrom(6.0).toX)
+        // Шире участка — весь участок.
+        assertEquals(0.0, live.windowFrom(500.0).fromX)
+        assertEquals(100.0, live.windowFrom(500.0).toX)
+        // В развороте — тоже от показанного начала (координаты вида уже перевёрнуты).
+        val flipped = LiveProfile(section(), reversed = true)
+        assertEquals(0.0, flipped.windowFrom(6.0).fromX)
+    }
+
     /** Участок по прямой оси вдоль меридиана: Лужская на 0 км, Веймарн на 40, Будогощь на 100. */
     private fun section(): SectionProfile {
         val lengthKm = 100

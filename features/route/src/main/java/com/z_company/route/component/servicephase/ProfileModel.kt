@@ -2584,6 +2584,13 @@ internal class ProfileModel(
     /** Показывается участок, выбранный вручную для просмотра — автоподбор выключен до [useAuto] или выбора плеча. */
     val manualView: Boolean get() = manualId != null
 
+    /**
+     * Ручной просмотр участка ВНЕ локации (положение вне его оси, 15.12.2026): участок показан целиком - карта на нём,
+     * профиль (полоса и полный экран) - от начала участка, положение поезда не участвует. Живой фикс или возврат
+     * к автоподбору вернут обычное поведение.
+     */
+    val farSectionView: Boolean get() = manualId != null && position?.offRoute == true
+
     fun useAuto() {
         chooseJob?.cancel()
         choosingSection = false
@@ -2694,6 +2701,8 @@ internal class ProfileModel(
      * (при развороте хвост справа от головы - запас справа, впереди слева).
      */
     fun stripWindow(live: LiveProfile, widthKm: Double): ProfileWindow {
+        // Просмотр участка вне локации: данные с начала участка, окно не привязано к положению.
+        if (farSectionView) return live.windowFrom(widthKm)
         val tailSide = ((trainLengthKm ?: 0.0) + 0.15).coerceIn(0.3, widthKm / 2)
         return if (trainFlipped) live.window(widthKm - tailSide, tailSide) else live.window(tailSide, widthKm - tailSide)
     }

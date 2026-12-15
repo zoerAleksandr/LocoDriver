@@ -280,6 +280,12 @@ class LiveProfile(val section: SectionProfile, val reversed: Boolean) {
         return ProfileWindow(from, from + width)
     }
 
+    /** Окно от начала участка (просмотр участка вне локации): положение поезда не участвует. */
+    fun windowFrom(widthKm: Double): ProfileWindow {
+        val width = widthKm.coerceAtMost(viewSpanKm)
+        return ProfileWindow(viewFrom, viewFrom + width)
+    }
+
     /**
      * Линия поезда вдоль оси для географической карты: от головы назад по ходу на [lengthKm], точки `(lat, lon)` от хвоста к голове.
      * Голова - положение по GPS БЕЗ ручной поправки (поправка двигает положение на профиле, а на карте поезд там, где GPS и значок).

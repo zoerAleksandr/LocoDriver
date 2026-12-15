@@ -624,7 +624,8 @@ internal fun ProfileStrip(
         ) {
             AlternativeTrackChoices(model)
             if (reason == null && live != null) {
-                val pos = model.position
+                // Дальний участок: положение («вне путей») не показываем - смотрим данные участка с начала.
+                val pos = if (model.farSectionView) null else model.position
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = if (pos?.offRoute == true) (if (model.offRails == true) "вне путей" else "вне участка") else pos?.kmText ?: "ПРОФИЛЬ ПУТИ",
