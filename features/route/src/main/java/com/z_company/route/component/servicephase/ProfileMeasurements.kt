@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
@@ -65,10 +66,18 @@ internal fun ProfileMeasurementButtons(
     showStopwatch: Boolean,
     onToggleDistance: () -> Unit,
     onToggleStopwatch: () -> Unit,
+    showTarget: Boolean = false,
+    targetActive: Boolean = false,
+    targetSet: Boolean = false,
+    onToggleTarget: () -> Unit = {},
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         MeasurementToggle(PstIcons.Ruler, "Замер расстояния", showDistance, model.measuring, onToggleDistance)
         MeasurementToggle(PstIcons.Clock, "Секундомер", showStopwatch, model.stopwatchRunning, onToggleStopwatch)
+        // Цель прибытия (15.12.2026): мишень - чтобы не пересекаться с уточнением локации; точка - цель задана.
+        if (showTarget) {
+            MeasurementToggle(PstIcons.Target, "Цель", targetActive, targetSet, onToggleTarget)
+        }
     }
 }
 
@@ -153,6 +162,47 @@ internal fun ProfileMeasurementPanels(
             enter = enter, exit = exit,
         ) {
             DistanceMeasureCard(model)
+        }
+    }
+}
+
+/**
+ * Всплывающая панель «Цель» нижнего ряда профиля пути (15.12.2026): без цели - «цели нет» и «Добавить цель»;
+ * с целью - расчёт как на карте (те же данные) и «Сменить цель». Правка - общий экран «Цель» с картой.
+ */
+@Composable
+internal fun ProfileTargetPanel(
+    plan: com.z_company.domain.util.ArrivalPlanData?,
+    distanceM: Double?,
+    note: String?,
+    nowMs: Long,
+    zone: String,
+    speedKmh: Double?,
+    shownSpeedKmh: Double?,
+    zones: List<com.z_company.domain.util.ArrivalPlan.SpeedZone>,
+    zonesNote: String?,
+    onAdd: () -> Unit,
+    onEdit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .widthIn(max = 300.dp)
+            .shadow(4.dp, RoundedCornerShape(14.dp))
+            .background(Pst.surface, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (plan == null) {
+            Text("Цель не задана", style = Pst.sans.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+            Text(
+                "Выберите станцию и время прибытия — расчёт появится здесь и на карте.",
+                style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+            )
+            PstButton("Добавить цель", onAdd, kind = PstButtonKind.FILLED, height = 38.dp, fontSize = 13)
+        } else {
+            ArrivalPlanBody(plan, distanceM, note, nowMs, zone, speedKmh, shownSpeedKmh, zones, zonesNote)
+            PstButton("Сменить цель", onEdit, kind = PstButtonKind.TONAL, height = 38.dp, fontSize = 13)
         }
     }
 }

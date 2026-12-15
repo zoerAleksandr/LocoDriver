@@ -1122,11 +1122,15 @@ internal fun TrainMapScreen(
             )
         }
         LaunchedEffect(styleGen, styleReady, myFix, track, map, railState) { if (styleReady) refreshStopSources() }
+        // Слушатели карты живут с момента загрузки стиля - дольше, чем актуальны локальные переменные (stops и пр.):
+        // замыкание из старой композиции писало пустой источник станций, и точки пропадали после первого «карта в покое»
+        // (15.12.2026). Через свежую ссылку слушатель всегда вызывает рефреш текущей композиции.
+        val refreshStopsLatest by rememberUpdatedState<(Int) -> Unit> { cause -> refreshStopSources(cause) }
         DisposableEffect(map) {
             val m = map
-            val listener = MapLibreMap.OnCameraIdleListener { refreshStopSources(REFRESH_CAMERA_IDLE) }
+            val listener = MapLibreMap.OnCameraIdleListener { refreshStopsLatest(REFRESH_CAMERA_IDLE) }
             // Подписи базовой карты подгружаются после остановки камеры (тайлы) - пересчитываем и по «карта в покое».
-            val idle = MapView.OnDidBecomeIdleListener { refreshStopSources(REFRESH_MAP_IDLE) }
+            val idle = MapView.OnDidBecomeIdleListener { refreshStopsLatest(REFRESH_MAP_IDLE) }
             // style-loaded приходит раньше первого кадра. Вызов queryRenderedFeatures до первого завершённого кадра
             // может упасть внутри MapLibre (MapRenderer::actor == null) при первом открытии карты.
             val firstFrame = MapView.OnDidFinishRenderingFrameListener { _, _, _ ->
@@ -1134,7 +1138,7 @@ internal fun TrainMapScreen(
                     stopsState.rendererReady = true
                     mapView.post {
                         if (alive.get() && visible.get()) {
-                            refreshStopSources(REFRESH_MAP_IDLE)
+                            refreshStopsLatest(REFRESH_MAP_IDLE)
                         }
                     }
                 }
