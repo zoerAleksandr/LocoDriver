@@ -668,6 +668,9 @@ internal fun ProfileStrip(
             } else {
                 Text("ПРОФИЛЬ ПУТИ", style = Pst.mono.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = Pst.textMuted)
                 val message = when {
+                    // Выбранное на карте плечо без участка в справочнике: профиль показать нечем,
+                    // «Покрытие плеча по перегонам» тут ни о чём (16.12.2026, по фидбеку владельца).
+                    model.legHoldView -> "У выбранного плеча нет участка в справочнике — профиль недоступен"
                     model.partialLegCoverage.isNotEmpty() -> "Покрытие плеча по перегонам"
                     chooseSection -> "На этом перегоне несколько участков. Нажмите, чтобы выбрать, какой показать."
                     else -> emptyText(model)

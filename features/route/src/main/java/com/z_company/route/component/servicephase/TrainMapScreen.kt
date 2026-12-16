@@ -348,26 +348,25 @@ internal fun TrainMapScreen(
         val sectionAxisLine = remember(profileModel.section) {
             profileModel.section?.axis?.points?.map { it.lat to it.lon }.orEmpty()
         }
-        // Загрузка выбранного участка (15.12.2026): блок определения в слоте блока плеча — сфера и подписи, меняющиеся
-        // по таймеру; минимум [SECTION_LOADING_MIN_MS] (быстрая загрузка из кэша не мигает блоком).
+        // Лоадинг смены участка/плеча (15–16.12.2026): полноэкранный оверлей при КАЖДОЙ смене — счётчик
+        // [ProfileModel.sectionSwitchTick] тикает и на закэшированный участок (мгновенный), и на загрузку по сети
+        // ([loadingSection]). Держим минимум [SECTION_LOADING_MIN_MS] и пока идёт загрузка, но не дольше
+        // [SECTION_SWITCH_MAX_MS]; подписи под сферой ротируются по таймеру.
         var sectionLoadStep by remember { mutableIntStateOf(0) }
         var sectionLoadShownSinceMs by remember { mutableStateOf<Long?>(null) }
-        LaunchedEffect(profileModel.loadingSection) {
-            if (profileModel.loadingSection) {
-                sectionLoadStep = 0
-                sectionLoadShownSinceMs = System.currentTimeMillis()
-                while (true) {
-                    delay(2_500)
-                    sectionLoadStep++
-                }
-            } else {
-                val since = sectionLoadShownSinceMs
-                if (since != null) {
-                    val rest = SECTION_LOADING_MIN_MS - (System.currentTimeMillis() - since)
-                    if (rest > 0) delay(rest)
-                    sectionLoadShownSinceMs = null
-                }
+        LaunchedEffect(profileModel.sectionSwitchTick) {
+            if (profileModel.sectionSwitchTick == 0) return@LaunchedEffect
+            sectionLoadStep = 0
+            val sinceMs = System.currentTimeMillis()
+            sectionLoadShownSinceMs = sinceMs
+            while (true) {
+                delay(250)
+                val elapsed = System.currentTimeMillis() - sinceMs
+                if (elapsed / 2_500 > sectionLoadStep) sectionLoadStep = (elapsed / 2_500).toInt()
+                if (elapsed >= SECTION_SWITCH_MAX_MS) break
+                if (elapsed >= SECTION_LOADING_MIN_MS && !profileModel.loadingSection) break
             }
+            sectionLoadShownSinceMs = null
         }
         val sectionLoading = sectionLoadShownSinceMs != null
         // Лоадинг открытия карты (§6.9, 14.12.2026): пока положение и участок не определились, экран закрывает сфера —
@@ -460,16 +459,18 @@ internal fun TrainMapScreen(
         }
         // На перегоне несколько участков, а своего участка (плеча) нет: мини-профиль остаётся (предпросмотр ближайшего),
         // выбор предлагается сразу шторкой — той же, что по чипу и блоку; открывается один раз на предложение
-        // (пока выбор не сделают, состояние не меняется и эффект не повторяется).
+        // (пока выбор не сделают, состояние не меняется и эффект не повторяется). Поверх лоадинга не открывается
+        // (16.12.2026): при чистом открытии карты экран держит сфера.
         val sectionAsk = profileModel.sectionChoice
-        LaunchedEffect(sectionAsk, mapHintsOpen) {
-            if (!sectionAsk.isNullOrEmpty() && !viewOnly && !mapHintsOpen) legCtx?.onSelect()
+        LaunchedEffect(sectionAsk, mapHintsOpen, locating, sectionLoading) {
+            if (!sectionAsk.isNullOrEmpty() && !viewOnly && !mapHintsOpen && !locating && !sectionLoading) legCtx?.onSelect()
         }
         // У плеча нет координат крайних станций (так у всех, кто обновился с версии без геоданных плеч): определяем плечо целиком.
         val geoPhase = legCtx?.takeIf { it.title != null }?.phase?.takeIf { it.departurePoint == null || it.arrivalPoint == null }
         // Экскурсия идёт первой: шторка «нет координат» появляется после неё. Пока плечо определяется само, шторки нет:
-        // ход работы показывает блок с сферой наверху карты.
-        val name = missing.takeUnless { missingDismissed || pickingStation || mapHintsOpen || mapLeg?.running == true }
+        // ход работы показывает блок с сферой наверху карты. Поверх полноэкранного лоадинга (открытие/смена участка)
+        // шторка тоже не появляется (16.12.2026) — экран держит сфера.
+        val name = missing.takeUnless { missingDismissed || pickingStation || mapHintsOpen || mapLeg?.running == true || locating || sectionLoading }
         // Причину «плечо не определено» объясняет нижняя панель, пока её не закрыли (экскурсия, ручной выбор точки и
         // идущее определение только прячут её на время); иначе — блок плеча наверху (закрытый — тоже не мешает).
         val geoPanelOwns = geoPhase != null && missing != null && !missingDismissed
@@ -2630,7 +2631,10 @@ internal fun TrainMapScreen(
             val rail = railState
             val railFailed = rail is ServicePhaseAutoFillViewModel.RailLineResult.NoPath ||
                 rail is ServicePhaseAutoFillViewModel.RailLineResult.Failed
+            // Поверх полноэкранного лоадинга (сфера открытия/смены участка) плашек нет (16.12.2026):
+            // «Строим путь по рельсам…» — информация прошлого состояния, экран в это время закрывает сфера.
             if (hasRoute && !sectionAsRoute && !(planCardVisible || planChipVisible) && !(legCardShown && railFailed) &&
+                !locating && !sectionLoading &&
                 (rail !is ServicePhaseAutoFillViewModel.RailLineResult.Ok || (rail.fromCache && name == null && savedName == null))
             ) {
                 Row(
@@ -3215,8 +3219,12 @@ private const val LOCATING_MIN_MS = 800L
 /** Максимум лоадинга открытия карты, мс: дольше ждём молча — экран не должен висеть вечно без участка. */
 private const val LOCATING_MAX_MS = 6_000L
 
-/** Минимум показа блока загрузки выбранного участка, мс: быстрая загрузка из кэша не мигает блоком (как лоадинг открытия). */
-private const val SECTION_LOADING_MIN_MS = 1_000L
+/** Минимум показа лоадинга смены участка/плеча, мс: закэшированный участок переключается не мгновенно —
+ *  смена всегда видна (16.12.2026, по слову владельца: «сделай минимальное время отображения лоадинга где-то 1,5 сек»). */
+private const val SECTION_LOADING_MIN_MS = 1_500L
+
+/** Максимум лоадинга смены участка/плеча, мс: как у открытия — не висим вечно на медленной сети. */
+private const val SECTION_SWITCH_MAX_MS = 6_000L
 
 /** Состояние пересчёта подписей станций: прошлая подпись источника, признаки камеры и отложенный запуск. */
 private class StopRefreshState {

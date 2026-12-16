@@ -646,6 +646,8 @@ internal fun rememberMapLeg(
             confirmText = "В редактор",
             dismissText = "Не сейчас",
             onConfirm = { refine = null; e?.let { openEditor(it) } },
+            // Непрозрачный фон: блок скорости в углу карты не просвечивает рядом с карточкой.
+            fullscreenOpaque = true,
         )
     }
     editor?.let { e ->

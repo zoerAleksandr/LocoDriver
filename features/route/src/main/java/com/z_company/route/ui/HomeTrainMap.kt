@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import com.z_company.core.ResultState
+import com.z_company.domain.entities.setting.ServicePhase
 import com.z_company.route.autorecord.AutoRecordManager
 import com.z_company.route.autorecord.rememberAutoRecordToggle
 import com.z_company.route.component.servicephase.TrainMapScreen
@@ -81,12 +82,18 @@ internal fun HomeTrainMap(
     }
     val railVm: ServicePhaseAutoFillViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val sectionRepo: com.z_company.repository.remote_rest.tracks.SectionProfileRepository = koinInject()
+    // Локальное плечо карты (16.12.2026, по слову владельца: «только устанавливало, если там пусто, но не меняло»):
+    // выбор плеча на карте показывает его, а поезду пишет лишь когда у поезда плеча нет; смена поезда сбрасывает выбор.
+    var mapLegPhase by remember(trainId) { mutableStateOf<ServicePhase?>(null) }
+    val effectivePhase = mapLegPhase ?: viewModel.fullSelectedPhaseOrNull()
     TrainMapScreen(
         missingStation = { viewModel.trainMapMissingStation() },
-        legStops = remember(formUiState.selectedServicePhase, viewModel.fullSelectedPhaseOrNull()) { viewModel.trainMapStops() },
+        legStops = remember(effectivePhase, formUiState.selectedServicePhase, viewModel.fullSelectedPhaseOrNull()) {
+            viewModel.trainMapStopsFor(effectivePhase)
+        },
         loadRailLine = railVm::railLine,
         loadPlannedRailLine = { points ->
-            val phase = viewModel.fullSelectedPhaseOrNull()
+            val phase = effectivePhase
             if (phase == null) railVm.railLine(points)
             else railVm.plannedRailLine(sectionRepo, phase.departureStation, phase.arrivalStation, points)
         },
@@ -111,17 +118,23 @@ internal fun HomeTrainMap(
         profileWorkPeriod = profileWorkPeriod ?: viewModel.trainMapWorkPeriod(),
         // Плечо поезда: выбор прямо на карте, редактор поверх карты и автоматическое определение станций — на самой карте
         // (TrainMapLeg.kt); здесь только данные поезда и сохранение — тот же путь, что у окна «Плечи» в «Поезде».
+        // Показ — эффективное плечо (локальный выбор или поездное); «выбрать» пишет в поезд только пустое плечо поезда.
         leg = com.z_company.route.component.servicephase.mapLegContext(
-            title = formUiState.selectedServicePhase?.let { "${it.departureStation} — ${it.arrivalStation}" },
-            phase = viewModel.fullSelectedPhaseOrNull(),
+            title = effectivePhase?.let { "${it.departureStation} — ${it.arrivalStation}" },
+            phase = effectivePhase,
             country = viewModel.userCountry,
             picker = com.z_company.route.component.servicephase.LegPicker(
                 phases = { viewModel.sortedServicePhases(formUiState.servicePhaseList) },
                 stationList = { viewModel.stationList },
-                pick = { viewModel.setSelectedServicePhase(it) },
+                pick = { p ->
+                    mapLegPhase = p
+                    if (p != null && viewModel.fullSelectedPhaseOrNull() == null) viewModel.setSelectedServicePhase(p)
+                },
                 save = { p, createReverse ->
                     viewModel.updateServicePhase(p)
                     if (createReverse) viewModel.addServicePhase(p.reversed())
+                    // Редактирование меняет объект плеча: локальный показ переключаем на сохранённую версию.
+                    mapLegPhase = p
                 },
                 addStationNames = viewModel::addStationNames,
                 deleteStationName = { viewModel.removeStationName(it) },

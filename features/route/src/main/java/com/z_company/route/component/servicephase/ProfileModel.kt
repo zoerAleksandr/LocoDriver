@@ -6,6 +6,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -312,6 +313,14 @@ internal class ProfileModel(
         private set
     private var choosingSection by mutableStateOf(false)
     private var chooseJob: Job? = null
+
+    /**
+     * Счётчик смен участка/плеча ([choose], [chooseSection], [followPickedLeg]): карта держит полноэкранный
+     * лоадинг минимум SECTION_LOADING_MIN_MS после каждого тика — даже когда участок уже в кэше и загрузка
+     * мгновенная (16.12.2026, по слову владельца: «сделай минимальное время отображения лоадинга где-то 1,5 сек»).
+     */
+    var sectionSwitchTick by mutableIntStateOf(0)
+        private set
 
     /** Предпросмотр участка по старой точке (правило 11.12: вопрос задаёт только живой фикс): живой фикс пересмотрит его. */
     private var oldFixPreviewId: String? = null
@@ -2464,6 +2473,7 @@ internal class ProfileModel(
         oldFixPreviewId = null
         sectionChoice = null
         sectionRoutePicked = fromPicker
+        sectionSwitchTick++
         val shown = sections.firstOrNull { it.id == id }
         choosingSection = shown == null
         chooseJob = scope.launch(Dispatchers.Main.immediate) {
@@ -2494,7 +2504,7 @@ internal class ProfileModel(
         val known = legSectionId
         if (known != null) {
             if (manualId != null) useAuto()
-            choose(known, fromPicker = false)
+            choose(known, fromPicker = false) // тик лоадинга переключения ставит choose()
             return
         }
         // Опубликованного участка нет: сами снимаем ручной показ (без автоподбора - он вернул бы ближний участок)
@@ -2503,6 +2513,7 @@ internal class ProfileModel(
         choosingSection = false
         chooseError = null
         oldFixPreviewId = null
+        sectionSwitchTick++
         manualId = null
         manualReversed = null
         trainFlipped = false
@@ -3247,6 +3258,7 @@ internal class ProfileModel(
     fun chooseSection(id: String) {
         preferredSectionId = id
         sectionChoice = null
+        sectionSwitchTick++
         if (sections.none { it.id == id }) {
             choosingSection = true
             chooseJob = scope.launch {
