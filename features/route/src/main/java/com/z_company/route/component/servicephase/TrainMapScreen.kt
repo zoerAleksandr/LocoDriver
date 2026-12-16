@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import com.z_company.core.ui.component.LoadingSphere
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.style.TextOverflow
@@ -2577,8 +2578,9 @@ internal fun TrainMapScreen(
                 )
             }
 
-            // Лоадинг открытия: сфера на весь экран, пока участок и положение определяются (нажатия под ней не проходят).
-            if (locating && !mapHintsOpen) {
+            // Лоадинг открытия и смены участка: сфера на весь экран (нажатия под ней не проходят); при смене участка
+            // подпись под сферой меняется по таймеру, как в блоке определения (16.12.2026, по слову владельца).
+            if ((locating || sectionLoading) && !mapHintsOpen) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2591,11 +2593,20 @@ internal fun TrainMapScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         LoadingSphere(diameter = 96.dp)
-                        Text(
-                            "Определяем положение и участок…",
-                            style = Pst.sans.copy(fontSize = 15.sp),
-                            color = Pst.textMuted,
-                        )
+                        if (sectionLoading && !locating) {
+                            Crossfade(
+                                targetState = SectionLoadingCaptions[sectionLoadStep.coerceIn(0, SectionLoadingCaptions.lastIndex)],
+                                label = "map-section-loading-caption",
+                            ) { c ->
+                                Text(c, style = Pst.sans.copy(fontSize = 15.sp), color = Pst.textMuted)
+                            }
+                        } else {
+                            Text(
+                                "Определяем положение и участок…",
+                                style = Pst.sans.copy(fontSize = 15.sp),
+                                color = Pst.textMuted,
+                            )
+                        }
                     }
                 }
             }
@@ -2940,7 +2951,8 @@ private fun TargetButton(active: Boolean, onClick: () -> Unit, modifier: Modifie
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PstIcon(PstIcons.MapPin, 16.dp, if (active) Pst.onAccent else Pst.accent)
+        // Мишень - та же иконка цели, что в нижнем ряду профиля пути (16.12.2026, по слову владельца).
+        PstIcon(PstIcons.Target, 16.dp, if (active) Pst.onAccent else Pst.accent)
         Text(
             text = TrainMapPlanTexts.TARGET_TITLE,
             style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
