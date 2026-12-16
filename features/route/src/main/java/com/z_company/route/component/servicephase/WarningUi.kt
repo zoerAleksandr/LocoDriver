@@ -203,10 +203,10 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
                     )
                 }
             }
-            // «Голос» стоит рядом с «Добавить», а «Готово» - отдельно, у противоположного края (чтобы не нажать по ошибке).
+            // «Звук» стоит рядом с «Добавить», а «Готово» - отдельно, у противоположного края (чтобы не нажать по ошибке).
             val leftButtons: @Composable () -> Unit = {
                 PstButton("Добавить", { if (draft == null) showWhere = true }, kind = PstButtonKind.FILLED, enabled = live != null, height = 40.dp, fontSize = 14)
-                PstButton("Голос", onVoice, kind = PstButtonKind.TONAL, height = 40.dp, fontSize = 14)
+                PstButton("Звук", onVoice, kind = PstButtonKind.TONAL, height = 40.dp, fontSize = 14)
             }
             val doneButton: @Composable () -> Unit = {
                 PstButton("Готово", onDismiss, kind = PstButtonKind.TONAL, height = 40.dp, fontSize = 14)
@@ -669,16 +669,13 @@ internal fun WarningOfferDialog(model: ProfileModel) {
     }
 }
 
-/** «Голос ДУ-61» (шторка): категория ДУ-61 из «Настройки голоса» — включение, за сколько метров, повтор, голос и скорость речи. */
+/** Настройки оповещений ДУ-61: включение, дистанция и повторы. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun WarningVoiceDialog(model: ProfileModel, onDismiss: () -> Unit) {
     val settings = model.voiceSettings ?: run { onDismiss(); return }
     val cat = com.z_company.domain.track.VoiceCategory.DU61
     var cs by remember { mutableStateOf(settings.category(cat)) }
-    var rate by remember { mutableStateOf(settings.rate) }
-    var voiceName by remember { mutableStateOf(settings.voiceName) }
-    val voices = remember { model.voices() }
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -687,7 +684,7 @@ internal fun WarningVoiceDialog(model: ProfileModel, onDismiss: () -> Unit) {
         dragHandle = { PstGrabber() },
     ) {
         Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
-            PstSheetHeader(title = "Голос ДУ-61", onClose = onDismiss)
+            PstSheetHeader(title = "Звук ДУ-61", onClose = onDismiss)
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -724,26 +721,9 @@ internal fun WarningVoiceDialog(model: ProfileModel, onDismiss: () -> Unit) {
                         Chip(t, on) { cs = cs.copy(repeat = rep); settings.setCategory(cat, cs) }
                     }
                 }
-                SettingBlock("СКОРОСТЬ РЕЧИ") {
-                    listOf(0.8f to "Медленно", 1.0f to "Обычно", 1.25f to "Быстро").forEach { (r, t) ->
-                        Chip(t, rate == r) { rate = r; settings.rate = r; model.applyVoice() }
-                    }
-                }
-                SettingBlock("ГОЛОС") {
-                    Chip("По умолчанию", voiceName.isEmpty()) { voiceName = ""; settings.voiceName = ""; model.applyVoice() }
-                    voices.forEachIndexed { i, v ->
-                        Chip("Голос ${i + 1}", voiceName == v.name) { voiceName = v.name; settings.voiceName = v.name; model.applyVoice() }
-                    }
-                }
-                if (voices.isEmpty()) {
-                    Text(
-                        "Русские голоса не найдены — предзаписанные оповещения будут играть и без синтеза речи.",
-                        style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted,
-                    )
-                }
             }
             PstSheetFooter {
-                PstButton("Проверить", { model.testVoice() }, kind = PstButtonKind.TONAL, modifier = Modifier.fillMaxWidth())
+                PstButton("Проверить звук", { model.testVoice() }, kind = PstButtonKind.TONAL, modifier = Modifier.fillMaxWidth())
                 PstButton("Готово", onDismiss, kind = PstButtonKind.CTA, modifier = Modifier.fillMaxWidth())
             }
         }

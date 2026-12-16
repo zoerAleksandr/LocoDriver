@@ -11,7 +11,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
-import android.speech.tts.Voice
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.runtime.getValue
@@ -125,7 +124,7 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
     )
 }
 
-/** Настройки голосовых предупреждений: включено, за сколько метров, как часто повторять, голос и скорость речи. */
+/** Настройки голосовых предупреждений: включение, дистанция и повторы. */
 internal class WarningVoiceSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("warning_voice", Context.MODE_PRIVATE)
     private val brakeTestReminders = context.applicationContext.getSharedPreferences("profile_brake_test_reminders", Context.MODE_PRIVATE)
@@ -150,15 +149,6 @@ internal class WarningVoiceSettings(context: Context) {
     var enabled: Boolean
         get() = prefs.getBoolean("enabled", true)
         set(v) { prefs.edit().putBoolean("enabled", v).apply() }
-
-    /** Имя голоса TTS; пусто - голос по умолчанию для русского. */
-    var voiceName: String
-        get() = prefs.getString("voice", "") ?: ""
-        set(v) { prefs.edit().putString("voice", v).apply() }
-
-    var rate: Float
-        get() = prefs.getFloat("rate", 1.0f)
-        set(v) { prefs.edit().putFloat("rate", v).apply() }
 
     /** Выбранные пороги оповещения о стоянке, мин ([com.z_company.domain.track.WarnPhrases.DWELL_MINUTES]); пусто - выключено. */
     fun dwellMinutes(): List<Int> =
@@ -272,7 +262,7 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
                                 finishUtterance(utteranceId, failed = true)
                         }) == TextToSpeech.SUCCESS
                     }.getOrDefault(false)
-                    apply()
+                    configureSynthesis()
                 }
                 pendingTts?.let {
                     pendingTts = null
@@ -283,20 +273,11 @@ internal class WarningVoice(context: Context, private val settings: WarningVoice
         }
     }
 
-    /** Русские голоса устройства для выбора в настройках (используются только фолбэком). */
-    fun voices(): List<Voice> = runCatching {
-        tts?.voices.orEmpty().filter { it.locale.language == "ru" && !it.isNetworkConnectionRequired }.sortedBy { it.name }
-    }.getOrDefault(emptyList())
-
-    /** Применить текущие настройки (язык, голос, скорость) - влияет на TTS-фолбэк. */
-    fun apply() {
+    /** Синтез нужен лишь для фраз без записи; голос и темп оставляем стандартными. */
+    private fun configureSynthesis() {
         val t = tts ?: return
         if (!ttsReady) return
-        runCatching {
-            t.language = Locale("ru", "RU")
-            settings.voiceName.takeIf { it.isNotBlank() }?.let { name -> t.voices?.firstOrNull { it.name == name }?.let { t.voice = it } }
-            t.setSpeechRate(settings.rate)
-        }
+        runCatching { t.language = Locale("ru", "RU") }
     }
 
     /** Поставить сообщение в очередь с приоритетом; если сейчас тишина - начать говорить. [key] - ключ состояния повторов фразы. */

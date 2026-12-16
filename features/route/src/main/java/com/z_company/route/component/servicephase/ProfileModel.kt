@@ -1206,8 +1206,6 @@ internal class ProfileModel(
             }
         }
 
-    fun voices(): List<android.speech.tts.Voice> = voice?.voices().orEmpty()
-    fun applyVoice() { voice?.apply() }
     fun testVoice() {
         voice?.playPreview()
     }
