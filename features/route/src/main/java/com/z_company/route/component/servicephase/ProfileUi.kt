@@ -145,8 +145,9 @@ import kotlin.math.roundToInt
  */
 
 /** Окно мини-профиля в полосе: позади 1 км, впереди 5 км. */
-private const val STRIP_BEHIND_KM = 1.0
-private const val STRIP_AHEAD_KM = 5.0
+/** Окно полосы профиля: километров позади и впереди - его же берёт блок скорости на карте. */
+internal const val STRIP_BEHIND_KM = 1.0
+internal const val STRIP_AHEAD_KM = 5.0
 
 /** Запас позади хвоста поезда: окно профиля всегда включает поезд целиком. */
 private const val TRAIN_MARGIN_KM = 0.15
@@ -409,33 +410,48 @@ private fun nextSpeedOnProfile(model: ProfileModel, live: LiveProfile, window: P
 }
 
 @Composable
-private fun ProfileSpeedPanel(
+internal fun ProfileSpeedPanel(
     model: ProfileModel,
     speedKmh: Double?,
     window: ProfileWindow?,
     speedReady: Boolean,
-    onSpeedHint: () -> Unit,
+    onSpeedHint: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    /** Компактная копия блока для карты (16.12.2026): меньше масштаб, тень вместо рамки, без скролла и хинта. */
+    compact: Boolean = false,
 ) {
     val live = model.live
     val upcoming = if (speedReady && window != null && live != null) nextSpeedOnProfile(model, live, window) else null
     val shape = RoundedCornerShape(16.dp)
-    val labelStyle = Pst.sans.copy(fontSize = 13.sp, lineHeight = 16.sp)
+    val labelStyle = Pst.sans.copy(fontSize = if (compact) 11.sp else 13.sp, lineHeight = if (compact) 13.sp else 16.sp)
     Column(
-        modifier = Modifier.width(156.dp)
-            .clip(shape).background(Pst.surface).border(1.dp, Pst.border, shape)
-            .verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp),
+        modifier = modifier.width(if (compact) 118.dp else 156.dp)
+            .then(
+                if (compact) {
+                    Modifier.shadow(4.dp, shape)
+                } else {
+                    Modifier.border(1.dp, Pst.border, shape)
+                }
+            )
+            .background(Pst.surface, shape)
+            .then(if (compact) Modifier else Modifier.verticalScroll(rememberScrollState()))
+            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = speedKmh != null, onClickLabel = "О скорости GPS", onClick = onSpeedHint),
+                .clickable(enabled = onSpeedHint != null && speedKmh != null, onClickLabel = "О скорости GPS", onClick = { onSpeedHint?.invoke() }),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text("Фактическая", style = labelStyle, color = Pst.textMuted)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(speedKmh?.toInt()?.toString() ?: "—",
-                    style = Pst.mono.copy(fontSize = 36.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold),
+                    style = Pst.mono.copy(
+                        fontSize = if (compact) 24.sp else 36.sp,
+                        lineHeight = if (compact) 28.sp else 40.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
                     color = if (speedKmh == null) Pst.textMuted else Pst.text, maxLines = 1)
                 Text("км/ч", style = labelStyle, color = Pst.textMuted, maxLines = 1)
             }
@@ -447,17 +463,20 @@ private fun ProfileSpeedPanel(
             return@Column
         }
         Row(
-            modifier = Modifier.heightIn(min = 44.dp),
+            modifier = Modifier.heightIn(min = if (compact) 32.dp else 44.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SpeedSignsRow(model, normalSize = 44.dp, shrunkSize = 36.dp, futureSignSize = 44.dp,
+            SpeedSignsRow(model,
+                normalSize = if (compact) 32.dp else 44.dp,
+                shrunkSize = if (compact) 26.dp else 36.dp,
+                futureSignSize = if (compact) 32.dp else 44.dp,
                 showInlineDistance = false, upcoming = upcoming, showNoDataText = true)
         }
         if (model.permanentSpeedKmh != null) {
             Text(
                 model.permanentSpeedCategory.displayLabel(),
-                style = Pst.sans.copy(fontSize = 11.sp, lineHeight = 13.sp),
+                style = Pst.sans.copy(fontSize = if (compact) 10.sp else 11.sp, lineHeight = 13.sp),
                 color = Pst.textMuted,
                 textAlign = TextAlign.Center,
             )
@@ -470,7 +489,11 @@ private fun ProfileSpeedPanel(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("через", style = labelStyle, color = Pst.textMuted)
                 Text(speedChangeDistance(upcoming.distanceKm),
-                    style = Pst.mono.copy(fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
+                    style = Pst.mono.copy(
+                        fontSize = if (compact) 13.sp else 18.sp,
+                        lineHeight = if (compact) 16.sp else 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
                     color = Pst.text, maxLines = 1)
             }
         }
@@ -653,17 +676,7 @@ internal fun ProfileStrip(
                     modifier = if (reason == ProfileEmpty.TRACK_UNAVAILABLE) Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(6.dp)).padding(4.dp) else Modifier)
             }
         }
-        if (speedReady) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SpeedSignsRow(model, normalSize = 28.dp, shrunkSize = 22.dp, futureSignSize = 36.dp, showInlineDistance = true,
-                        upcoming = stripWindow?.let { model.nextSpeedChangeIn(it) }?.toUpcomingSpeed())
-                }
-                model.certifiedSpeedKmh?.let { limit ->
-                    Text("ВУ-45 · до $limit", style = Pst.sans.copy(fontSize = 10.sp), color = Pst.textMuted)
-                }
-            }
-        }
+        // Знаки допустимой скорости переехали с полосы в компактный блок скорости в правом верхнем углу карты (16.12.2026).
         StripButtons("Профиль пути на весь экран", onExpand, "Скрыть профиль пути", onHide, height)
     }
 }
@@ -1749,7 +1762,7 @@ internal fun ProfileFullScreen(
                         modifier = Modifier.align(Alignment.BottomEnd),
                     )
                 }
-                ProfileSpeedPanel(model, speedKmh, chartWindow.takeIf { reason == null }, speedReady) { showSpeedHint = true }
+                ProfileSpeedPanel(model, speedKmh, chartWindow.takeIf { reason == null }, speedReady, onSpeedHint = { showSpeedHint = true })
             }
             NowRow(
                 model, live.takeIf { reason == null && chartWindow != null },

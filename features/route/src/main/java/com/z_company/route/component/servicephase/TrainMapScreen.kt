@@ -502,7 +502,6 @@ internal fun TrainMapScreen(
         var showProfileFull by rememberSaveable { mutableStateOf(false) }
         val sensitivity by TrainMapPrefs.sensitivity(context).collectAsState()
         val profileVisible by TrainMapPrefs.profileVisible(context).collectAsState()
-        val speedVisible by TrainMapPrefs.speedVisible(context).collectAsState()
         val trainAsLine by TrainMapPrefs.trainAsLine(context).collectAsState()
         val keepScreenOn by TrainMapPrefs.keepScreenOn(context).collectAsState()
         val mapTheme by TrainMapPrefs.mapTheme(context).collectAsState()
@@ -2202,6 +2201,22 @@ internal fun TrainMapScreen(
                 }
             }
 
+            // Компактный блок скорости из профиля пути (16.12.2026, по слову владельца): фактическая, допустимая,
+            // категория и смена впереди - в правом верхнем углу, на высоте индикатора GPS левой колонки.
+            val selectedSpeedNow = (selection as? TrainMapSelection.PathPoint)?.point?.speedKmh
+            ProfileSpeedPanel(
+                model = profileModel,
+                speedKmh = if (viewOnly) selectedSpeedNow else speedNow,
+                window = profileModel.live?.let { profileModel.stripWindow(it, STRIP_BEHIND_KM + STRIP_AHEAD_KM) },
+                speedReady = profileSpeedReady,
+                onSpeedHint = null,
+                compact = true,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(end = 12.dp, top = if (chipsShown) 64.dp + MapTrainChipsHeight + 108.dp else 172.dp),
+            )
+
             // Правая колонка: компас (только при повороте карты), «+», «−», «Моё местоположение».
             // Приподнята над центром: плашка состояния пути/«нет интернета» над нижними полосами не должна закрывать нижнюю кнопку.
             Column(
@@ -2249,16 +2264,10 @@ internal fun TrainMapScreen(
                 }
             }
 
-            // Нижняя область: кнопка записи (+ чип скрытого профиля), полоса профиля пути, полоса скорости.
+            // Нижняя область: блок «История поездки» и полоса профиля пути (полоса скорости убрана 16.12.2026:
+            // текущая и допустимая скорость - компактный блок в правом верхнем углу, график - кнопкой «Просмотр»).
             val stripH = mapStripHeight(maxHeight)
             val trackHasPoints = track?.points.orEmpty().isNotEmpty()
-            // Для мини-графика добавляем живые точки к сохранённому треку только при согласии.
-            val consentStore: com.z_company.route.autorecord.TrackConsentStore = org.koin.compose.koinInject()
-            val saveTracks by consentStore.saveTracks.collectAsState()
-            val miniSamples = remember(track, viewOnly, saveTracks, livePoints.lastOrNull()?.timeMs) {
-                val saved = track?.points.orEmpty()
-                SpeedChart.buildSeries(if (!viewOnly && saveTracks) PathKeeper.withLive(saved, livePoints) else saved)
-            }
             var historyPasses by remember(historyTrainId) { mutableStateOf(emptyList<RestrictionPass>()) }
             var historySections by remember { mutableStateOf(emptyList<SectionProfile>()) }
             if (viewOnly) {
@@ -2279,105 +2288,47 @@ internal fun TrainMapScreen(
             val chartPasses = if (viewOnly) historyPasses else profileModel.trainRestrictions
             val chartSections = if (viewOnly) historySections else profileModel.sections
             val sectionsById = remember(chartSections) { chartSections.associateBy { it.id } }
-            val miniLimits = remember(miniSamples, chartPasses, sectionsById) {
-                SpeedChart.passedLimits(miniSamples, chartPasses, sectionsById)
-            }
-            // Пустой мини-график объясняет причину так же, как полноэкранный (согласие / АВТО / цель); тап открывает полный экран с кнопкой действия.
-            var miniRecState by remember { mutableStateOf<com.z_company.domain.track.TrackRecordingState?>(null) }
-            val miniEmpty = !viewOnly && speedVisible && autoRecording && miniSamples.size < 2
-            LaunchedEffect(miniEmpty) {
-                if (!miniEmpty) return@LaunchedEffect
-                while (true) {
-                    miniRecState = runCatching { loadRecordingState() }.getOrNull()
-                    delay(3_000)
-                }
-            }
-            val needConsent = !viewOnly && !saveTracks
-            val miniEmptyText = if (viewOnly) {
-                "Нет данных о скорости"
-            } else if (needConsent) {
-                "Для записи скорости нужно ваше согласие на обработку геоданных"
-            } else if (!autoRecording) {
-                // Согласие есть, запись не идёт: про АВТО на этом экране не пишем - есть кнопка «Начать запись».
-                "Для сохранения трека нажмите «Начать запись»"
-            } else {
-                val pts = track?.points.orEmpty()
-                TrackEmptyReasons.message(
-                    TrackEmptyReasons.determine(miniRecState, pts.size, pts.count { it.speedKmh != null }),
-                    miniRecState?.otherTrainNumber,
-                )
-            }
+            // Согласие на запись трека нужно полноэкранному графику (кнопка «Настройки согласия» в пустом состоянии).
+            val consentStore: com.z_company.route.autorecord.TrackConsentStore = org.koin.compose.koinInject()
+            val saveTracks by consentStore.saveTracks.collectAsState()
             val showRecordRow = !viewOnly && onToggleRecording != null
+            // Блок «История поездки»: запись доступна или график можно открыть (карта или записанный трек).
+            val showHistoryBlock = showRecordRow || !viewOnly || trackHasPoints
             val chipSlotH = 48.dp + 16.dp
-            val bothHidden = !profileVisible && !speedVisible
-            // Каждая полоса остаётся на своём месте (профиль выше, скорость ниже): скрытая заменяется кнопкой в своём слоте;
-            // обе скрытые - две кнопки в ряд внизу.
-            val bottomStackH = (if (bothHidden) chipSlotH else (if (profileVisible) stripH else chipSlotH) + (if (speedVisible) stripH else chipSlotH)) +
-                (if (showRecordRow) 48.dp + 8.dp else 0.dp)
+            // Полоса профиля пути - самый нижний блок карты; над ней «История поездки» (высоты считает чип «План прибытия»).
+            val bottomStackH = (if (profileVisible) stripH else chipSlotH) +
+                (if (showHistoryBlock) 48.dp + 8.dp else 0.dp)
             Column(
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                if (showRecordRow) {
-                    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
-                        RecordButton(
-                            autoRecording,
-                            onClick = { onToggleRecording?.invoke() },
-                            modifier = Modifier.weight(1f).coachAnchor(tourAnchors.getValue(com.z_company.domain.onboarding.MapTourStep.RECORD)),
-                        )
-                    }
+                if (showHistoryBlock) {
+                    TripHistoryBlock(
+                        recording = autoRecording,
+                        onToggleRecord = { onToggleRecording?.invoke() },
+                        onView = { showChart = true },
+                        showRecord = showRecordRow,
+                        showView = !viewOnly || trackHasPoints,
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                        modifierRecord = Modifier.coachAnchor(tourAnchors.getValue(com.z_company.domain.onboarding.MapTourStep.RECORD)),
+                        modifierView = Modifier.coachAnchor(tourAnchors.getValue(com.z_company.domain.onboarding.MapTourStep.SPEED)),
+                    )
                 }
-                if (bothHidden) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StripShowChip("Профиль", "Показать профиль пути", { TrainMapPrefs.setProfileVisible(context, true) }, Modifier.weight(1f))
-                        StripShowChip("Скорость", "Показать скорость", { TrainMapPrefs.setSpeedVisible(context, true) }, Modifier.weight(1f))
-                    }
+                if (profileVisible) {
+                    ProfileStrip(
+                        model = profileModel,
+                        height = stripH,
+                        onHide = { TrainMapPrefs.setProfileVisible(context, false) },
+                        onExpand = { showProfileFull = true },
+                        speedReady = profileSpeedReady,
+                        // «Выберите участок» на полосе - то же окно выбора, что блок и чип наверху (кроме просмотра трека).
+                        onChooseSection = mapLeg?.let { m -> { m.context.onSelect() } },
+                        modifier = Modifier.coachAnchor(tourAnchors.getValue(com.z_company.domain.onboarding.MapTourStep.PROFILE)),
+                    )
+                    Box(Modifier.fillMaxWidth().background(Pst.surface).navigationBarsPadding())
                 } else {
-                    if (profileVisible) {
-                        ProfileStrip(
-                            model = profileModel,
-                            height = stripH,
-                            onHide = { TrainMapPrefs.setProfileVisible(context, false) },
-                            onExpand = { showProfileFull = true },
-                            speedReady = profileSpeedReady,
-                            // «Выберите участок» на полосе - то же окно выбора, что блок и чип наверху (кроме просмотра трека).
-                            onChooseSection = mapLeg?.let { m -> { m.context.onSelect() } },
-                            modifier = Modifier.coachAnchor(tourAnchors.getValue(com.z_company.domain.onboarding.MapTourStep.PROFILE)),
-                        )
-                    } else {
-                        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)) {
-                            StripShowChip("Профиль", "Показать профиль пути", { TrainMapPrefs.setProfileVisible(context, true) }, Modifier.weight(1f))
-                        }
-                    }
-                    if (profileVisible && speedVisible) Box(Modifier.fillMaxWidth().height(1.dp).background(Pst.border))
-                    if (speedVisible) {
-                        val sel = selection
-                        val selectedSpeed = (sel as? TrainMapSelection.PathPoint)?.point?.speedKmh
-                        SpeedStrip(
-                            height = stripH,
-                            speedKmh = if (viewOnly) selectedSpeed else speedNow,
-                            caption = if (!viewOnly && !liveFresh && lastPoint != null) {
-                                "последняя точка " + TrackAnalysis.clock(lastPoint.timeMs, zone, seconds = true)
-                            } else null,
-                            samples = miniSamples,
-                            limits = miniLimits,
-                            emptyText = miniEmptyText,
-                            emptyActionLabel = if (needConsent) "Настройки согласия" else null,
-                            onEmptyAction = if (needConsent) ({ onOpenConsentSettings() }) else null,
-                            profile = speedProfile,
-                            selectedTimeMs = (sel as? TrainMapSelection.PathPoint)?.point?.timeMs,
-                            onExpand = if (!viewOnly || trackHasPoints) ({ showChart = true }) else null,
-                            onHide = { TrainMapPrefs.setSpeedVisible(context, false) },
-                            modifier = Modifier.coachAnchor(tourAnchors.getValue(com.z_company.domain.onboarding.MapTourStep.SPEED)),
-                        )
-                        Box(Modifier.fillMaxWidth().background(Pst.surface).navigationBarsPadding())
-                    } else {
-                        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)) {
-                            StripShowChip("Скорость", "Показать скорость", { TrainMapPrefs.setSpeedVisible(context, true) }, Modifier.weight(1f))
-                        }
+                    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)) {
+                        StripShowChip("Профиль", "Показать профиль пути", { TrainMapPrefs.setProfileVisible(context, true) }, Modifier.weight(1f))
                     }
                 }
             }
@@ -2548,21 +2499,29 @@ internal fun TrainMapScreen(
             } else if (planChipVisible) {
                 val pl = plan
                 if (pl != null) {
-                    Text(
-                        text = "План прибытия: " + (pl.target.name?.let { "$it · " } ?: "") + TrackAnalysis.clock(pl.plannedMs, zone),
-                        style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                        color = Pst.text,
-                        maxLines = 1,
+                    // Чип той же высоты, что строка выбора участка наверху (40 dp, 16.12.2026, по слову владельца).
+                    Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(bottom = bottomStackH)
                             .navigationBarsPadding()
-                            .padding(16.dp)
-                            .shadow(4.dp, RoundedCornerShape(14.dp))
-                            .background(Pst.surface, RoundedCornerShape(14.dp))
+                            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                            .fillMaxWidth(0.86f)
+                            .shadow(4.dp, RoundedCornerShape(16.dp))
+                            .background(Pst.surface, RoundedCornerShape(16.dp))
                             .clickable { planOpen = true }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
+                            .height(40.dp)
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            text = "План прибытия: " + (pl.target.name?.let { "$it · " } ?: "") + TrackAnalysis.clock(pl.plannedMs, zone),
+                            style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                            color = Pst.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -3124,12 +3083,12 @@ private fun stopTitle(mk: com.z_company.domain.track.TrainStopMark, routeStops: 
     return if (a != null && d != null && d > a) "Стоянка ${TrackAnalysis.dwellMinutes(a, d)} мин" else "Остановка"
 }
 
-/** Иконка кнопки записи: кольцо с красной точкой (запись выключена) / красный квадрат «стоп» с пульсирующей точкой-бейджем. */
+/** Иконка кнопки записи: зелёный «пуск» (треугольник) / красный «стоп» (квадрат); [tint] перекрашивает (кнопка «Запись» идёт). */
 @Composable
-internal fun RecordIcon(recording: Boolean) {
+internal fun RecordIcon(recording: Boolean, tint: androidx.compose.ui.graphics.Color? = null, iconSize: androidx.compose.ui.unit.Dp = 24.dp) {
     // Запись идёт - красный «стоп» (квадрат); не идёт - зелёный «пуск» (треугольник).
-    val color = if (recording) androidx.compose.ui.graphics.Color(0xFFE53935) else androidx.compose.ui.graphics.Color(0xFF2E9E5B)
-    androidx.compose.foundation.Canvas(Modifier.size(24.dp)) {
+    val color = tint ?: if (recording) androidx.compose.ui.graphics.Color(0xFFE53935) else androidx.compose.ui.graphics.Color(0xFF2E9E5B)
+    androidx.compose.foundation.Canvas(Modifier.size(iconSize)) {
         if (recording) {
             val side = size.minDimension * 0.62f
             drawRoundRect(
