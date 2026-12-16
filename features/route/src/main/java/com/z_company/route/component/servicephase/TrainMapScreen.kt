@@ -348,6 +348,19 @@ internal fun TrainMapScreen(
         val sectionAxisLine = remember(profileModel.section) {
             profileModel.section?.axis?.points?.map { it.lat to it.lon }.orEmpty()
         }
+        // Линия под ТЕКУЩИЕ станции маршрута: при смене участка/плеча в railState ещё лежит линия прежнего маршрута
+        // (её не сбрасываем, чтобы карта не мигала) — для камеры и «вне пути» она не подходит: габариты линии и станций
+        // не пересекаются (запас 0,5°). У линии нужного маршрута концы совпадают с крайними станциями.
+        fun lineForCurrentStops(line: List<Pair<Double, Double>>?): List<Pair<Double, Double>>? {
+            if (line == null || stops.size < 2) return line
+            val sLatMin = stops.minOf { it.latitude }; val sLatMax = stops.maxOf { it.latitude }
+            val sLonMin = stops.minOf { it.longitude }; val sLonMax = stops.maxOf { it.longitude }
+            val lLatMin = line.minOf { it.first }; val lLatMax = line.maxOf { it.first }
+            val lLonMin = line.minOf { it.second }; val lLonMax = line.maxOf { it.second }
+            val ok = sLatMax >= lLatMin - 0.5 && sLatMin <= lLatMax + 0.5 &&
+                sLonMax >= lLonMin - 0.5 && sLonMin <= lLonMax + 0.5
+            return if (ok) line else null
+        }
         // Лоадинг смены участка/плеча (15–16.12.2026): полноэкранный оверлей при КАЖДОЙ смене — счётчик
         // [ProfileModel.sectionSwitchTick] тикает и на закэшированный участок (мгновенный), и на загрузку по сети
         // ([loadingSection]). Держим минимум [SECTION_LOADING_MIN_MS] и пока идёт загрузка, но не дольше
@@ -1204,6 +1217,18 @@ internal fun TrainMapScreen(
                 m?.removeOnCameraMoveListener(bearingListener)
             }
         }
+        // Выбранное на карте плечо без участка (legHold), а положение — вне его маршрута («Вне путей», 16.12.2026):
+        // камера держится на маршруте плеча, как на дальнем участке; живые фиксы и возврат слежения её не уводят.
+        // Линия — под текущие станции (lineForCurrentStops): старая линия прежнего маршрута «на путях» не считается.
+        val legHoldRouteLine = lineForCurrentStops((railState as? ServicePhaseAutoFillViewModel.RailLineResult.Ok)?.line)
+        val legHoldOffRoute = profileModel.legHoldView && !sectionAsRoute && run {
+            val f = myFix
+            f == null || legHoldRouteLine == null ||
+                ((ActualRails.offsetFromAny(listOf(legHoldRouteLine) + factLines, f.latitude, f.longitude) ?: 0.0) > TrainMapRoute.SNAP_TOLERANCE_M)
+        }
+        // Коллектор фиктов ниже живёт с открытия карты: локальный Boolean он бы захватил замыканием на момент старта
+        // (устаревал бы при смене плеча) - читаем актуальное значение через rememberUpdatedState (рецепт раунда 11).
+        val legHoldOffRouteLatest by androidx.compose.runtime.rememberUpdatedState(legHoldOffRoute)
         // Живая геолокация: подписка только пока карта открыта (раньше было разовое «последнее известное» — позиция не
         // обновлялась). Обновляет маркер, скорость и, в режиме «следовать» при движении, плавно ведёт камеру.
         LaunchedEffect(styleReady, permGranted, sensitivity, autoRunning) {
@@ -1224,8 +1249,8 @@ internal fun TrainMapScreen(
                 val h = heading.update(f.latitude, f.longitude, f.speedKmh, f.bearing)
                 headingDeg = h
                 val shown = setMe(m, f.latitude, f.longitude, h)
-                // Дальний участок: камера стоит на участке, живые фикты её не уводят к текущей локации (15.12.2026).
-                if (follow && !profileModel.farSectionView && (moving || (ride && h != null))) {
+                // Дальний участок или выбранное плечо без участка: камера стоит на них, живые фикты её не уводят к локации.
+                if (follow && !profileModel.farSectionView && !legHoldOffRouteLatest && (moving || (ride && h != null))) {
                     // Масштаб — выбранный пользователем (кнопки «+»/«−»), иначе не меньше 14; в режиме «еду по карте»
                     // карта поворачивается по ходу движения.
                     val zoom = userZoom ?: maxOf(m.cameraPosition.zoom, 14.0)
@@ -1811,12 +1836,12 @@ internal fun TrainMapScreen(
             // В движении при включённом следовании камеру ведёт положение, а не охват маршрута.
             if (follow && (ride || liveSpeed?.let { it >= moveThresholdKmh } == true) && nowMs - liveAtMs < 15_000) return@LaunchedEffect
             val m = map ?: return@LaunchedEffect
-            val line = (railState as? ServicePhaseAutoFillViewModel.RailLineResult.Ok)?.line
+            val line = lineForCurrentStops((railState as? ServicePhaseAutoFillViewModel.RailLineResult.Ok)?.line)
             val key = "${line?.size}|${myFix != null}|$hasTrack"
             if (fittedKey == key) return@LaunchedEffect
             fittedKey = key
-            // Дальний участок: охват - только он сам, без текущей локации и записанного трека (иначе камеру тянет домой).
-            val farView = profileModel.farSectionView
+            // Дальний участок или выбранное плечо без участка: охват - только маршрут, без текущей локации и трека.
+            val farView = profileModel.farSectionView || legHoldOffRoute
             val pts = TrainMapRoute.cameraPoints(if (hasRoute) stops else emptyList(), line, if (sectionAsRoute || farView) null else myFix) +
                 (if (farView) emptyList() else track?.drawPoints.orEmpty().map { it.latitude to it.longitude })
             val pad = (48 * density).toInt()
@@ -1831,6 +1856,22 @@ internal fun TrainMapScreen(
             if (farSectionId == null || !styleReady) return@LaunchedEffect
             val m = map ?: return@LaunchedEffect
             val pts = stops.map { it.latitude to it.longitude } + sectionAxisLine
+            if (pts.size >= 2) {
+                val pad = (48 * density).toInt()
+                fitCameraTo(m, pts, pad, pad * 2, pad * 2, pad * 3, animate = true)
+            }
+        }
+        // Выбранное плечо без участка (16.12.2026, по слову владельца: «маршрут нужно строить в любом случае»):
+        // линия по рельсам строится по станциям плеча — при каждом выборе плеча камера летит к его маршруту
+        // (как к дальнему участку), не остаётся у текущей локации. Ждём линию: она приходит от сервера после выбора.
+        val legHoldId = pickedLegId?.takeIf { profileModel.legHoldView && !sectionAsRoute }
+        LaunchedEffect(legHoldId, phasePickTick, railState) {
+            if (legHoldId == null || !styleReady) return@LaunchedEffect
+            val m = map ?: return@LaunchedEffect
+            // Ждём линию ИМЕННО этого плеча: прежняя линия другого маршрута (пока грузится новая) габаритами
+            // не пересекается со станциями плеча и охват не растягивает.
+            val line = lineForCurrentStops((railState as? ServicePhaseAutoFillViewModel.RailLineResult.Ok)?.line) ?: return@LaunchedEffect
+            val pts = stops.map { it.latitude to it.longitude } + line
             if (pts.size >= 2) {
                 val pad = (48 * density).toInt()
                 fitCameraTo(m, pts, pad, pad * 2, pad * 2, pad * 3, animate = true)
@@ -2024,6 +2065,70 @@ internal fun TrainMapScreen(
             val liveFresh = liveSpeed != null && nowMs - liveAtMs < 15_000
             val speedNow: Double? = if (viewOnly) null else if (liveFresh) liveSpeed else lastPoint?.speedKmh
             val zone = track?.zone ?: displayZone
+
+            // Правый верхний угол (16.12.2026, по слову владельца): компактный блок скорости из профиля пути -
+            // фактическая, допустимая, категория и смена впереди, на высоте индикатора GPS левой колонки, - а под ним
+            // в той же колонке кнопки карты (компас, «+», «−», «Моё местоположение»): всегда ниже блока, не закрывают его.
+            // Рисуется ДО левой колонки: блок «Станции плеча не определены» (и определение) поверх блока скорости,
+            // его кнопки не перекрываются (16.12.2026, по слову владельца: «поверх блока скорости — только диалог»).
+            val selectedSpeedNow = (selection as? TrainMapSelection.PathPoint)?.point?.speedKmh
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(end = 12.dp, top = if (chipsShown) 64.dp + MapTrainChipsHeight + 108.dp else 172.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ProfileSpeedPanel(
+                    model = profileModel,
+                    speedKmh = if (viewOnly) selectedSpeedNow else speedNow,
+                    window = profileModel.live?.let { profileModel.stripWindow(it, STRIP_BEHIND_KM + STRIP_AHEAD_KM) },
+                    speedReady = profileSpeedReady,
+                    onSpeedHint = null,
+                    compact = true,
+                )
+                CompassSlot(
+                    bearing = mapBearingState,
+                    onClick = {
+                        ride = false
+                        map?.let { mm ->
+                            mm.animateCamera(
+                                CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(mm.cameraPosition).bearing(0.0).tilt(0.0).build()),
+                                400,
+                            )
+                        }
+                    },
+                )
+                MapButton(onClick = { zoomBy(+1.0) }, description = "Приблизить") {
+                    Text("+", style = Pst.sans.copy(fontSize = 22.sp), color = Pst.text)
+                }
+                MapButton(onClick = { zoomBy(-1.0) }, description = "Отдалить") {
+                    Text("−", style = Pst.sans.copy(fontSize = 22.sp), color = Pst.text)
+                }
+                if (!viewOnly) {
+                    // «Моё местоположение» = слежение и «еду по карте» (карта по курсу): синяя иконка-стрелка - карта ведётся за положением; серая - пользователь
+                    // сдвинул карту, через FollowReturn.RETURN_DELAY_MS без касаний слежение включится само. Нажатие включает сразу.
+                    Box(Modifier.coachAnchor(tourAnchors.getValue(com.z_company.domain.onboarding.MapTourStep.LOCATION))) {
+                    MapButton(
+                        onClick = {
+                            follow = true
+                            ride = true
+                            requestOrShowLocation(center = true)
+                            val m = map
+                            val h = headingDeg
+                            if (m != null && h != null) {
+                                m.easeCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(m.cameraPosition).bearing(h).build()), 400)
+                            }
+                        },
+                        description = "Моё местоположение",
+                    ) {
+                        PstIcon(PstIcons.Navigate, 24.dp, if (follow) Pst.accent else Pst.textFaint)
+                    }
+                    }
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -2215,67 +2320,6 @@ internal fun TrainMapScreen(
                         }
                     }
                 }
-                }
-            }
-
-            // Правый верхний угол (16.12.2026, по слову владельца): компактный блок скорости из профиля пути -
-            // фактическая, допустимая, категория и смена впереди, на высоте индикатора GPS левой колонки, - а под ним
-            // в той же колонке кнопки карты (компас, «+», «−», «Моё местоположение»): всегда ниже блока, не закрывают его.
-            val selectedSpeedNow = (selection as? TrainMapSelection.PathPoint)?.point?.speedKmh
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(end = 12.dp, top = if (chipsShown) 64.dp + MapTrainChipsHeight + 108.dp else 172.dp),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ProfileSpeedPanel(
-                    model = profileModel,
-                    speedKmh = if (viewOnly) selectedSpeedNow else speedNow,
-                    window = profileModel.live?.let { profileModel.stripWindow(it, STRIP_BEHIND_KM + STRIP_AHEAD_KM) },
-                    speedReady = profileSpeedReady,
-                    onSpeedHint = null,
-                    compact = true,
-                )
-                CompassSlot(
-                    bearing = mapBearingState,
-                    onClick = {
-                        ride = false
-                        map?.let { mm ->
-                            mm.animateCamera(
-                                CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(mm.cameraPosition).bearing(0.0).tilt(0.0).build()),
-                                400,
-                            )
-                        }
-                    },
-                )
-                MapButton(onClick = { zoomBy(+1.0) }, description = "Приблизить") {
-                    Text("+", style = Pst.sans.copy(fontSize = 22.sp), color = Pst.text)
-                }
-                MapButton(onClick = { zoomBy(-1.0) }, description = "Отдалить") {
-                    Text("−", style = Pst.sans.copy(fontSize = 22.sp), color = Pst.text)
-                }
-                if (!viewOnly) {
-                    // «Моё местоположение» = слежение и «еду по карте» (карта по курсу): синяя иконка-стрелка - карта ведётся за положением; серая - пользователь
-                    // сдвинул карту, через FollowReturn.RETURN_DELAY_MS без касаний слежение включится само. Нажатие включает сразу.
-                    Box(Modifier.coachAnchor(tourAnchors.getValue(com.z_company.domain.onboarding.MapTourStep.LOCATION))) {
-                    MapButton(
-                        onClick = {
-                            follow = true
-                            ride = true
-                            requestOrShowLocation(center = true)
-                            val m = map
-                            val h = headingDeg
-                            if (m != null && h != null) {
-                                m.easeCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(m.cameraPosition).bearing(h).build()), 400)
-                            }
-                        },
-                        description = "Моё местоположение",
-                    ) {
-                        PstIcon(PstIcons.Navigate, 24.dp, if (follow) Pst.accent else Pst.textFaint)
-                    }
-                    }
                 }
             }
 
