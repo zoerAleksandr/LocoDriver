@@ -174,8 +174,8 @@ private fun CategoryCard(settings: WarningVoiceSettings, c: VoiceCategory, tick:
         }
         SmallCaps2("ЗА СКОЛЬКО ПРЕДУПРЕЖДАТЬ")
         ChipRow(listOf(500, 1000, 1500, 2000, 3000), selected = cs.distanceM, label = ::distanceLabel) { d ->
-            // Смена главного расстояния сбрасывает выбранные шаги (недоступные для нового главного не показываются).
-            cs = cs.copy(distanceM = d, repeat = VoiceRepeat.Distance(listOf(VoiceTriggers.repeatOptions(d).first())))
+            // Смена дистанции не включает повторы и не меняет режим повтора по времени.
+            cs = VoiceTriggers.withLeadDistance(cs, d)
             save()
         }
         // «С повторами / Без повторов» — сегментный переключатель с текстом внутри; без повторов чипы неактивны.

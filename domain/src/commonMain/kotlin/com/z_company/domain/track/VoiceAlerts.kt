@@ -170,6 +170,19 @@ object VoiceTriggers {
 
     fun leadOptions(): List<Int> = repeatDistances.keys.toList()
 
+    /** Меняем дистанцию, не переключая режим повтора; прежние шаги пересчитываются только в режиме расстояния. */
+    fun withLeadDistance(settings: VoiceCategorySettings, distanceM: Int): VoiceCategorySettings {
+        val options = repeatOptions(distanceM)
+        if (options.isEmpty() || settings.distanceM == distanceM) return settings
+        return settings.copy(
+            distanceM = distanceM,
+            repeat = when (settings.repeat) {
+                is VoiceRepeat.Distance -> VoiceRepeat.Distance(listOf(options.first()))
+                else -> settings.repeat
+            },
+        )
+    }
+
     private val repeatDistances = linkedMapOf(
         500 to listOf(200),
         1000 to listOf(500, 300),

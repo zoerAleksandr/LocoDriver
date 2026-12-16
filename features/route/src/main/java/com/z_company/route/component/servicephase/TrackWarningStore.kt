@@ -188,6 +188,7 @@ internal class WarningVoiceSettings(context: Context) {
         val legacyDu61 = c == VoiceCategory.DU61
         val distance = prefs.getInt("$p.dist", if (legacyDu61) prefs.getInt("distance", 2000) else 2000)
         val repeat: VoiceRepeat = when (prefs.getString("$p.rep", null)) {
+            "once" -> VoiceRepeat.Once
             "time" -> VoiceRepeat.Time(prefs.getInt("$p.repTime", 30))
             "dist" -> VoiceRepeat.Distance(
                 prefs.getString("$p.repSteps", null)?.split(",")?.mapNotNull { it.trim().toIntOrNull() }?.filter { it > 0 }

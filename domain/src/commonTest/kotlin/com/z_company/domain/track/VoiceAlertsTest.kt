@@ -147,6 +147,24 @@ class VoiceAlertsTest {
     }
 
     // --- доступные шаги повторов (решение владельца) ---
+    @Test fun changingLeadDistanceKeepsRepeatsOff() {
+        val settings = VoiceTriggers.withLeadDistance(cat(1500, VoiceRepeat.Once), 1000)
+        assertEquals(1000, settings.distanceM)
+        assertEquals(VoiceRepeat.Once, settings.repeat)
+        val state = VoiceRepeatState(settings)
+        assertTrue(state.shouldSpeak(0L, 950.0))
+        assertFalse(state.shouldSpeak(30_000L, 500.0))
+        assertFalse(state.shouldSpeak(60_000L, 200.0))
+    }
+
+    @Test fun changingLeadDistanceKeepsTimeModeAndResetsOnlyDistanceSteps() {
+        val time = VoiceRepeat.Time(30)
+        assertEquals(time, VoiceTriggers.withLeadDistance(cat(1500, time), 500).repeat)
+        val distance = VoiceRepeat.Distance(listOf(1000, 500))
+        assertEquals(VoiceRepeat.Distance(listOf(200)), VoiceTriggers.withLeadDistance(cat(1500, distance), 500).repeat)
+        assertEquals(distance, VoiceTriggers.withLeadDistance(cat(1500, distance), 1500).repeat)
+    }
+
     @Test fun repeatOptionsByMainDistance() {
         assertEquals(listOf(500, 1000, 1500, 2000, 3000), VoiceTriggers.leadOptions())
         assertEquals(listOf(200), VoiceTriggers.repeatOptions(500))
