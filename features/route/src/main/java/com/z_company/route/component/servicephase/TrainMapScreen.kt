@@ -2201,28 +2201,26 @@ internal fun TrainMapScreen(
                 }
             }
 
-            // Компактный блок скорости из профиля пути (16.12.2026, по слову владельца): фактическая, допустимая,
-            // категория и смена впереди - в правом верхнем углу, на высоте индикатора GPS левой колонки.
+            // Правый верхний угол (16.12.2026, по слову владельца): компактный блок скорости из профиля пути -
+            // фактическая, допустимая, категория и смена впереди, на высоте индикатора GPS левой колонки, - а под ним
+            // в той же колонке кнопки карты (компас, «+», «−», «Моё местоположение»): всегда ниже блока, не закрывают его.
             val selectedSpeedNow = (selection as? TrainMapSelection.PathPoint)?.point?.speedKmh
-            ProfileSpeedPanel(
-                model = profileModel,
-                speedKmh = if (viewOnly) selectedSpeedNow else speedNow,
-                window = profileModel.live?.let { profileModel.stripWindow(it, STRIP_BEHIND_KM + STRIP_AHEAD_KM) },
-                speedReady = profileSpeedReady,
-                onSpeedHint = null,
-                compact = true,
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(end = 12.dp, top = if (chipsShown) 64.dp + MapTrainChipsHeight + 108.dp else 172.dp),
-            )
-
-            // Правая колонка: компас (только при повороте карты), «+», «−», «Моё местоположение».
-            // Приподнята над центром: плашка состояния пути/«нет интернета» над нижними полосами не должна закрывать нижнюю кнопку.
-            Column(
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 12.dp, bottom = 180.dp),
+                horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                ProfileSpeedPanel(
+                    model = profileModel,
+                    speedKmh = if (viewOnly) selectedSpeedNow else speedNow,
+                    window = profileModel.live?.let { profileModel.stripWindow(it, STRIP_BEHIND_KM + STRIP_AHEAD_KM) },
+                    speedReady = profileSpeedReady,
+                    onSpeedHint = null,
+                    compact = true,
+                )
                 CompassSlot(
                     bearing = mapBearingState,
                     onClick = {
