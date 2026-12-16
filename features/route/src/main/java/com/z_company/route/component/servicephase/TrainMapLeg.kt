@@ -235,6 +235,8 @@ internal fun rememberMapLeg(
     sectionChoice: List<SectionChoice>? = null,
     sectionsAtPosition: suspend () -> List<Pair<SectionChoice, SectionProfile>> = { emptyList() },
     chooseSection: (String) -> Unit = {},
+    /** В шторке выбрано своё плечо (в том числе повторно то же): карта переключает все данные на него. */
+    onPhasePicked: () -> Unit = {},
     /** Участок, который карта показывает сейчас (для отметки в окне выбора); null — участок ещё не показан. */
     shownSectionId: String? = null,
 ): MapLeg? {
@@ -244,6 +246,7 @@ internal fun rememberMapLeg(
     // Хост пересоздаёт LegContext при каждой recomposition: в колбэках и эффектах нужно последнее.
     val latest by rememberUpdatedState(ctx)
     val currentPicker by rememberUpdatedState(picker)
+    val latestPhasePicked by rememberUpdatedState(onPhasePicked)
     val vm: ServicePhaseAutoFillViewModel = viewModel(key = "map-leg-determine")
     val repo: SectionProfileRepository = koinInject()
     val directory: StationDirectoryUseCase = koinInject()
@@ -534,7 +537,7 @@ internal fun rememberMapLeg(
             selectedId = phase?.id,
             selectedSectionId = shownSectionId,
             onPickSection = { pickSectionId(it) },
-            onSelectPhase = { pickerOpen = false; pick(it) },
+            onSelectPhase = { pickerOpen = false; pick(it); latestPhasePicked() },
             onCreate = { pickerOpen = false; openEditor(MapLegEditor(null, autoFill = false)) },
             // «Сменить маршрут» — определённому своему участку: обе крайние станции на карте известны, между ними ищутся другие пути.
             onChangeRoute = phase?.takeIf(LegDetermination::canChangeRoute)?.let { p -> { pickerOpen = false; startChange(p) } },

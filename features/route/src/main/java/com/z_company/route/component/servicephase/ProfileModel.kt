@@ -2454,12 +2454,16 @@ internal class ProfileModel(
      * именем; участок плеча ([legSectionId]) и ДУ-61 поезда остаются на своём участке. Ось незагруженного участка
      * подгружается. Выбранный вручную участок GPS больше не подменяет (14.12.2026) - ни предпросмотром перегона,
      * ни вопросом «несколько участков».
+     *
+     * [fromPicker] - выбор из шторки: маршрут карты переключается на этот участок даже при показанном плече;
+     * внутренние показы (участок выбранного плеча, [followPickedLeg]) маршрут за собой не ведут.
      */
-    fun choose(id: String) {
+    fun choose(id: String, fromPicker: Boolean = true) {
         chooseJob?.cancel()
         chooseError = null
         oldFixPreviewId = null
         sectionChoice = null
+        sectionRoutePicked = fromPicker
         val shown = sections.firstOrNull { it.id == id }
         choosingSection = shown == null
         chooseJob = scope.launch(Dispatchers.Main.immediate) {
@@ -2478,6 +2482,53 @@ internal class ProfileModel(
             }
         }
     }
+
+    /**
+     * Показано плечо — все данные переключаются на него (16.12.2026, по слову владельца: «разницы между участком
+     * и плечом быть не должно»): показывается участок плеча, даже дальний от положения (грузится с полноэкранным
+     * лоадингом). Опубликованного участка нет — ближний по положению не подставляется: полоса остаётся на профиле
+     * по станциям плеча (виртуальный, если соберётся), иначе честно пустая.
+     */
+    fun followPickedLeg() {
+        sectionRoutePicked = false
+        val known = legSectionId
+        if (known != null) {
+            if (manualId != null) useAuto()
+            choose(known, fromPicker = false)
+            return
+        }
+        // Опубликованного участка нет: сами снимаем ручной показ (без автоподбора - он вернул бы ближний участок)
+        // и держим показ за плечом: полоса - профиль по станциям плеча или пустая, положение её не подменяет.
+        chooseJob?.cancel()
+        choosingSection = false
+        chooseError = null
+        oldFixPreviewId = null
+        manualId = null
+        manualReversed = null
+        trainFlipped = false
+        legHold = true
+        scope.launch {
+            legSectionJob?.join()
+            if (manualId != null || sectionRoutePicked) return@launch
+            val resolved = legSectionId
+            if (resolved != null) {
+                choose(resolved, fromPicker = false)
+            } else {
+                autoId = null
+                live = null
+                position = null
+                motionReversed = null
+                virtualLegKey = null
+                rebuild()
+                pickLeg()
+            }
+        }
+    }
+
+    /** Показ держится плечом без опубликованного участка: автоподбор по положению не подменяет, пока не выберут участок. */
+    internal val legHoldView: Boolean get() = legHold
+
+    private var legHold by mutableStateOf(false)
 
     val refreshableSectionId: String?
         get() = currentId()?.takeUnless { it.startsWith("virtual:") || needLogin || choosingSection }
@@ -2571,6 +2622,7 @@ internal class ProfileModel(
 
     private fun applyChoice(id: String) {
         val sameAxis = trackBase()?.id == id
+        legHold = false
         manualId = id
         manualReversed = null
         trainFlipped = false
@@ -2583,6 +2635,13 @@ internal class ProfileModel(
 
     /** Показывается участок, выбранный вручную для просмотра — автоподбор выключен до [useAuto] или выбора плеча. */
     val manualView: Boolean get() = manualId != null
+
+    /**
+     * В шторке выбран участок (не плечо, 16.12.2026): маршрут карты строится по этому участку, даже когда показано
+     * плечо поезда. Выбор плеча и возврат к автоподбору снимают.
+     */
+    var sectionRoutePicked by mutableStateOf(false)
+
 
     /** Дальний участок подгружается после выбора в шторке: карта показывает блок определения с меняющимися подписями. */
     val loadingSection: Boolean get() = choosingSection
@@ -2599,6 +2658,8 @@ internal class ProfileModel(
         choosingSection = false
         chooseError = null
         oldFixPreviewId = null
+        sectionRoutePicked = false
+        legHold = false
         manualId = null
         manualReversed = null
         motionReversed = null
@@ -3126,6 +3187,9 @@ internal class ProfileModel(
     private suspend fun autoPick(fix: GeoFix, force: Boolean = false) {
         // Превью выбранной ветки держим до входа на неё - GPS-подбор его не подменяет.
         if (branchPreview != null) return
+        // Показ держится плечом без участка ([followPickedLeg]): автоподбор не подменяет; найденный участок плеча
+        // применяет [followLegSection] с force.
+        if (legHold && !force) return
         // Предпросмотр по старой точке - не решение: первый живой фикс пересматривает подбор (и может спросить шторкой).
         if (!force && autoId != null && autoId != oldFixPreviewId && live?.position?.offRoute != true && sections === lastAutoPickSections) return
         // Участок плеча ещё определяется (по кэшу - миллисекунды): подождём его недолго, иначе под плечо попадает

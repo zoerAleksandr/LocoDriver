@@ -340,7 +340,9 @@ internal fun TrainMapScreen(
         // Участок = маршрут и без данных профиля (15.12.2026): у дальнего участка без профиля (черновик) ось и станции
         // есть - карту показываем целиком на нём, а не центрируем на текущей локации («выбираю участок вне локации»).
         val sectionStops = profileModel.section?.let(com.z_company.domain.track.SectionStops::from).orEmpty()
-        val sectionAsRoute = legStops.size < 2 && sectionStops.size >= 2
+        // Участок из шторки ведёт маршрут и при показанном плече (16.12.2026): «все данные переключаются
+        // на выбранный участок/плечо» — последним выбранным.
+        val sectionAsRoute = (legStops.size < 2 || profileModel.sectionRoutePicked) && sectionStops.size >= 2
         val stops: List<TrainMapStop> = if (sectionAsRoute) sectionStops else legStops
         val hasRoute = TrainMapRoute.hasRoute(stops)
         val sectionAxisLine = remember(profileModel.section) {
@@ -424,6 +426,7 @@ internal fun TrainMapScreen(
         // Плечо на карте (§6.9, «Выбор плеча на карте»): выбор прямо на карте, редактор поверх карты и автоматическое
         // определение станций. Пока идёт экскурсия по экрану, определение не начинаем. legCtx — то же плечо для экранов
         // под картой: у него выбор плеча и редактор возвращают на эту карту.
+        var phasePickTick by remember { mutableIntStateOf(0) }
         val mapLeg = rememberMapLeg(
             leg, enabled = !viewOnly, blocked = mapHintsOpen,
             // Выбор участка на перегоне, где таких несколько, а плеча нет (§6.9, «Выбор участка на карте»): список дают
@@ -436,13 +439,24 @@ internal fun TrainMapScreen(
                 // «несколько участков»), держится, пока не выберут другой участок или своё плечо.
                 profileModel.choose(id)
             },
+            // Своё плечо выбрано в шторке (и повторно то же) — все данные переключаются на него.
+            onPhasePicked = { phasePickTick++ },
             shownSectionId = profileModel.section?.id,
         )
+        // Тик срабатывает после пересборки маршрута на плече: ручной просмотр участка заканчивается, профиль
+        // переключается на участок плеча (дальний грузится с полноэкранным лоадингом), без опубликованного
+        // участка — профиль по станциям плеча или честно пустой, не ближний по положению (16.12.2026).
+        LaunchedEffect(phasePickTick) {
+            if (phasePickTick == 0) return@LaunchedEffect
+            profileModel.followPickedLeg()
+        }
         val legCtx: LegContext? = mapLeg?.context ?: leg
-        // Выбран свой участок (плечо) — ручной просмотр другого участка заканчивается: карта следует плечу.
+        // Выбран свой участок (плечо) — ручной просмотр другого участка заканчивается: карта следует плечу;
+        // плечо снято — удержание показа за ним тоже.
         val pickedLegId = legCtx?.phase?.id
         LaunchedEffect(pickedLegId) {
             if (pickedLegId != null && profileModel.manualView) profileModel.useAuto()
+            if (pickedLegId == null && profileModel.legHoldView) profileModel.useAuto()
         }
         // На перегоне несколько участков, а своего участка (плеча) нет: мини-профиль остаётся (предпросмотр ближайшего),
         // выбор предлагается сразу шторкой — той же, что по чипу и блоку; открывается один раз на предложение
@@ -2021,7 +2035,8 @@ internal fun TrainMapScreen(
                 if (!viewOnly) {
                     val shownLegTitle = mapLeg?.context?.title
                     MapSectionHeaderRow(
-                        title = shownLegTitle ?: profileModel.section?.name ?: "Выбрать участок",
+                        title = profileModel.section?.name?.takeIf { profileModel.sectionRoutePicked }
+                            ?: shownLegTitle ?: profileModel.section?.name ?: "Выбрать участок",
                         onChange = { legCtx?.onSelect() },
                     )
                 }
