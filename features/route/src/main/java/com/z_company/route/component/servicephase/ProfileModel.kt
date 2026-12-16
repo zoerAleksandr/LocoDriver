@@ -911,11 +911,34 @@ internal class ProfileModel(
         names.size >= 2 &&
             LegMatch.fits(s, names.first(), names.last(), legEndPoint(names.first()), legEndPoint(names.last()))
 
-    /** Плечо поезда для выбора участка и переноса ДУ-61: крайние станции по названиям и станции с координатами; null - плеча нет. */
+    /** Плечо поезда для выбора участка и переноса ДУ-61: крайние станции по названиям, станции с координатами и линия маршрута; null - плеча нет. */
     private fun trainLeg(): TrainLeg? {
         val names = restrictionLegNames()
         if (names.size < 2 || names.first().isBlank() || names.last().isBlank()) return null
-        return TrainLeg(names.first(), names.last(), stopPoints)
+        return TrainLeg(names.first(), names.last(), stopPoints, routeLinePoints)
+    }
+
+    /** Станции плеча с карты: смена набора станций сбрасывает линию маршрута - она принадлежала прежнему плечу. */
+    fun updateLegStops(value: List<com.z_company.domain.util.TrainMapStop>) {
+        if (stopPoints == value) return
+        stopPoints = value
+        routeLinePoints = emptyList()
+    }
+
+    /** Линия маршрута плеча по рельсам (построена картой): ещё одна степень проверки участка плеча - по оси, не только по станциям. */
+    private var routeLinePoints: List<Pair<Double, Double>> = emptyList()
+
+    /**
+     * Линия маршрута плеча построена: ресолвер сравнивает её с осями участков - если до линии он не нашёл участка,
+     * пробуем снова сразу (не ждём повтора по таймеру).
+     */
+    fun routeLineBuilt(line: List<Pair<Double, Double>>) {
+        if (routeLinePoints == line) return
+        routeLinePoints = line
+        if (line.size >= 2 && legSectionFailed) {
+            legSectionRetryAtMs = 0
+            ensureLegSection()
+        }
     }
     private var lastFix: GeoFix? = null
     var hasFix by mutableStateOf(false)
@@ -2425,7 +2448,8 @@ internal class ProfileModel(
         syncWarnings()
         announceVoiceAlerts(p, trackMovement(fix, speedKmh, timeMs, receivedAtMs), timeMs)
         // Участок выбран автоматически, а мы вне его оси - возможно, поезд уехал на другой участок: подберём заново.
-        if (manualId == null && activeTrackChoice == null && p?.offRoute == true) autoPick(fix, force = true)
+        // Показ выбранного плеча (legHold) этим не подменяется: «вне оси» - норма для плеча вдали от положения.
+        if (manualId == null && activeTrackChoice == null && !legHold && p?.offRoute == true) autoPick(fix, force = true)
         updateMeasure(fix, p)
     }
 
@@ -2942,6 +2966,17 @@ internal class ProfileModel(
     private fun followLegSection() {
         if (manualId != null) return
         val id = legSectionId
+        // Показ держится выбранным плечом (legHold): участок плеча подставляем сами - автоподбор по положению
+        // вернул бы ближний участок и погасил показ плеча.
+        if (legHold) {
+            if (id != null && autoId != id && sections.any { it.id == id }) {
+                autoId = id
+                motionReversed = null
+                resetMotion()
+                rebuild()
+            }
+            return
+        }
         val fix = lastFix
         if (fix == null) {
             // Положения нет: профиль плеча - профиль участка плеча, обрезанный показом по плечу.
@@ -3026,6 +3061,20 @@ internal class ProfileModel(
             }
             if (manualId != null || live != null || names != legStopNames()) return@launch
             if (v == null) {
+                // Частичный профиль: весь путь по графу не нашёлся, но непрерывная часть линии плеча лежит на оси
+                // одного участка (первая часть «красноярск — дивногорск» - голова «Красноярск — Уяр — Иланская») -
+                // из этого диапазона собирается виртуальный профиль (16.12.2026, по слову владельца).
+                val partial = try {
+                    buildPartialVirtualLeg(names, stopPoints)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (partial != null) {
+                    if (manualId == null && live == null && names == legStopNames()) showVirtualLeg(key, partial)
+                    return@launch
+                }
                 val coverage = withContext(Dispatchers.Default) { repo.routeCoverage(names.map(String::trim)) }
                 if (coverage != null && manualId == null && live == null && names == legStopNames()) {
                     partialLegPreview = names to coverage
@@ -3033,6 +3082,54 @@ internal class ProfileModel(
                 return@launch
             }
             showVirtualLeg(key, v)
+        }
+    }
+
+    /** Сколько участков можно скачать для частичного профиля плеча за прогон. */
+    private val PARTIAL_LEG_MAX_LOADS = 4
+
+    /**
+     * Частичный виртуальный профиль плеча: на весь путь графа не нашлось, но части линии плеча лежат на осях участков
+     * справочника - [PartialLegProfile] собирает профиль на всю длину плеча: покрытое - данные участков, остальное -
+     * серые зоны. Кандидаты - участки с профилем, чей габарит накрывает хотя бы одну станцию плеча. null - покрытой
+     * части нет (меньше двух станций плеча подряд нигде).
+     */
+    private suspend fun buildPartialVirtualLeg(
+        names: List<String>,
+        stops: List<com.z_company.domain.util.TrainMapStop>,
+    ): VirtualLeg? {
+        if (stops.size < 2 || repo.deviceRejected || repo.rateLimited) return null
+        val summaries = runCatching { repo.summaries(refresh = false) }.getOrNull().orEmpty()
+            .ifEmpty { runCatching { repo.summaries() }.getOrNull().orEmpty() }
+            .filter { it.hasProfile }
+        val byBox = summaries.filter { s ->
+            s.box?.let { b -> stops.any { b.distanceM(it.latitude, it.longitude) <= com.z_company.domain.track.LegSection.BOX_MARGIN_M } } == true
+        }
+        if (byBox.isEmpty()) return null
+        val leg = com.z_company.domain.track.TrainLeg(
+            names.firstOrNull().orEmpty(), names.lastOrNull().orEmpty(),
+            stops.map { com.z_company.domain.util.TrainMapStop(it.name, it.latitude, it.longitude) },
+        )
+        return withContext(Dispatchers.Default) {
+            val owners = ArrayList<com.z_company.domain.track.SectionProfile>()
+            var loads = 0
+            for (s in com.z_company.domain.track.LegSection.freshestFirst(byBox)) {
+                if (repo.deviceRejected || repo.rateLimited) break
+                val section = runCatching { repo.cached(s.id) }.getOrNull()
+                    ?: (if (loads < PARTIAL_LEG_MAX_LOADS) {
+                        loads++
+                        runCatching { repo.section(s.id, refresh = false) }.getOrNull()
+                    } else null)
+                    ?: continue
+                if (com.z_company.domain.track.LegSection.coverageRuns(section, leg).isNotEmpty()) {
+                    owners += section
+                }
+            }
+            if (owners.isEmpty()) return@withContext null
+            val profile = com.z_company.domain.track.PartialLegProfile.compose(
+                leg, owners, name = "Плечо: ${names.firstOrNull()} — ${names.lastOrNull()}",
+            ) ?: return@withContext null
+            VirtualLeg(profile, owners.associate { it.id to (it.updatedAt ?: 0L) })
         }
     }
 
@@ -3815,7 +3912,7 @@ internal fun rememberProfileModel(
         }
     }
     model.stopNames = remember(stops) { stops.map { it.name }.filter { it.isNotBlank() } }
-    model.stopPoints = stops
+    model.updateLegStops(stops)
     // Концы плеча по названиям есть даже у плеча без геоданных (координат станций нет - stopNames пуст).
     model.legEnds = remember(legEnds) { legEnds?.takeIf { it.first.isNotBlank() && it.second.isNotBlank() } }
     // Участок, выбранный на перегоне с несколькими участками (без плеча): на карте без поезда его передаёт открывший карту экран,

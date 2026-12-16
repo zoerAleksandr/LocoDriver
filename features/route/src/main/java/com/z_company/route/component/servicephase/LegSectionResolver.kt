@@ -47,9 +47,12 @@ class LegSectionResolver(
             .ifEmpty { runCatching { repo.summaries() }.getOrNull().orEmpty() }
         val candidates = LegSection.candidates(summaries, leg)
         val freshest = LegSection.freshestFirst(candidates)
-        // Участок, совпадающий с плечом, точнее любого содержащего - идёт первым.
-        val exact = LegSection.exact(candidates, leg)
-        val order = if (exact == null) freshest else listOf(exact) + freshest.filter { it.id != exact.id }
+        // Участок, совпадающий с плечом по концам, точнее любого содержащего - идёт первым. Ищется по ВСЕМУ списку:
+        // точка прибытия плеча могла определиться в справочнике в другом месте («челябинск» - станция в 10 км от
+        // концевой «Челябинск-Главный» участка «Златоуст — Челябинск») и габарит её не накрывает - кандидатом
+        // участок не становится, а совпадение по концам остаётся верным.
+        val exact = LegSection.exact(summaries, leg)
+        val order = (if (exact == null) emptyList() else listOf(exact)) + freshest.filter { it.id != exact?.id }
         val scored = ArrayList<Pair<SectionProfile, LegFit>>()
         var loads = 0
         var failures = 0
@@ -61,7 +64,9 @@ class LegSectionResolver(
             }
             val section = found ?: continue
             val fit = LegSection.fit(section, leg)
-            if (fit.ends == LegFit.EndFit.NONE) continue
+            // Совпадающий по концам принимается и без геометрической сверки: линия маршрута та же, а крайняя точка
+            // плеча может стоять у соседней станции (см. выше).
+            if (fit.ends == LegFit.EndFit.NONE && c !== exact) continue
             scored += section to fit
             // Идём от самого свежего: первое полное совпадение и есть самый свежий подходящий участок.
             if (fit.complete || c === exact) break

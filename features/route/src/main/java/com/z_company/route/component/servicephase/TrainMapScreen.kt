@@ -1002,6 +1002,13 @@ internal fun TrainMapScreen(
         }
         // Станции плеча и остановки по треку точками; подписи — только те, что помещаются на текущем зуме
         // (LabelPlacer: не перекрывают точки и друг друга, в приоритете крайние и «впереди»).
+        // Линия маршрута плеча ушла в модель: ресолвер участка плеча сверяет её с осями участков справочника
+        // («смотреть не только на станции, но и на ось», 16.12.2026) - точек-станций бывает мало или они в других местах.
+        LaunchedEffect(railState) {
+            val line = (railState as? ServicePhaseAutoFillViewModel.RailLineResult.Ok)?.line ?: return@LaunchedEffect
+            val forStops = lineForCurrentStops(line) ?: return@LaunchedEffect
+            if (!sectionAsRoute) profileModel.routeLineBuilt(forStops)
+        }
         val stopsState = remember { StopRefreshState() }
         fun refreshStopSources(cause: Int = REFRESH_DATA) {
             val m = map ?: return
