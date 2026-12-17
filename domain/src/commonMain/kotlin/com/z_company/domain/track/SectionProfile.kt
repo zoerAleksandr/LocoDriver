@@ -133,32 +133,20 @@ data class KmPosition(val km: Int, val picket: Int, val plusM: Int) {
 }
 
 object KmMarks {
-    /** Небольшая поправка соседней отметки — уточнение шкалы, а не смена нумерации. Как на сервере. */
-    private const val REFINE_TOLERANCE_KM = 0.5
+    /** Отметка задаёт начало отсчёта. Один километр оси всегда равен 1000 м пути. */
+    internal fun direction(mark: KmMark): Double = if (mark.dir == -1) -1.0 else 1.0
 
-    internal fun slope(current: KmMark, next: KmMark?): Double {
-        val direction = if (current.dir == 0) 1 else current.dir
-        if (current.strict) return direction.toDouble()
-        if (next == null || next.km <= current.km || (if (next.dir == 0) 1 else next.dir) != direction) return direction.toDouble()
-        val span = next.km - current.km
-        val delta = next.kmAbs - current.kmAbs
-        val expected = direction * span
-        return if (delta * direction > 0 && kotlin.math.abs(delta - expected) < REFINE_TOLERANCE_KM) delta / span
-        else direction.toDouble()
-    }
-
-    /** Километровая координата в месте [relKm] оси; между близкими уточнениями интерполируется без разрыва. */
     fun toAbs(marks: List<KmMark>, relKm: Double): Double? {
         if (marks.isEmpty()) return null
         val sorted = marks.sortedBy { it.km }
         for (i in sorted.indices.reversed()) {
             val current = sorted[i]
             if (current.km <= relKm + 1e-9) {
-                return current.kmAbs + slope(current, sorted.getOrNull(i + 1)) * (relKm - current.km)
+                return current.kmAbs + direction(current) * (relKm - current.km)
             }
         }
         val first = sorted[0]
-        return first.kmAbs + (if (first.dir == 0) 1 else first.dir) * (relKm - first.km)
+        return first.kmAbs + direction(first) * (relKm - first.km)
     }
 
     /** Место на оси по километровой координате (первое совпадение по ходу участка); null - не найдено. */
@@ -167,8 +155,7 @@ object KmMarks {
         val sorted = marks.sortedBy { it.km }
         for (allowBeforeStart in listOf(false, true)) {
             for ((i, m) in sorted.withIndex()) {
-                val rate = if (i == 0 && allowBeforeStart) (if (m.dir == 0) 1 else m.dir).toDouble()
-                    else slope(m, sorted.getOrNull(i + 1))
+                val rate = direction(m)
                 val rel = m.km + (absKm - m.kmAbs) / rate
                 val lo = if (i > 0) m.km else if (allowBeforeStart) Double.NEGATIVE_INFINITY else minOf(0.0, m.km)
                 val hi = if (i + 1 < sorted.size) sorted[i + 1].km else Double.POSITIVE_INFINITY
@@ -184,7 +171,7 @@ object KmMarks {
         val sorted = marks.sortedBy { it.km }
         val out = ArrayList<Double>()
         for ((i, m) in sorted.withIndex()) {
-            val rel = m.km + (absKm - m.kmAbs) / slope(m, sorted.getOrNull(i + 1))
+            val rel = m.km + (absKm - m.kmAbs) / direction(m)
             val lo = if (i > 0) m.km else Double.NEGATIVE_INFINITY
             val hi = if (i + 1 < sorted.size) sorted[i + 1].km else Double.POSITIVE_INFINITY
             if (rel >= lo - 1e-9 && rel < hi - 1e-9) out += rel
@@ -412,7 +399,7 @@ object KmGrid {
 
     /**
      * Границы пикетов (каждые 100 м) в окне оси [fromAxis; toAxis] по отметкам километража. Внутри отрезка отметки
-     * тики идут по той же шкале, что toAbs (интерполяция-уточнение между отметками); на смене нумерации ряд
+     * тики идут по той же шкале, что toAbs; на смене нумерации ряд
      * начинается заново. Без отметок — пусто.
      */
     fun ticks(marks: List<KmMark>, fromAxis: Double, toAxis: Double): List<KmTick> {
@@ -425,10 +412,7 @@ object KmGrid {
             val a = maxOf(fromAxis, segFrom)
             val b = minOf(toAxis, segTo)
             if (b < a) continue
-            // Масштаб сегмента — тот же, что в toAbs (slope): на калиброванных отметках (уточнение ±0.5 км)
-            // тики обязаны стоять по интерполированной шкале, иначе линейка расходится с подписями
-            // и на стыках отметок появляются сдвинутые дубли тиков («вставки» между километрами).
-            val rate = KmMarks.slope(m, sorted.getOrNull(i + 1))
+            val rate = KmMarks.direction(m)
             val absA = m.kmAbs + rate * (a - m.km)
             val absB = m.kmAbs + rate * (b - m.km)
             val lo = minOf(absA, absB)
@@ -460,7 +444,7 @@ object KmGrid {
         val ticks = ticks(marks, fromAxis - 0.1, toAxis + 0.1)
         if (ticks.size < 2) return emptyList()
         return ticks.zipWithNext().filter { (a, b) -> b.axisKm > fromAxis && a.axisKm < toAxis }.mapNotNull { (a, b) ->
-            if (b.axisKm - a.axisKm > 0.25) return@mapNotNull null // разрыв нумерации: между границами смена отметки
+            if (abs(b.axisKm - a.axisKm - 0.1) > EPS) return@mapNotNull null // разрыв нумерации: между границами смена отметки
             val mid = KmMarks.toAbs(marks, (a.axisKm + b.axisKm) / 2) ?: return@mapNotNull null
             val km = floor(mid + EPS).toInt()
             val pk = floor((mid - floor(mid)) * 10 + EPS).toInt().coerceIn(0, 9) + 1

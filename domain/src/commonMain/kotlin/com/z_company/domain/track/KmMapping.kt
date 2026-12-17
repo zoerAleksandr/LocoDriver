@@ -244,9 +244,8 @@ object Picket {
 }
 
 /**
- * Нумерация: ось (км от начала) -> путейский км. Слой отдельный от геометрии. Якоря `[geoKm, realKm]` кусочно-линейны; допускается
- * убывающая нумерация (наклон < 0). [breaks] (geoKm) делят ось на независимые куски, у каждого свои якоря; в куске < 2 якорей -
- * сдвиг по одному якорю, без якорей - identity (по оси). За крайними якорями куска - экстраполяция наклоном крайнего отрезка.
+ * Каждая опора [geoKm, realKm] действует от своего положения до следующей.
+ * Направление задаёт порядок номеров. В пределах [breaks] шаг равен 1000 м на километр.
  * [reversed] - «на каком конце участка км больше»: km(конца куска) - km(x), без смены геометрии.
  */
 class RailKmMap(
@@ -260,9 +259,9 @@ class RailKmMap(
     fun at(geoKm: Double): Double {
         val (start, end) = piece(geoKm)
         val local = pieceAnchors(start, end)
-        val base = interpolate(local, geoKm)
+        val base = numberAt(local, geoKm)
         if (!reversed) return base
-        return interpolate(local, end) - base
+        return numberAt(local, end) - base
     }
 
     private fun piece(x: Double): Pair<Double, Double> {
@@ -277,34 +276,23 @@ class RailKmMap(
     private fun pieceAnchors(start: Double, end: Double): List<Pair<Double, Double>> =
         sorted.filter { it.first >= start - 1e-9 && it.first < end - 1e-9 }
 
-    private fun interpolate(a: List<Pair<Double, Double>>, x: Double): Double {
-        val xx = if (x.isInfinite()) (a.lastOrNull()?.first ?: 0.0) else x
-        if (a.isEmpty()) return xx
-        if (a.size == 1) return a[0].second + (xx - a[0].first)
-        var i = 0
-        while (i < a.size - 2 && xx > a[i + 1].first) i++
-        val (g1, r1) = a[i]
-        val (g2, r2) = a[i + 1]
-        return r1 + (xx - g1) / (g2 - g1 + 1e-9) * (r2 - r1)
+    private fun numberAt(anchors: List<Pair<Double, Double>>, position: Double): Double {
+        val x = if (position.isInfinite()) anchors.lastOrNull()?.first ?: 0.0 else position
+        if (anchors.isEmpty()) return x
+        val i = anchors.indexOfLast { it.first <= x + 1e-9 }.coerceAtLeast(0)
+        val (axis, number) = anchors[i]
+        val next = anchors.getOrNull(i + 1)
+        val descending = if (next != null) next.second < number else i > 0 && number < anchors[i - 1].second
+        return number + (if (descending) axis - x else x - axis)
     }
 }
 
-/**
- * Пользовательская калибровка: аддитивная кусочно-линейная поправка Δ(geo) = realKm_i - base(geo_i) по якорям `[geoKm, realKm]`.
- * За крайними якорями поправка константна (без экстраполяции наклона). Хранится отдельно от базовой нумерации.
- */
+/** Поправка постоянна до следующей опоры, до первой используется её значение. */
 class KmCalibration(private val base: RailKmMap, anchors: List<Pair<Double, Double>>) {
     private val pts = anchors.sortedBy { it.first }.map { (g, r) -> g to (r - base.at(g)) }
 
     fun delta(geoKm: Double): Double {
-        if (pts.isEmpty()) return 0.0
-        if (geoKm <= pts.first().first) return pts.first().second
-        if (geoKm >= pts.last().first) return pts.last().second
-        var i = 0
-        while (i < pts.size - 2 && geoKm > pts[i + 1].first) i++
-        val (g1, d1) = pts[i]
-        val (g2, d2) = pts[i + 1]
-        return d1 + (geoKm - g1) / (g2 - g1 + 1e-9) * (d2 - d1)
+        return (pts.lastOrNull { it.first <= geoKm + 1e-9 } ?: pts.firstOrNull())?.second ?: 0.0
     }
 
     fun at(geoKm: Double): Double = base.at(geoKm) + delta(geoKm)

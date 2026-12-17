@@ -30,6 +30,19 @@ class SectionProfileTest {
     }
 
     @Test
+    fun zlatoust_cabinet_marks_use_unit_step_and_keep_both_repeated_addresses() {
+        // Опоры опубликованного участка Златоуст — Челябинск; на второй начало новой цепочки (−150 м).
+        val marks = listOf(KmMark(72.6, 2014.45, 1), KmMark(75.1, 2016.8, 1))
+        near(2015.7, KmMarks.toAbs(marks, 73.85))
+        near(2016.949, KmMarks.toAbs(marks, 75.099))
+        near(2016.8, KmMarks.toAbs(marks, 75.1))
+        val repeated = KmMarks.candidates(marks, 2016.85)
+        assertEquals(2, repeated.size)
+        near(75.0, repeated[0])
+        near(75.15, repeated[1])
+    }
+
+    @Test
     fun marks_before_first_continue_backwards() {
         val marks = listOf(KmMark(2.0, 50.0, 1))
         near(49.0, KmMarks.toAbs(marks, 1.0))
@@ -44,20 +57,12 @@ class SectionProfileTest {
     }
 
     @Test
-    fun small_anchor_refinements_do_not_leave_unknown_kilometres() {
-        // Реальные отметки Вязьма—Смоленск: шаг оси 4,371 км, шаг километража 4,514 км.
-        // Старая обратная формула теряла последние 143 м перед каждой следующей отметкой.
-        val marks = listOf(
-            KmMark(90.686, 335.357, 1), KmMark(95.057, 339.871, 1),
-            KmMark(99.429, 344.386, 1), KmMark(103.8, 348.9, 1),
-        )
-        for (abs in listOf(339.8, 341.4, 348.0, 348.8)) {
-            val rel = KmMarks.toRel(marks, abs)
-            assertNotNull(rel, "не найден $abs км")
-            near(abs, KmMarks.toAbs(marks, rel), 1e-6)
-            assertTrue(rel in 90.686..103.8)
-        }
-        assertTrue(KmMarks.candidates(marks, 348.8).isNotEmpty())
+    fun small_jump_does_not_change_distance_or_fill_missing_numbers() {
+        val marks = listOf(KmMark(90.686, 335.357), KmMark(95.057, 339.871))
+        near(339.727, KmMarks.toAbs(marks, 95.056))
+        assertNull(KmMarks.toRel(marks, 339.8))
+        assertTrue(KmMarks.candidates(marks, 339.8).isEmpty())
+        near(95.057, KmMarks.toRel(marks, 339.871))
     }
 
     @Test

@@ -100,7 +100,7 @@ class KmMappingTest {
     fun numberingAnchorsDecreasingBreaksReverseAndCalibration() {
         val m = RailKmMap(listOf(0.0 to 10.0, 10.0 to 20.0))
         assertEquals(15.0, m.at(5.0), 1e-6)
-        assertEquals(25.0, m.at(15.0), 1e-6) // экстраполяция наклоном крайнего отрезка
+        assertEquals(25.0, m.at(15.0), 1e-6) // продолжение от последней опоры
         val dec = RailKmMap(listOf(0.0 to 47.45, 39.6 to 7.85))
         assertEquals(27.65, dec.at(19.8), 1e-3)
         // breaks: разрыв нумерации 7.85 -> 1632.2, куски независимы
@@ -117,7 +117,11 @@ class KmMappingTest {
         assertEquals(1.0, cal.delta(100.0), 1e-6)
         assertEquals(16.0, cal.at(5.0), 1e-6)
         val cal2 = KmCalibration(m, listOf(2.0 to 12.0, 8.0 to 20.0)) // Δ 0 -> 2
-        assertEquals(1.0, cal2.delta(5.0), 1e-6)
+        assertEquals(0.0, cal2.delta(5.0), 1e-6)
+        assertEquals(2.0, cal2.delta(8.0), 1e-6)
+        val offset = RailKmMap(listOf(0.0 to 10.0, 10.0 to 20.4))
+        assertEquals(19.9, offset.at(9.9), 1e-6)
+        assertEquals(20.5, offset.at(10.1), 1e-6)
     }
 
     // --- Трекер на синтетических треках ---
