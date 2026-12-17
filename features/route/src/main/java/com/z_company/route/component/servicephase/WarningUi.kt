@@ -54,32 +54,58 @@ import com.z_company.domain.track.RestrictionReport
 import java.util.UUID
 
 /** Станция или перегон участка, из которого создаётся предупреждение; [startKm]/[endKm] - км оси (у станции равны). */
-private class WarningPlace(val title: String, val startKm: Double, val endKm: Double, val isStation: Boolean)
+internal class WarningPlace(val title: String, val startKm: Double, val endKm: Double, val isStation: Boolean)
 
 private class WarningDraft(val section: SectionProfile, val reversed: Boolean, val place: WarningPlace)
 
 /**
- * Места ДУ-61 для участка: станции плеча поезда (полный список с координатами; на участке часть станций может отсутствовать) и перегоны
- * между соседними, в порядке движения; берутся те, что лежат на оси участка ([TrackWarnings.stationKm]). Плеча нет или на оси нет ни одной
- * его станции - станции самого участка по ходу движения.
+ * Места ДУ-61 по показанной оси. Станции маршрута карты дополняют справочник участка, только если
+ * их можно привязать к этой оси. Ось задаёт порядок в обоих направлениях, не порядок старого плеча.
  */
-private fun warningPlaces(section: SectionProfile, reversed: Boolean, legStops: List<com.z_company.domain.util.TrainMapStop>): List<WarningPlace> {
-    val out = ArrayList<WarningPlace>()
-    val onAxis = legStops.mapNotNull { st -> TrackWarnings.stationKm(section, st.name, legStops)?.let { st.name to it } }
-    if (onAxis.isNotEmpty()) {
-        onAxis.forEachIndexed { i, (name, km) ->
-            out += WarningPlace(name, km, km, true)
-            onAxis.getOrNull(i + 1)?.let { (n2, km2) -> out += WarningPlace("$name — $n2", minOf(km, km2), maxOf(km, km2), false) }
+internal fun warningPlaces(
+    section: SectionProfile,
+    reversed: Boolean,
+    routeStops: List<com.z_company.domain.util.TrainMapStop>,
+    sectionPicked: Boolean = false,
+): List<WarningPlace> {
+    val axisStops = section.stations.filter { it.name.isNotBlank() && it.km.isFinite() && it.km in 0.0..section.lengthKm }
+    fun same(a: String, b: String) = com.z_company.domain.track.SectionPicker.sameStation(a, b)
+    val mapStops = routeStops.mapNotNull { stop ->
+        if (stop.name.isBlank() || !stop.latitude.isFinite() || !stop.longitude.isFinite()) return@mapNotNull null
+        val km = axisStops.firstOrNull { same(it.name, stop.name) }?.km
+            ?: TrackWarnings.stationKm(section, stop.name, listOf(stop))
+            ?: return@mapNotNull null
+        if (!km.isFinite() || km !in 0.0..section.lengthKm) return@mapNotNull null
+        stop.name to km
+    }
+    val bounds = if (!sectionPicked && mapStops.size >= 2 &&
+        same(mapStops.first().first, routeStops.first().name) &&
+        same(mapStops.last().first, routeStops.last().name)
+    ) {
+        val lo = mapStops.minOf { it.second }
+        val hi = mapStops.maxOf { it.second }
+        (lo..hi).takeIf { hi > lo }
+    } else null
+    val stations = axisStops.filter { bounds == null || it.km in bounds }
+        .map { it.name to it.km }.toMutableList()
+    mapStops.forEach { stop ->
+        if (stations.none { same(it.first, stop.first) }) stations.add(stop)
+    }
+    val ordered = stations.sortedBy { it.second }.let { if (reversed) it.asReversed() else it }
+    return buildList {
+        ordered.forEachIndexed { index, (name, km) ->
+            add(WarningPlace(name, km, km, true))
+            ordered.getOrNull(index + 1)?.let { (nextName, nextKm) ->
+                if (kotlin.math.abs(km - nextKm) > 1e-6) {
+                    add(WarningPlace("$name — $nextName", minOf(km, nextKm), maxOf(km, nextKm), false))
+                }
+            }
         }
-        return out
     }
-    val st = section.stations.sortedBy { it.km }.let { if (reversed) it.asReversed() else it }
-    st.forEachIndexed { i, s ->
-        out += WarningPlace(s.name, s.km, s.km, true)
-        st.getOrNull(i + 1)?.let { n -> out += WarningPlace("${s.name} — ${n.name}", minOf(s.km, n.km), maxOf(s.km, n.km), false) }
-    }
-    return out
 }
+
+internal fun profileAllowsLegDetermination(sectionPicked: Boolean, places: List<WarningPlace>): Boolean =
+    !sectionPicked && places.isEmpty()
 
 private fun kmText(section: SectionProfile, w: TrackWarning): String {
     val a = w.startAbsKm
@@ -151,7 +177,13 @@ private fun Chip(text: String, on: Boolean, onClick: () -> Unit) {
  * удалением); выбор места открывает форму, после «Сохранить» возвращаемся к списку, «Готово» закрывает.
  */
 @Composable
-internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss: () -> Unit, leg: LegContext? = null) {
+internal fun WarningsDialog(
+    model: ProfileModel,
+    onVoice: () -> Unit,
+    onDismiss: () -> Unit,
+    leg: LegContext? = null,
+    mapRouteStops: List<com.z_company.domain.util.TrainMapStop> = emptyList(),
+) {
     var draft by remember { mutableStateOf<WarningDraft?>(null) }
     val live = model.live
     val section = live?.section ?: draft?.section ?: run { onDismiss(); return }
@@ -159,7 +191,8 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
     // Плечо = выбранному участку («участок = плечо», 17.12.2026, по слову владельца: «показывать то же плечо, что
     // и на участке выбран - станции уже определены, больше данных не нужно»): без плеча поезда/карты строка плеча
     // показывает сам участок. Своё выбранное плечо показывается как раньше; «Сменить» открывает тот же выбор.
-    val shownLeg = if (leg?.title != null) leg else leg?.let { ctx ->
+    val sectionPicked = model.sectionRoutePicked
+    val shownLeg = if (leg?.title != null && !sectionPicked) leg else leg?.let { ctx ->
         LegContext(
             title = section.name, phase = null, country = ctx.country,
             onSelect = ctx.onSelect, onUpdate = ctx.onUpdate, onAddNames = ctx.onAddNames,
@@ -172,6 +205,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
     var toRemove by remember { mutableStateOf<RestrictionPass?>(null) }
     var editingOther by remember { mutableStateOf<RestrictionPass?>(null) }
     var toForget by remember { mutableStateOf<TrackWarning?>(null) }
+    var editingPast by remember(section.id) { mutableStateOf<TrackWarning?>(null) }
     val zone = remember { java.util.TimeZone.getDefault().id }
     val order = remember(model.stopPoints) { model.stopPoints.map { it.name }.filter { it.isNotBlank() } }
     val active = sortRestrictions(model.displayedRestrictions, order)
@@ -183,8 +217,12 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
     val checkedNow = pastChecked.filter { it in pastIds }.toSet()
     val placements by rememberPlacements(active, model.stopPoints)
     var added by remember { mutableStateOf(0) }
-    val legStops = model.stopPoints
-    val allPlaces = remember(section, reversed, legStops) { warningPlaces(section, reversed, legStops) }
+    val routeStops = mapRouteStops.ifEmpty { if (sectionPicked) emptyList() else model.stopPoints }
+    val allPlaces = remember(section, reversed, routeStops, sectionPicked) {
+        warningPlaces(section, reversed, routeStops, sectionPicked)
+    }
+    // Если места уже есть на загруженной оси, подпись старого плеча не должна требовать повторного определения.
+    val allowLegDetermination = profileAllowsLegDetermination(sectionPicked, allPlaces)
     val posKm = model.position?.takeIf { !it.offRoute }?.kmAxis
     // Единая фильтрация для любого показа (участок выбран или «по факту», 17.12.2026): пройденные места не
     // предлагаются - по позиции на оси; позиции нет (слабый GPS) - показать всё, фильтровать нечем.
@@ -230,7 +268,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
                 }
             }
             // Плечо поезда: то же, что в «Поезде» и «Ограничениях поезда» (выбор плеча, пометка «проверено на карте», кнопка «Определить»).
-            if (shownLeg != null) LegBlock(shownLeg)
+            if (shownLeg != null) LegBlock(shownLeg, allowDetermination = allowLegDetermination)
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (active.isNotEmpty()) {
                     item { SmallCaps(if (model.train == null) "ДЕЙСТВУЮЩИЕ НА УЧАСТКЕ" else "ДЕЙСТВУЮЩИЕ — общий список поезда") }
@@ -270,9 +308,17 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
                             pastChecked = emptySet()
                         },
                         onForget = { id -> toForget = past.firstOrNull { it.id == id } },
+                        onEdit = { id -> editingPast = model.pastWarningForEdit(id) },
                     )
                 }
             }
+        }
+        editingPast?.let { original ->
+            PastWarningEditSheet(
+                original = original, stops = routeStops, loadOwner = model::pastWarningSection,
+                onSave = { updated -> model.savePastWarning(original, updated).also { if (it == null) editingPast = null } },
+                onDismiss = { editingPast = null },
+            )
         }
         val currentDraft = draft
         if (currentDraft != null) {
@@ -296,6 +342,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
                 },
                 onOther = null,
                 onClose = { showWhere = false },
+                allowLegDetermination = allowLegDetermination,
             )
         }
         toRemove?.let { e ->
@@ -417,6 +464,9 @@ internal fun WarningOfferDialog(model: ProfileModel) {
     val section = model.section
     if (offer.isEmpty() || section == null) return
     var checked by remember(section.id) { mutableStateOf(offer.map { it.id }.toSet()) }
+    val offeredIds = offer.map { it.id }.toSet()
+    val checkedNow = checked.intersect(offeredIds)
+    var editingPast by remember(section.id) { mutableStateOf<TrackWarning?>(null) }
     Dialog(onDismissRequest = { model.answerOffer(emptySet()) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         WarningPanel(widthFraction = 0.9f, fill = false) {
             Text("ДУ-61 на участке", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
@@ -428,7 +478,7 @@ internal fun WarningOfferDialog(model: ProfileModel) {
                 items(offer, key = { it.id }) { w ->
                     Row(
                         modifier = Modifier.fillMaxWidth().background(Pst.surface, RoundedCornerShape(12.dp))
-                            .clickable { checked = if (w.id in checked) checked - w.id else checked + w.id }
+                            .clickable(onClickLabel = "Редактировать предупреждение") { editingPast = model.pastWarningForEdit(w.id) }
                             .padding(end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -437,14 +487,23 @@ internal fun WarningOfferDialog(model: ProfileModel) {
                             Text(w.label, style = Pst.sans.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold), color = Pst.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${w.place} · ${kmText(section, w)}", style = Pst.sans.copy(fontSize = 11.sp), color = Pst.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        PastWarningEditButton { editingPast = model.pastWarningForEdit(w.id) }
                     }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
                 PstButton("Не нужны", { model.answerOffer(emptySet()) }, kind = PstButtonKind.TEXT, height = 40.dp, fontSize = 14)
-                PstButton("Применить", { model.answerOffer(checked) }, kind = PstButtonKind.FILLED, height = 40.dp, fontSize = 14)
+                PstButton("Применить", { model.answerOffer(checkedNow) }, kind = PstButtonKind.FILLED,
+                    enabled = checkedNow.isNotEmpty(), height = 40.dp, fontSize = 14)
             }
         }
+    }
+    editingPast?.let { original ->
+        PastWarningEditSheet(
+            original = original, stops = model.stopPoints, loadOwner = model::pastWarningSection,
+            onSave = { updated -> model.savePastWarning(original, updated).also { if (it == null) editingPast = null } },
+            onDismiss = { editingPast = null },
+        )
     }
 }
 

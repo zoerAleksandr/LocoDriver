@@ -127,6 +127,7 @@ internal fun TrainRestrictionsScreen(
     val order = remember(stops, legFrom, legTo) { stops.map { it.name }.filter { it.isNotBlank() }.ifEmpty { listOfNotNull(legFrom, legTo) } }
     val warningStore = remember { TrackWarningStore(context.applicationContext) }
     var pastAll by remember { mutableStateOf(emptyList<TrackWarning>()) }
+    var editingPast by remember(trainId, leg.endNames) { mutableStateOf<TrackWarning?>(null) }
     LaunchedEffect(trainId, legSelected, leg.endNames) {
         pastAll = leg.endNames?.takeIf { legSelected }?.let { (from, to) ->
             withContext(Dispatchers.Default) { warningStore.loadEvery(from, to) }
@@ -234,6 +235,7 @@ internal fun TrainRestrictionsScreen(
                         onToggleHidden = past.toggle,
                         onToggle = { id -> pastChecked = if (id in pastChecked) pastChecked - id else pastChecked + id },
                         onSelectAll = { pastChecked = pastCandidates.map { it.warningId }.toSet() },
+                        onEdit = { id -> editingPast = pastAll.firstOrNull { it.id == id } },
                         onClear = { pastChecked = emptySet() },
                         onApply = {
                             val chosen = pastAll.filter { it.id in pastChecked }
@@ -277,6 +279,23 @@ internal fun TrainRestrictionsScreen(
       }
     }
 
+    editingPast?.let { original ->
+        PastWarningEditSheet(
+            original = original, stops = stops,
+            loadOwner = { id -> withContext(Dispatchers.IO) { profiles.cached(id) } },
+            onSave = { updated ->
+                if (!withContext(Dispatchers.IO) { warningStore.replacePast(original, updated) }) {
+                    return@PastWarningEditSheet "Запись изменилась или недоступна. Откройте её заново."
+                }
+                pastAll = pastAll.map { if (it.id == original.id && it.sectionId == original.sectionId) updated else it }
+                // Если место перестало относиться к данному плечу, не дать применить скрытую строку.
+                if (!LegWarnings.matches(updated.place, order)) pastChecked = pastChecked - original.id
+                editingPast = null
+                null
+            },
+            onDismiss = { editingPast = null },
+        )
+    }
     editing?.let { e ->
         val section by produceState<SectionProfile?>(null, e.warningId, e.sectionId) {
             if (e.trackLabel != null) value = withContext(Dispatchers.Default) { profiles.cached(e.sectionId) }
@@ -338,7 +357,7 @@ internal class PastRow(val id: String, val place: String, val limit: String?, va
 
 /**
  * Прошлые ограничения плеча/участка - один и тот же блок на обоих экранах ДУ-61: заголовок с «Скрыть/Показать», строки
- * (`RestrictionItem`) с чекбоксами, внизу «Выбрать все», «Отменить» (снять выбор) и «Добавить выбранные (N)».
+ * (`RestrictionItem`) с чекбоксами и редактированием, внизу действия с выбранными.
  * [onForget] - свайп «убрать из прошлых» (есть только в ДУ-61 на карте).
  */
 @Composable
@@ -352,6 +371,7 @@ internal fun PastRestrictionsBlock(
     onSelectAll: () -> Unit,
     onClear: () -> Unit,
     onApply: () -> Unit,
+    onEdit: (String) -> Unit,
     onForget: ((String) -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -362,7 +382,7 @@ internal fun PastRestrictionsBlock(
         )
         if (hidden) return@Column
         Text(
-            "Отметьте действующие и добавьте их в журнал поезда.",
+            "Нажмите на запись, чтобы исправить её. Галочками отметьте те, которые нужно применить.",
             style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
         )
         rows.forEach { r ->
@@ -371,17 +391,18 @@ internal fun PastRestrictionsBlock(
                     place = r.place, limit = r.limit, exceeded = false, kmText = r.kmText, boldTitle = r.boldTitle,
                     modifier = m,
                     leading = { androidx.compose.material3.Checkbox(checked = r.id in checked, onCheckedChange = { onToggle(r.id) }) },
+                    trailing = { PastWarningEditButton { onEdit(r.id) } },
                 )
             }
             if (onForget != null) {
                 com.z_company.route.component.SwipeToRevealDelete(
                     modifier = Modifier.fillMaxWidth(),
                     onDeleteClick = { onForget(r.id) },
-                    onContentClick = { onToggle(r.id) },
+                    onContentClick = { onEdit(r.id) },
                     backgroundVerticalPadding = 0.dp,
                     itemKey = r.id,
                 ) { _ -> item(Modifier) }
-            } else item(Modifier.clickable { onToggle(r.id) })
+            } else item(Modifier.clickable(onClickLabel = "Редактировать предупреждение") { onEdit(r.id) })
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PstButton("Выбрать все", onSelectAll, kind = PstButtonKind.TONAL, enabled = checked.size < rows.size, height = 40.dp, fontSize = 14, modifier = Modifier.weight(1f))
@@ -430,6 +451,7 @@ internal fun RestrictionItem(
     boldTitle: String?,
     modifier: Modifier = Modifier,
     leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
     extra: @Composable () -> Unit = {},
 ) {
     Row(
@@ -453,6 +475,7 @@ internal fun RestrictionItem(
             if (boldTitle != null) Text(boldTitle, style = Pst.sans.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold), color = Pst.text)
             extra()
         }
+        trailing?.invoke()
     }
 }
 
@@ -478,7 +501,7 @@ private fun RestrictionAddHost(
     val profiles: SectionProfileRepository = koinInject()
     val legSections: LegSectionResolver = koinInject()
     val hasLeg = legFrom != null && legTo != null
-    val places = remember(stops, legFrom, legTo) { legPlaces(stops, legFrom, legTo) }
+    val places = remember(stops, legFrom, legTo, leg.phase) { legPlaces(stops, legFrom, legTo, leg.phase) }
     if (step is RestrictionAddStep.Form) {
         val place = step.place
         val t = trains.firstOrNull { it.id == trainId }
@@ -551,7 +574,7 @@ private fun RestrictionAddHost(
     WhereSheet(
         leg = leg,
         places = places.map { WhereItem(it, isStation = " — " !in it) },
-        hint = if (leg.phase?.isMapVerified == false) {
+        hint = if (shouldOfferLegDetermination(leg.phase)) {
             "Плечо не проверено на карте, поэтому станций между крайними в списке нет. Ограничение всё равно можно добавить: выберите станцию или перегон " +
                 "из списка либо «Другое место». Нажмите «Определить», чтобы подобрать станции плеча."
         } else "Выберите станцию или перегон. Когда профиль пути загрузится на карте, ограничение появится на нём.",
@@ -752,9 +775,20 @@ internal fun RestrictionPass.withWarning(w: TrackWarning, nowMs: Long): Restrict
     )
 }
 
-/** Места ДУ-61 по плечу: станции (с промежуточными) и перегоны между соседними; нет станций с координатами - концы плеча. */
-private fun legPlaces(stops: List<TrainMapStop>, legFrom: String?, legTo: String?): List<String> {
-    val names = stops.map { it.name }.filter { it.isNotBlank() }.ifEmpty { listOfNotNull(legFrom, legTo) }
+/** Журнал поезда показывает также сохранённые станции без координат; привязка проверяется отдельно. */
+internal fun legPlaces(
+    stops: List<TrainMapStop>,
+    legFrom: String?,
+    legTo: String?,
+    phase: com.z_company.domain.entities.setting.ServicePhase? = null,
+): List<String> {
+    val mapNames = stops.map { it.name }.filter { it.isNotBlank() }
+    val savedNames = phase?.takeIf {
+        legFrom != null && legTo != null &&
+            SectionPicker.sameStation(legFrom, it.departureStation) && SectionPicker.sameStation(legTo, it.arrivalStation)
+    }?.let { listOf(it.departureStation) + it.intermediateStations.map { st -> st.name }.filter(String::isNotBlank) + it.arrivalStation }
+    val names = if (!savedNames.isNullOrEmpty() && savedNames.size >= mapNames.size) savedNames
+        else mapNames.ifEmpty { listOfNotNull(legFrom, legTo) }
     if (names.isEmpty()) return emptyList()
     return buildList {
         names.forEachIndexed { i, n ->
@@ -780,6 +814,7 @@ internal fun WhereSheet(
     onPick: (Int) -> Unit,
     onOther: (() -> Unit)?,
     onClose: () -> Unit,
+    allowLegDetermination: Boolean = true,
 ) {
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onClose,
@@ -791,7 +826,7 @@ internal fun WhereSheet(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("Где действует", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
-            if (leg != null) LegBlock(leg)
+            if (leg != null) LegBlock(leg, allowDetermination = allowLegDetermination)
             Text(hint, style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted)
             LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 480.dp).separateSheetFromScroll(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(places.size) { i ->

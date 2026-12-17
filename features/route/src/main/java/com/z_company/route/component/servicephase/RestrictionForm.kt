@@ -56,6 +56,8 @@ internal fun RestrictionFormSheet(
     hint: String? = null,
     trackOptions: RestrictionTrackOptions? = null,
     checkingTracks: Boolean = false,
+    titleOverride: String? = null,
+    preserveExistingKmWhenUntouched: Boolean = false,
     onSave: suspend (TrackWarning) -> String?,
     onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -101,6 +103,12 @@ internal fun RestrictionFormSheet(
             // конец не указан или совпал с началом - предупреждение действует на одном пикете (100 м)
             bAbs = TrackWarnings.absKm(k2, p2).let { if (noEnd || it == aAbs) aAbs + 0.1 else it }
         }
+        if (preserveExistingKmWhenUntouched && existing != null &&
+            startKm.text == sk && startPk.text == sp && endKm.text == ek && endPk.text == ep
+        ) {
+            aAbs = existing.startAbsKm
+            bAbs = existing.endAbsKm
+        }
         val speedV = speed.text.trim().toIntOrNull()
         if (type == WarningType.SPEED && (speedV == null || speedV !in 1..200)) { error = "Введите ограничение скорости, км/ч."; return }
         if (type == WarningType.OTHER && note.text.isBlank()) { error = "Напишите примечание."; return }
@@ -136,7 +144,7 @@ internal fun RestrictionFormSheet(
                 .verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(if (existing != null) "ДУ-61: предупреждение" else "ДУ-61: новое предупреждение", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+            Text(titleOverride ?: if (existing != null) "ДУ-61: предупреждение" else "ДУ-61: новое предупреждение", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
             androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 WarningType.values().forEach { t -> RestrictionChip(t.title, type == t) { type = t; error = null } }
             }

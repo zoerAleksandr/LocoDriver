@@ -83,6 +83,23 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
     /** Заменить предупреждение [w] во всех ключах его участка (плечо/направление) - правка из «Ограничений поезда». */
     fun updateEverywhere(w: TrackWarning) = mutateEverywhere(w.sectionId) { list -> list.map { if (it.id == w.id) w else it } }
 
+    /** Правит шаблон истории в исходных ключах, не меняя активность и не создавая новую запись. */
+    fun replacePast(original: TrackWarning, updated: TrackWarning): Boolean = synchronized(prefs) {
+        if (original.id != updated.id || original.sectionId != updated.sectionId) return@synchronized false
+        runCatching {
+            val owners = prefs.all.keys.filter { it == original.sectionId || it.startsWith("${original.sectionId}|") }
+                .map { key -> key to load(key, original.sectionId) }
+                .filter { (_, entries) -> entries.any { it.id == original.id } }
+            if (owners.isEmpty() || owners.none { (_, entries) -> original in entries }) return@synchronized false
+            val change = prefs.edit()
+            owners.forEach { (key, entries) ->
+                val replaced = entries.map { if (it.id == original.id) updated else it }
+                change.putString(key, JSONArray(replaced.map(::toJson)).toString())
+            }
+            change.commit()
+        }.getOrDefault(false)
+    }
+
     /** Убрать предупреждение [id] участка [sectionId] из всех ключей. */
     fun removeEverywhere(sectionId: String, id: String) = mutateEverywhere(sectionId) { list -> list.filter { it.id != id } }
 

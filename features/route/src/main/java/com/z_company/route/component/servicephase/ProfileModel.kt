@@ -1609,6 +1609,21 @@ internal class ProfileModel(
         }
     }
 
+    /** Источник прошлой записи, до её переноса на ось показываемого участка. */
+    fun pastWarningForEdit(id: String): TrackWarning? =
+        history.firstOrNull { it.id == id }?.takeUnless { isWarningActive(id) }
+
+    suspend fun pastWarningSection(id: String): SectionProfile? =
+        trackBase()?.takeIf { it.id == id } ?: warningSection(id) ?: repo.cached(id)
+
+    suspend fun savePastWarning(original: TrackWarning, updated: TrackWarning): String? {
+        val store = warningStore ?: return "История предупреждений недоступна."
+        if (isWarningActive(original.id)) return "Предупреждение уже действует. Откройте его в списке действующих."
+        if (!warningStorage { store.replacePast(original, updated) }) return "Запись изменилась или недоступна. Откройте её заново."
+        reloadWarningHistory()
+        return null
+    }
+
     /** Стереть прошлое ограничение из истории - везде, где оно хранится (на показываемом участке и на соседних участках плеча). */
     fun forgetPast(id: String) {
         val stored = history.filter { it.id == id }.map { it.sectionId }.distinct()
@@ -2623,9 +2638,9 @@ internal class ProfileModel(
         return true
     }
 
-    suspend fun refreshSectionVersions() {
+    suspend fun refreshSectionVersions(force: Boolean = false) {
         if (needLogin) return
-        val fresh = withContext(Dispatchers.Default) { repo.summaries(refresh = true) }
+        val fresh = withContext(Dispatchers.Default) { repo.summaries(refresh = true, forceRefresh = force) }
         if (fresh.isNotEmpty() || summaries.isEmpty()) summaries = fresh
     }
 

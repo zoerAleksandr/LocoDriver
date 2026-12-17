@@ -3,6 +3,7 @@ package com.z_company.repository.remote_rest
 import com.z_company.core.ResultState
 import com.z_company.domain.entities.MonthOfYear
 import com.z_company.domain.entities.setting.NightTime
+import com.z_company.domain.entities.setting.PermanentLoco
 import com.z_company.domain.entities.setting.ServicePhase
 import com.z_company.domain.entities.setting.UserSettings
 import com.z_company.domain.entities.setting.removeServicePhase
@@ -134,6 +135,7 @@ class ServicePhaseSettingsSyncTest {
         override fun setStations(stations: List<String>) = success()
         override fun setLocomotiveSeriesList(locomotiveSeries: List<String>) = success()
         override fun setShowBreak(value: Boolean) = success()
+        override fun setPermanentLocos(list: List<PermanentLoco>) = success()
 
         private fun success(): Flow<ResultState<Unit>> = flowOf(ResultState.Success(Unit))
     }

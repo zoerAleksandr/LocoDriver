@@ -1424,6 +1424,7 @@ internal fun ProfileFullScreen(
     planZone: String = "GMT+3",
     onSavePlan: ((com.z_company.domain.util.ArrivalPlanData) -> Unit)? = null,
     onCancelPlan: (() -> Unit)? = null,
+    mapRouteStops: List<com.z_company.domain.util.TrainMapStop> = emptyList(),
 ) {
     val openAccount = com.z_company.route.navigation.LocalOpenAccountProfile.current
     val onLogin = openAccount?.let { open -> { onDismiss(); open() } }
@@ -1434,9 +1435,13 @@ internal fun ProfileFullScreen(
     val refreshableProfileId = model.refreshableProfileId
     LaunchedEffect(model, refreshableProfileId) {
         if (refreshableProfileId == null) return@LaunchedEffect
+        // Открытие профиля пути — сразу спросить сервер, мимо пятиминутного гейта списка участков: «Обновить
+        // участок» появляется и для закэшированного показанного участка, не только для скачанных (17.12.2026,
+        // по слову владельца). Дальше — обычный опрос раз в минуту.
+        model.refreshSectionVersions(force = true)
         while (true) {
-            model.refreshSectionVersions()
             kotlinx.coroutines.delay(60_000)
+            model.refreshSectionVersions()
         }
     }
     LaunchedEffect(downloadState.message) {
@@ -1872,7 +1877,10 @@ internal fun ProfileFullScreen(
     }
     if (showPicker) SectionPickerDialog(model, onDismiss = { showPicker = false }, onLogin = onLogin)
     else OfflineSectionDownloadDialogs(downloadViewModel)
-    if (showWarnings) WarningsDialog(model, onVoice = { showVoice = true }, onDismiss = { showWarnings = false }, leg = leg)
+    if (showWarnings) WarningsDialog(
+        model, onVoice = { showVoice = true }, onDismiss = { showWarnings = false },
+        leg = leg, mapRouteStops = mapRouteStops,
+    )
     if (showVoice) WarningVoiceDialog(model, onDismiss = { showVoice = false })
     if (showVoiceAlerts) VoiceAlertsScreen(onDismiss = { showVoiceAlerts = false })
     WarningEditDialog(model)
@@ -1900,7 +1908,11 @@ private fun ProfileWarningsPanel(
                 shadowElevation = 2.dp,
             ) {
                 val position = model.position?.takeIf { it.locked && !it.offRoute }
-                val rows = if (position == null) emptyList() else {
+                // «Через сколько» известно только с положением; без него — весь список ограничений без дальности
+                // (17.12.2026, по слову владельца: «раз не знаем, где находимся»), сообщение о определении — над списком.
+                val rows: List<Pair<ResolvedWarning, Double?>> = if (position == null) {
+                    model.activeWarnings.map { it to null }
+                } else {
                     val dir = model.travelAxisDir
                     val completed = model.trainRestrictions.asSequence()
                         .filter { it.status == RestrictionStatus.DONE }.map { it.warningId }.toSet()
@@ -1940,6 +1952,9 @@ private fun ProfileWarningsPanel(
                         }
                         Text(message, style = detailStyle, color = Pst.textMuted)
                     } else {
+                        if (position == null) {
+                            Text("Положение на участке определяется…", style = detailStyle, color = Pst.textMuted)
+                        }
                         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(rows, key = { it.first.warning.id }) { (item, distance) ->
                                 val warning = item.warning
@@ -1955,8 +1970,10 @@ private fun ProfileWarningsPanel(
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(warning.title, modifier = Modifier.weight(1f),
                                             style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
-                                        Text("через ${speedChangeDistance(distance / 1000)}",
-                                            style = detailStyle, color = Pst.textMuted, maxLines = 1)
+                                        if (distance != null) {
+                                            Text("через ${speedChangeDistance(distance / 1000)}",
+                                                style = detailStyle, color = Pst.textMuted, maxLines = 1)
+                                        }
                                     }
                                     val place = restrictionPlaceWithTrack(warning.place, warning.trackLabel)
                                     val location = listOfNotNull(warningKmRange(item).takeIf(String::isNotBlank), place.takeIf(String::isNotBlank))

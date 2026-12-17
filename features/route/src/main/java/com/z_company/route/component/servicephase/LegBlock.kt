@@ -62,13 +62,19 @@ internal class LegContext(
     val picker: LegPicker? = null,
 )
 
-/** Строка плеча + пометка «проверено на карте» или кнопка «Определить» (расстояние, координаты и промежуточные станции одной кнопкой). */
+/** Для выбора места ДУ-61 нужны станции, не повторная проверка измеренного расстояния плеча. */
+internal fun shouldOfferLegDetermination(phase: ServicePhase?, allowDetermination: Boolean = true): Boolean =
+    allowDetermination && phase?.isStationsDetermined == false
+
+/** Строка плеча, отметка проверки или предложение определить ещё неизвестные станции. */
 @Composable
-internal fun LegBlock(ctx: LegContext, modifier: Modifier = Modifier) {
+internal fun LegBlock(ctx: LegContext, modifier: Modifier = Modifier, allowDetermination: Boolean = true) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LegRow(title = ctx.title, onSelectLeg = ctx.onSelect)
         val phase = ctx.phase
-        if (ctx.title != null && phase != null) LegDetermineRow(ctx, phase)
+        if (ctx.title != null && phase != null &&
+            (phase.isMapVerified || shouldOfferLegDetermination(phase, allowDetermination))
+        ) LegDetermineRow(ctx, phase)
     }
 }
 

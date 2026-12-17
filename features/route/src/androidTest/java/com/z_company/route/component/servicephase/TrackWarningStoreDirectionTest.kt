@@ -33,6 +33,30 @@ class TrackWarningStoreDirectionTest {
         assertEquals(emptyList<TrackWarning>(), store.loadEvery("Beta", "Gamma"))
     }
 
+    @Test
+    fun replacingPastUpdatesOriginalHistoryWithoutActivationOrNewEntries() {
+        val store = TrackWarningStore(MemPrefs())
+        val original = warning("same-id", "original", "Alpha — Beta")
+        val unrelated = warning("same-id", "other", "Gamma — Delta")
+        val forward = "original|+|alpha>beta"
+        val copies = "original|-|beta>alpha"
+        store.save(forward, listOf(original))
+        store.save(copies, listOf(original))
+        store.save("other|+|gamma>delta", listOf(unrelated))
+        store.setMapActive(forward, "a-different-warning", true)
+
+        val edited = original.copy(speedKmh = 55, note = "уточнено")
+        assertEquals(true, store.replacePast(original, edited))
+        assertEquals(listOf(edited), store.load(forward, "original"))
+        assertEquals(listOf(edited), store.load(copies, "original"))
+        assertEquals(listOf(edited), store.loadEvery("Alpha", "Beta"))
+        assertEquals(listOf(unrelated), store.loadAll("other"))
+        assertEquals(setOf("a-different-warning"), store.mapActiveIds(forward))
+        assertEquals(emptySet<String>(), store.mapActiveIds(copies))
+        assertEquals(false, store.replacePast(original, original.copy(speedKmh = 42)))
+        assertEquals(false, store.replacePast(edited, edited.copy(sectionId = "other")))
+    }
+
     private fun warning(id: String, sectionId: String, place: String) = TrackWarning(
         id = id,
         sectionId = sectionId,

@@ -70,7 +70,7 @@ internal fun MapSectionPickerSheet(
         dragHandle = { PstGrabber() },
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            PstSheetHeader(title = "Участок на карте", onClose = onDismiss, subtitle = "Маршрут, станции и профиль — по выбранному участку")
+            PstSheetHeader(title = "Выберите участок", onClose = onDismiss)
             LazyColumn(
                 modifier = Modifier
                     .weight(1f, fill = false)

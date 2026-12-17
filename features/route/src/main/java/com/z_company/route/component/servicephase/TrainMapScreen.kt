@@ -1066,8 +1066,22 @@ internal fun TrainMapScreen(
             legStationsFilledFor.value = legStationsFilledFor.value + phase.id
             val current = legCtx?.phase
             if (!found.isNullOrEmpty() && current?.id == phase.id && current.intermediateStations.isEmpty()) {
-                ctx.picker?.save(phase.copy(intermediateStations = found), false)
+                // Станции найдены по построенной линии — плечо «измерено по карте»: карточка «Плечо не проверено…
+                // Определить» в ДУ-61 не появляется (17.12.2026, по слову владельца: «он же уже определён при выборе»).
+                ctx.picker?.save(LegDetermination.withSignature(phase.copy(intermediateStations = found)), false)
             }
+        }
+        // Подпись «измерено по карте», устаревшая от автозаполнения станций (филл до 17.12.2026 подпись не пересчитывал):
+        // в сохранённой подписи те же расстояние и крайние станции — промежуточные дописаны поверх измеренного плеча.
+        // Пересчитываем подпись на месте, без сети и без линии маршрута (работает и когда показан участок, держащий
+        // плечо): карточка «Плечо не проверено… Определить» в ДУ-61 не появляется.
+        LaunchedEffect(legCtx?.phase) {
+            val ctx = legCtx ?: return@LaunchedEffect
+            val phase = ctx.phase ?: return@LaunchedEffect
+            if (viewOnly || phase.intermediateStations.isEmpty() || phase.isMapVerified || !phase.isStationsDetermined) return@LaunchedEffect
+            val old = phase.measuredSignature ?: return@LaunchedEffect
+            if (old != phase.copy(intermediateStations = emptyList()).measuredSignatureFor(phase.distance)) return@LaunchedEffect
+            ctx.picker?.save(LegDetermination.withSignature(phase), false)
         }
         // Готовность показа для лоадинга (17.12.2026, по слову владельца: «когда он скроется - всё готово»):
         // участок найден (или его точно нет / показываем плечо), станции определены (не идёт ни определение крайних,
@@ -2545,6 +2559,7 @@ internal fun TrainMapScreen(
             if (showVoiceSettings) VoiceAlertsScreen(onDismiss = { showVoiceSettings = false })
             if (showProfileFull) ProfileFullScreen(
                 profileModel, onDismiss = { showProfileFull = false }, leg = legCtx, gnss = gnssNow,
+                mapRouteStops = stops,
                 speedKmh = if (!viewOnly && liveFreshTop) liveSpeed else null,
                 speedReady = profileSpeedReady,
                 // Цель в профиле пути (15.12.2026): те же данные, что на карте, — просмотр и правка в двух местах.

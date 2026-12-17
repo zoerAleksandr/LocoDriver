@@ -258,6 +258,20 @@ class SectionProfileRepositoryTest {
     }
 
     @Test
+    fun forced_summary_refresh_bypasses_the_five_minute_gate() = runBlocking {
+        val api = ProfileApi()
+        val repo = SectionProfileRepository(api, MemProfileCache())
+        repo.summaries()
+        api.updatedAt = 2000.0
+
+        // Индекс только что загружен - обычный refresh пятиминутным гейтом сервер не спрашивает.
+        assertEquals(1000L, repo.summaries(refresh = true).first { it.id == "s1" }.updatedAt)
+        // Открытие профиля пути спрашивает список принудительно: правка автора участка видна сразу.
+        assertEquals(2000L, repo.summaries(refresh = true, forceRefresh = true).first { it.id == "s1" }.updatedAt)
+        assertEquals(2, api.sectionsCalls)
+    }
+
+    @Test
     fun downloads_once_then_uses_cache_until_updatedAt_changes() = runBlocking {
         val api = ProfileApi()
         val cache = MemProfileCache()

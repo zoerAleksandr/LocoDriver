@@ -120,9 +120,14 @@ class SectionProfileRepository(
     /** Когда последний раз успешно обновляли список: чаще [INDEX_REFRESH_MIN] сервер за ним не спрашиваем (открытие/закрытие экрана). */
     private var indexFetchedAt: kotlin.time.TimeMark? = null
 
-    /** Список опубликованных участков. [refresh] - спросить сервер; ошибка сети - молча кэш (или пусто). */
-    suspend fun summaries(refresh: Boolean = true): List<SectionSummary> =
-        loadIndex(refresh).map {
+    /**
+     * Список опубликованных участков. [refresh] - спросить сервер; ошибка сети - молча кэш (или пусто).
+     * [forceRefresh] - спросить и вопреки пятиминутному гейту [INDEX_REFRESH_MIN]: открытие профиля пути должно
+     * сразу видеть правки автора участка, чтобы предложить «Обновить участок» закэшированному показанному
+     * (17.12.2026, по слову владельца: предлагать обновление не только скачанным).
+     */
+    suspend fun summaries(refresh: Boolean = true, forceRefresh: Boolean = false): List<SectionSummary> =
+        loadIndex(refresh, forceRefresh).map {
             SectionSummary(
                 it.id, it.name, it.fromStation, it.toStation, it.lengthKm, it.elementsCount > 0, it.updatedAt.toLong(),
                 SectionBox.of(it.bbox),
@@ -476,8 +481,8 @@ class SectionProfileRepository(
      * Запрос к серверу - ВНЕ замка и с таймаутом: при слабой сети он раньше держал замок десятки секунд, и всё, что читает
      * кэш ([cached], [section], [sectionsNear]), ждало сеть - профиль не появлялся, хотя лежал на диске.
      */
-    private suspend fun loadIndex(refresh: Boolean): List<AdvisorSectionSummaryDto> {
-        if (refresh && !indexFresh()) {
+    private suspend fun loadIndex(refresh: Boolean, forceRefresh: Boolean = false): List<AdvisorSectionSummaryDto> {
+        if (refresh && (forceRefresh || !indexFresh())) {
             val fresh = withTimeoutOrNull(INDEX_TIMEOUT_MS) { runCatching { api.sections() }.getOrNull() }
             if (fresh != null) return lock.withLock { storeIndexLocked(fresh); fresh }
         }

@@ -69,18 +69,18 @@ class Du61TrackSelectionTest {
             model.toggleDirection()
             assertNull(model.inventoryView)
             assertEquals(0, model.section?.brakeTests?.size)
-            assertNull(model.sectionWithUpdate)
+            assertEquals(emptySet<String>(), model.sectionsWithUpdate.keys)
 
             api.ready = true
             api.updatedAt = 2.0
             api.brakeTests = listOf(AdvisorBrakeTestDto(4.0, label = "Проба", direction = "reverse"))
             repo.syncAll(downloadedIds = emptySet())
-            model.refreshSectionVersions()
-            assertEquals(SECTION_ID, model.sectionWithUpdate)
+            model.refreshSectionVersions(force = true)
+            assertEquals(setOf(SECTION_ID), model.sectionsWithUpdate.keys)
             assertEquals(OfflineDownloadResult.OK, repo.refreshSection(SECTION_ID, { true }, {}))
             model.reloadCachedSection(SECTION_ID)
 
-            assertNull(model.sectionWithUpdate)
+            assertEquals(emptySet<String>(), model.sectionsWithUpdate.keys)
             assertEquals(SECTION_ID, model.manualId)
             assertEquals(true, model.live?.reversed)
             assertEquals(listOf("III", "IV"), model.inventoryView?.labels)
