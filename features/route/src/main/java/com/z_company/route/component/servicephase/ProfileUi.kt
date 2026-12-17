@@ -171,6 +171,19 @@ private const val RATE_LIMITED_TEXT = "Сервер временно огран�
 
 private fun emptyText(model: ProfileModel): String = emptyBase(model)
 
+@Composable
+private fun ProfileLoginButton(onClick: () -> Unit) {
+    PstButton(
+        text = "Войти в аккаунт",
+        onClick = onClick,
+        kind = PstButtonKind.TONAL,
+        height = 48.dp,
+        fontSize = 14,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+    )
+}
+
+
 private fun emptyBase(model: ProfileModel): String = when (model.emptyReason) {
     ProfileEmpty.LOADING -> "Загружаем профили участков…"
     ProfileEmpty.LOAD_FAILED -> model.chooseError.orEmpty()
@@ -180,7 +193,7 @@ private fun emptyBase(model: ProfileModel): String = when (model.emptyReason) {
         else if (model.rateLimited) RATE_LIMITED_TEXT
         else if (model.emptyReason == ProfileEmpty.NO_SECTIONS) "Профили участков не загружены. Проверьте интернет — после загрузки профиль появится."
         else "Для этого места профиль пока не собран. Данные профиля собираются — скоро он появится."
-    ProfileEmpty.NEED_LOGIN -> "Профиль пути доступен после входа в аккаунт. Войдите в приложение (Профиль) — участки загрузятся."
+    ProfileEmpty.NEED_LOGIN -> "Войдите, чтобы загрузить профиль пути."
     ProfileEmpty.OFF_RAILS -> "Вы находитесь вне путей."
     ProfileEmpty.CHOOSE_SECTION -> "На этом перегоне несколько участков. Выберите, какой показать."
     ProfileEmpty.NO_DATA -> "Для участка «${model.section?.name.orEmpty()}» данные профиля собираются. Скоро профиль появится."
@@ -622,6 +635,7 @@ internal fun ProfileStrip(
     /** На перегоне несколько участков, а плеча нет: нажатие на полосу открывает выбор участка; null - выбрать на этом экране нечем. */
     onChooseSection: (() -> Unit)? = null,
 ) {
+    val openAccount = com.z_company.route.navigation.LocalOpenAccountProfile.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -675,7 +689,9 @@ internal fun ProfileStrip(
                     chooseSection -> "На этом перегоне несколько участков. Нажмите, чтобы выбрать, какой показать."
                     else -> emptyText(model)
                 }
-                Text(message, style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 15.sp), color = Pst.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                if (reason == ProfileEmpty.NEED_LOGIN && openAccount != null) {
+                    ProfileLoginButton(openAccount)
+                } else Text(message, style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 15.sp), color = Pst.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     modifier = if (reason == ProfileEmpty.TRACK_UNAVAILABLE) Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(6.dp)).padding(4.dp) else Modifier)
             }
         }
@@ -750,7 +766,6 @@ internal fun ProfileChart(
     }
     val line = elevation?.takeIf { it.points.size >= 2 } ?: return
     val pos = model.position
-    val measurer = rememberTextMeasurer()
     val density = LocalDensity.current.density
     val ink = Pst.text
     val muted = Pst.textMuted
@@ -855,6 +870,8 @@ internal fun ProfileChart(
         )
     }
     val edgeFade = if (detailed) Modifier.fadeProfileEdges() else Modifier
+    MapHudTypography {
+    val measurer = rememberTextMeasurer()
     BoxWithConstraints(modifier) {
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
@@ -1319,6 +1336,7 @@ internal fun ProfileChart(
             ProfileNoteMarkers(anchors, w, h, onOpenNote, Modifier.matchParentSize())
         }
     }
+    }
     selectedBrakeTest?.let { brakeTest ->
         val distances = brakeTest.stoppingDistances
             .filter { it.speedKmh > 0 && it.distanceM > 0 }
@@ -1400,6 +1418,8 @@ internal fun ProfileFullScreen(
     onSavePlan: ((com.z_company.domain.util.ArrivalPlanData) -> Unit)? = null,
     onCancelPlan: (() -> Unit)? = null,
 ) {
+    val openAccount = com.z_company.route.navigation.LocalOpenAccountProfile.current
+    val onLogin = openAccount?.let { open -> { onDismiss(); open() } }
     var showPicker by rememberSaveable { mutableStateOf(false) }
     val downloadViewModel: OfflineSectionsViewModel = koinViewModel()
     val downloadState by downloadViewModel.state.collectAsState()
@@ -1426,6 +1446,7 @@ internal fun ProfileFullScreen(
     var showVoice by rememberSaveable { mutableStateOf(false) }
     var showVoiceAlerts by rememberSaveable { mutableStateOf(false) }
     var showSpeedHint by remember { mutableStateOf(false) }
+    var showLegMismatch by rememberSaveable { mutableStateOf(false) }
     var showDistance by rememberSaveable { mutableStateOf(false) }
     var showStopwatch by rememberSaveable { mutableStateOf(false) }
     val section = model.live?.section
@@ -1517,6 +1538,7 @@ internal fun ProfileFullScreen(
             model.toggleDirection()
         }
         Column(modifier = Modifier.fillMaxSize().background(Pst.bg).statusBarsPadding().navigationBarsPadding().imePadding()) {
+            MapHudTypography {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1611,13 +1633,27 @@ internal fun ProfileFullScreen(
             }
             val updates = model.sectionsWithUpdate
             val refreshing = refreshableProfileId != null && downloadState.refreshingProfileId == refreshableProfileId
-            if (gnss != null || updates.isNotEmpty() || refreshing || model.viewingBaseWhileChoosingTrack) {
+            if (model.fitsLeg == false || gnss != null || updates.isNotEmpty() || refreshing || model.viewingBaseWhileChoosingTrack) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     gnss?.let { com.z_company.route.autorecord.GnssBadChip(it) }
+                    if (model.fitsLeg == false) {
+                        Text(
+                            text = "Не по плечу · Подробнее",
+                            style = Pst.sans.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                            color = Pst.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Pst.warning)
+                                .clickable(role = Role.Button, onClickLabel = "Почему участок не совпадает с плечом") { showLegMismatch = true }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                    }
                     if (updates.isNotEmpty() || refreshing) {
                         PstButton(
                             text = if (model.refreshableSectionId != null) "Обновить участок" else "Обновить профиль",
@@ -1641,14 +1677,6 @@ internal fun ProfileFullScreen(
                     }
                 }
             }
-            if (model.fitsLeg == false) {
-                Text(
-                    text = "Этот участок не совпадает с плечом поезда. Выберите другой или оставьте, если едете не по плечу.",
-                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 15.sp),
-                    color = Pst.text,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).fillMaxWidth()
-                        .background(Pst.warning, RoundedCornerShape(12.dp)).padding(8.dp),
-                )
             }
             Row(modifier = Modifier.weight(1f).fillMaxWidth().padding(end = 12.dp)) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -1670,7 +1698,7 @@ internal fun ProfileFullScreen(
                             spanKm = newSpan.toFloat()
                         }
                         Column(Modifier.fillMaxSize()) {
-                            if (speedReady) PermanentSpeedChangeStrip(model, window, live)
+                            if (speedReady) MapHudTypography { PermanentSpeedChangeStrip(model, window, live) }
                             ProfileChart(
                                 model, window, detailed = true,
                                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -1704,7 +1732,9 @@ internal fun ProfileFullScreen(
                                 color = Pst.textMuted,
                                 textAlign = TextAlign.Center,
                             )
-                            if (hasTracks && (reason == ProfileEmpty.TRACK_CHOICE || reason == ProfileEmpty.TRACK_UNAVAILABLE)) {
+                            if (reason == ProfileEmpty.NEED_LOGIN && onLogin != null) {
+                                ProfileLoginButton(onLogin)
+                            } else if (hasTracks && (reason == ProfileEmpty.TRACK_CHOICE || reason == ProfileEmpty.TRACK_UNAVAILABLE)) {
                                 PstButton(text = "Выбрать путь", onClick = { togglePanel(ProfileUtilityPanel.TRACKS) }, kind = PstButtonKind.TONAL)
                             } else if (model.summaries.isNotEmpty()) {
                                 PstButton(text = "Выбрать участок", onClick = { showPicker = true }, kind = PstButtonKind.TONAL)
@@ -1765,8 +1795,11 @@ internal fun ProfileFullScreen(
                         modifier = Modifier.align(Alignment.BottomEnd),
                     )
                 }
-                ProfileSpeedPanel(model, speedKmh, chartWindow.takeIf { reason == null }, speedReady, onSpeedHint = { showSpeedHint = true })
+                MapHudTypography {
+                    ProfileSpeedPanel(model, speedKmh, chartWindow.takeIf { reason == null }, speedReady, onSpeedHint = { showSpeedHint = true })
+                }
             }
+            MapHudTypography {
             NowRow(
                 model, live.takeIf { reason == null && chartWindow != null },
                 showCalibrate = showCalibrate, onToggleCalibrate = { togglePanel(ProfileUtilityPanel.CALIBRATION) },
@@ -1786,7 +1819,17 @@ internal fun ProfileFullScreen(
                     onToggleTarget = { showPlanPanel = !showPlanPanel },
                 )
             }
+            }
         }
+    }
+    if (showLegMismatch && model.fitsLeg == false) {
+        AppAlertDialog(
+            onDismissRequest = { showLegMismatch = false },
+            title = "Участок не совпадает с плечом",
+            text = "Выберите другой участок или оставьте текущий, если едете не по плечу.",
+            confirmText = "Понятно",
+            onConfirm = { showLegMismatch = false },
+        )
     }
     if (showSpeedHint) {
         Dialog(onDismissRequest = { showSpeedHint = false }) {
@@ -1820,7 +1863,7 @@ internal fun ProfileFullScreen(
             leg = leg,
         )
     }
-    if (showPicker) SectionPickerDialog(model, onDismiss = { showPicker = false })
+    if (showPicker) SectionPickerDialog(model, onDismiss = { showPicker = false }, onLogin = onLogin)
     else OfflineSectionDownloadDialogs(downloadViewModel)
     if (showWarnings) WarningsDialog(model, onVoice = { showVoice = true }, onDismiss = { showWarnings = false }, leg = leg)
     if (showVoice) WarningVoiceDialog(model, onDismiss = { showVoice = false })
@@ -2149,7 +2192,7 @@ private fun nearestTrackObjectText(model: ProfileModel, live: LiveProfile, posit
 
 /** Список участков: ближайшие по положению сверху (плечо поезда — выше всех), поиск по названию и станциям. */
 @Composable
-internal fun SectionPickerDialog(model: ProfileModel, onDismiss: () -> Unit) {
+internal fun SectionPickerDialog(model: ProfileModel, onDismiss: () -> Unit, onLogin: (() -> Unit)? = null) {
     val downloadViewModel: OfflineSectionsViewModel = koinViewModel()
     val downloadState by downloadViewModel.state.collectAsState()
     OfflineSectionDownloadDialogs(downloadViewModel)
@@ -2203,6 +2246,15 @@ internal fun SectionPickerDialog(model: ProfileModel, onDismiss: () -> Unit) {
             if (sorting) {
                 Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                     androidx.compose.material3.CircularProgressIndicator(color = Pst.accent, modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+                }
+            } else if (model.needLogin && onLogin != null) {
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(emptyText(model), color = Pst.textMuted, textAlign = TextAlign.Center)
+                    ProfileLoginButton { onDismiss(); onLogin() }
                 }
             } else if (rows.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {

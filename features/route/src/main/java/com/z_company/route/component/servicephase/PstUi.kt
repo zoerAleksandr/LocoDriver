@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -50,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,6 +69,19 @@ import com.z_company.core.ui.theme.MonoFont
  *   cta → primary, warning → surfaceContainerHigh, success → surfaceTint,
  *   danger → error, chipBgActive → surfaceDim.
  * ══════════════════════════════════════════════════════════════════════ */
+
+// Keep controls and chart labels legible without letting them cover the map.
+private const val MAP_HUD_MAX_FONT_SCALE = 1.15f
+
+@Composable
+internal fun MapHudTypography(content: @Composable () -> Unit) {
+    val system = LocalDensity.current
+    val hud = remember(system) {
+        if (system.fontScale <= MAP_HUD_MAX_FONT_SCALE) system
+        else Density(system.density, MAP_HUD_MAX_FONT_SCALE)
+    }
+    CompositionLocalProvider(LocalDensity provides hud, content = content)
+}
 
 internal data class PstMapColors(
     val bg: Color, val surface: Color, val text: Color, val textMuted: Color, val textFaint: Color,

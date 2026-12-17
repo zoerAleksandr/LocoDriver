@@ -12,6 +12,9 @@ import com.z_company.route.viewmodel.ProfileViewModel
 import com.z_company.route.viewmodel.PullToSyncViewModel
 import com.z_company.route.viewmodel.TrashViewModel
 
+/** Открывает штатный экран аккаунта из вложенных экранов, включая карту и профиль пути. */
+val LocalOpenAccountProfile = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+
 @Composable
 fun ProfileDestination(
     router: Router

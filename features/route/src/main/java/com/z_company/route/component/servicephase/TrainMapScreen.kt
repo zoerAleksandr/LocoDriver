@@ -2105,6 +2105,13 @@ internal fun TrainMapScreen(
                 },
             )
 
+            // Текущая скорость (живая точка записи, иначе последняя точка трека).
+            val lastPoint = track?.points?.lastOrNull()
+            val liveFresh = liveSpeed != null && nowMs - liveAtMs < 15_000
+            val speedNow: Double? = if (viewOnly) null else if (liveFresh) liveSpeed else lastPoint?.speedKmh
+            val zone = track?.zone ?: displayZone
+
+            MapHudTypography {
             Row(
                 modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 12.dp, end = 12.dp, top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2129,7 +2136,7 @@ internal fun TrainMapScreen(
                     )
                     if (locationDenied) {
                         Text(
-                            text = "Нет доступа к местоположению",
+                            text = "Нет доступа к GPS",
                             style = Pst.sans.copy(fontSize = 12.sp),
                             color = Pst.textMuted,
                             maxLines = 1,
@@ -2164,12 +2171,6 @@ internal fun TrainMapScreen(
                         .padding(start = 12.dp, end = 12.dp, top = 64.dp),
                 )
             }
-
-            // Текущая скорость (живая точка записи, иначе последняя точка трека) и карточка выбранного (§6.9).
-            val lastPoint = track?.points?.lastOrNull()
-            val liveFresh = liveSpeed != null && nowMs - liveAtMs < 15_000
-            val speedNow: Double? = if (viewOnly) null else if (liveFresh) liveSpeed else lastPoint?.speedKmh
-            val zone = track?.zone ?: displayZone
 
             // Правый верхний угол (16.12.2026, по слову владельца): компактный блок скорости из профиля пути -
             // фактическая, допустимая, категория и смена впереди, на высоте индикатора GPS левой колонки, - а под ним
@@ -2428,6 +2429,7 @@ internal fun TrainMapScreen(
                 }
             }
 
+            }
             // Нижняя область: блок «История поездки» и полоса профиля пути (полоса скорости убрана 16.12.2026:
             // текущая и допустимая скорость - компактный блок в правом верхнем углу, график - кнопкой «Просмотр»).
             val stripH = mapStripHeight(maxHeight)
@@ -2462,6 +2464,7 @@ internal fun TrainMapScreen(
             // Полоса профиля пути - самый нижний блок карты; над ней «История поездки» (высоты считает чип «План прибытия»).
             val bottomStackH = (if (profileVisible) stripH else chipSlotH) +
                 (if (showHistoryBlock) 48.dp + 8.dp else 0.dp)
+            MapHudTypography {
             Column(
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(0.dp),
@@ -2497,6 +2500,7 @@ internal fun TrainMapScreen(
                 }
             }
 
+            }
             if (mapHintsOpen && !viewOnly) {
                 BackHandler { mapHintsOpen = false; onboardingHints.markShown(com.z_company.domain.onboarding.HintId.MAP_FIRST_OPEN) }
                 MapHintsOverlay(

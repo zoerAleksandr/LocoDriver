@@ -363,14 +363,18 @@ fun LocoDriverApp(
                         }
                     },
                 ) { paddingValues ->
-                    NavHost(
-                        navController = navController,
-                        startDestination = HomeFeature.route,
-                        modifier = Modifier.padding(paddingValues),
-                        enterTransition = { fadeIn() },
-                        exitTransition = { fadeOut() },
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.z_company.route.navigation.LocalOpenAccountProfile provides appState.router::showProfile,
                     ) {
-                        homeGraph(router = appState.router, onAddRouteClick = onAddRouteClick)
+                        NavHost(
+                            navController = navController,
+                            startDestination = HomeFeature.route,
+                            modifier = Modifier.padding(paddingValues),
+                            enterTransition = { fadeIn() },
+                            exitTransition = { fadeOut() },
+                        ) {
+                            homeGraph(router = appState.router, onAddRouteClick = onAddRouteClick)
+                        }
                     }
                 }
             }
