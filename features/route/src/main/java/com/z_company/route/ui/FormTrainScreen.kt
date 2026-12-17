@@ -29,6 +29,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -126,7 +127,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
@@ -2262,73 +2265,88 @@ private fun TrainBottomAppBar(
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-        // Шесть равных по ширине слотов (weight 1): центры кнопок равноудалены,
-        // большая «+» (самая правая) не нарушает шаг, т.к. центрируется в своём слоте.
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
                 .navigationBarsPadding()
                 .padding(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                TrainBottomIconButton(
-                    modifier = Modifier.width(48.dp),
-                    iconRes = com.z_company.route.R.drawable.ic_couplers_24,
-                    contentDescription = "Добавить вагонника",
-                    active = hasInspector,
-                    onClick = onInspectorClick,
-                )
+            val textMeasurer = rememberTextMeasurer()
+            val labelStyle = trainBottomLabelStyle()
+            val badgeStyle = trainBottomBadgeStyle()
+            val labelWidth = with(LocalDensity.current) {
+                val badgeWidth = if (restrictionsCount > 0) {
+                    val text = trainRestrictionCountLabel(restrictionsCount)
+                    maxOf(16.dp, textMeasurer.measure(text, style = badgeStyle, maxLines = 1).size.width.toDp() + 8.dp) + 4.dp
+                } else {
+                    0.dp
+                }
+                maxOf(
+                    textMeasurer.measure("ДУ-61", style = labelStyle, maxLines = 1).size.width.toDp() + badgeWidth,
+                    textMeasurer.measure("ВУ-45", style = labelStyle, maxLines = 1).size.width.toDp(),
+                ) + 10.dp
             }
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                TrainBottomIconButton(
-                    modifier = Modifier.width(48.dp),
-                    iconRes = com.z_company.route.R.drawable.baseline_tune_24,
-                    contentDescription = "Параметры поезда",
-                    active = hasAssists,
-                    onClick = onAssistsClick,
-                )
-            }
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                TrainBottomIconButton(
-                    modifier = Modifier.width(48.dp).let { m -> if (mapAnchor != null) m.coachAnchor(mapAnchor) else m },
-                    iconRes = com.z_company.route.R.drawable.ic_map_pin_color,
-                    contentDescription = "Карта",
-                    active = false,
-                    onClick = onMapClick,
-                )
-            }
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                TrainBottomTextButton(
-                    modifier = Modifier.let { m -> if (restrictionsAnchor != null) m.coachAnchor(restrictionsAnchor) else m },
-                    label = "ДУ-61",
-                    badgeCount = restrictionsCount,
-                    onClick = onRestrictionsClick,
-                )
-            }
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                TrainBottomTextButton(
-                    modifier = Modifier.let { m -> if (vuAnchor != null) m.coachAnchor(vuAnchor) else m },
-                    label = "ВУ-45",
-                    onClick = onBrakeCertificateClick,
-                )
-            }
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                FilledIconButton(
-                    modifier = Modifier.size(56.dp),
-                    onClick = onAddStationClick,
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiary,
-                        contentColor = MaterialTheme.colorScheme.surface,
-                    ),
-                ) {
-                    Icon(
-                        modifier = Modifier.size(28.dp),
-                        painter = painterResource(com.z_company.route.R.drawable.ic_add_plain_24),
-                        contentDescription = "Добавить станцию",
-                    )
+            // Keep the normal toolbar in one row. Give large system fonts their
+            // full size instead of truncating the labels inside narrow chips.
+            val columns = if (maxWidth / 6 >= maxOf(48.dp, labelWidth)) 6 else 3
+            Column {
+                for (start in 0 until 6 step columns) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        for (action in start until start + columns) {
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                when (action) {
+                                    0 -> TrainBottomIconButton(
+                                        modifier = Modifier.width(48.dp),
+                                        iconRes = com.z_company.route.R.drawable.ic_couplers_24,
+                                        contentDescription = "Добавить вагонника",
+                                        active = hasInspector,
+                                        onClick = onInspectorClick,
+                                    )
+                                    1 -> TrainBottomIconButton(
+                                        modifier = Modifier.width(48.dp),
+                                        iconRes = com.z_company.route.R.drawable.baseline_tune_24,
+                                        contentDescription = "Параметры поезда",
+                                        active = hasAssists,
+                                        onClick = onAssistsClick,
+                                    )
+                                    2 -> TrainBottomIconButton(
+                                        modifier = Modifier.width(48.dp).let { m -> if (mapAnchor != null) m.coachAnchor(mapAnchor) else m },
+                                        iconRes = com.z_company.route.R.drawable.ic_map_pin_color,
+                                        contentDescription = "Карта",
+                                        active = false,
+                                        onClick = onMapClick,
+                                    )
+                                    3 -> TrainBottomTextButton(
+                                        modifier = Modifier.let { m -> if (restrictionsAnchor != null) m.coachAnchor(restrictionsAnchor) else m },
+                                        label = "ДУ-61",
+                                        badgeCount = restrictionsCount,
+                                        onClick = onRestrictionsClick,
+                                    )
+                                    4 -> TrainBottomTextButton(
+                                        modifier = Modifier.let { m -> if (vuAnchor != null) m.coachAnchor(vuAnchor) else m },
+                                        label = "ВУ-45",
+                                        onClick = onBrakeCertificateClick,
+                                    )
+                                    5 -> FilledIconButton(
+                                        modifier = Modifier.size(56.dp),
+                                        onClick = onAddStationClick,
+                                        shape = CircleShape,
+                                        colors = IconButtonDefaults.filledIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.tertiary,
+                                            contentColor = MaterialTheme.colorScheme.surface,
+                                        ),
+                                    ) {
+                                        Icon(
+                                            modifier = Modifier.size(28.dp),
+                                            painter = painterResource(com.z_company.route.R.drawable.ic_add_plain_24),
+                                            contentDescription = "Добавить станцию",
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2364,6 +2382,16 @@ private fun TrainBottomIconButton(
 }
 
 @Composable
+private fun trainBottomLabelStyle() =
+    Pst.sans.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+
+@Composable
+private fun trainBottomBadgeStyle() =
+    Pst.sans.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+
+private fun trainRestrictionCountLabel(count: Int) = if (count > 99) "99+" else count.toString()
+
+@Composable
 private fun TrainBottomTextButton(
     modifier: Modifier,
     label: String,
@@ -2373,34 +2401,32 @@ private fun TrainBottomTextButton(
     val color = Pst.text
     val shape = RoundedCornerShape(10.dp)
     Box(
-        modifier = modifier.width(44.dp).height(48.dp),
+        modifier = modifier
+            .widthIn(min = 48.dp)
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(32.dp)
-                .clip(shape)
+                .widthIn(min = 44.dp)
+                .heightIn(min = 32.dp)
                 .border(1.dp, color, shape)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 2.dp),
-            contentAlignment = Alignment.Center,
+                .padding(horizontal = 5.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = label,
-                style = Pst.sans.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                style = trainBottomLabelStyle(),
                 color = color,
                 maxLines = 1,
             )
-        }
-        if (badgeCount > 0) {
-            Badge(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = (-2).dp, y = 2.dp),
-                containerColor = Color(0xFFf1642e),
-                contentColor = Color.White,
-            ) { Text(if (badgeCount > 99) "99+" else badgeCount.toString()) }
+            if (badgeCount > 0) {
+                Badge(containerColor = Color(0xFFf1642e), contentColor = Color.White) {
+                    Text(trainRestrictionCountLabel(badgeCount), style = trainBottomBadgeStyle(), maxLines = 1)
+                }
+            }
         }
     }
 }
