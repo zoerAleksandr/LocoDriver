@@ -128,6 +128,23 @@ object ArrivalPlan {
         }
     }
 
+    /**
+     * Станции маршрута от его начала (15.12.2026): положение неизвестно или вне линии — расстояния вдоль линии от первой
+     * станции. Так список «время прибытия на каждую» работает и на участке, выбранном для просмотра без GPS-позиции.
+     */
+    fun stopsFromRouteStart(stops: List<TrainMapStop>, line: List<Pair<Double, Double>>?): List<StopAhead> {
+        if (stops.isEmpty()) return emptyList()
+        if (line == null || line.size < 2) {
+            return stops.map { StopAhead(it, PlanTarget(it.latitude, it.longitude, it.name.takeIf { n -> n.isNotBlank() }), 0.0) }
+        }
+        val cum = TrainMapRoute.cumulativeM(line)
+        val base = TrainMapRoute.project(line, cum, stops.first().latitude, stops.first().longitude)?.alongM ?: 0.0
+        return stops.mapNotNull { st ->
+            val p = TrainMapRoute.project(line, cum, st.latitude, st.longitude) ?: return@mapNotNull null
+            StopAhead(st, PlanTarget(p.latitude, p.longitude, st.name.takeIf { n -> n.isNotBlank() }), (p.alongM - base).coerceAtLeast(0.0))
+        }
+    }
+
     /** Станция плеча в списке выбора цели; [distanceM] - расстояние вдоль линии, null - положение не на линии (расстояния нет). */
     data class TargetStop(val target: PlanTarget, val distanceM: Double?)
 

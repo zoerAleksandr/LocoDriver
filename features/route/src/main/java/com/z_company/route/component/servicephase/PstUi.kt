@@ -213,6 +213,9 @@ internal object PstIcons {
     val Swap = strokeIcon("swap", "M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7")
     /** «Замер расстояния»: линейка. */
     val Ruler = strokeIcon("ruler", "M3 17L17 3l4 4L7 21z", "M7 13l2 2M10 10l2 2M13 7l2 2")
+    /** «Цель»: мишень - круг с перекрестием и точкой в центре. */
+    val Target = strokeIcon("target", circle(12f, 12f, 9f), circle(12f, 12f, 5f),
+        "M12 1v4M12 19v4M1 12h4M19 12h4", filledDots = listOf(Triple(12f, 12f, 1.2f)))
     val Train = strokeIcon("train", "M7 17l-2 3m12-3 2 3M8 17h8a3 3 0 0 0 3-3V7a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v7a3 3 0 0 0 3 3zM5 10h14",
         filledDots = listOf(Triple(9f, 14f, 0.9f), Triple(15f, 14f, 0.9f)))
     /** «Предупреждения»: треугольник с восклицательным знаком. */

@@ -32,6 +32,55 @@ class LegSectionTest {
         assertEquals(LegFit.NONE, LegSection.fit(section("d", "Киров — Котлас", "Киров", "Котлас", lat0 = 58.0, lon0 = 49.0), leg))
     }
 
+    @Test fun lineFitWhenMostLegStopsLieOnAxisWhileEndsStandAside() {
+        // Плечо «златоуст — челябинск»: отправление у начала оси, прибытие определилось станцией в ~10 км
+        // за концевой участка, а линия маршрута (станции плеча) лежит на оси - подходит как LINE.
+        val s = section("z", "Златоуст — Челябинск", "Златоуст", "Челябинск-Главный")
+        val kx = FlatMetric.kx(LAT)
+        val lineLeg = TrainLeg(
+            "златоуст", "челябинск",
+            listOf(
+                stop("златоуст", 0.0),                                     // на оси
+                stop("м1", 20.0), stop("м2", 40.0), stop("м3", 60.0), stop("м4", 80.0),
+                TrainMapStop("челябинск", latAt(95.0) + 10_000.0 / FlatMetric.M_PER_DEG_LAT, LON + 10_000.0 / kx),
+            ),
+        )
+        val fit = LegSection.fit(s, lineLeg)
+        assertEquals(LegFit.EndFit.LINE, fit.ends)
+        assertEquals(5, fit.stopsOnAxis)
+        assertFalse(fit.complete)
+    }
+
+    @Test fun lineFitRequiresMoreThanTwoThirdsOfStops() {
+        // Плечо на Дивногорск против оси на Уяр: на оси только общая станция и ещё одна - меньше 2/3, не подходит.
+        val s = section("u", "Красноярск — Уяр — Иланская", "Красноярск", "Иланская")
+        val kx = FlatMetric.kx(LAT)
+        val wrongDirection = TrainLeg(
+            "красноярск", "дивногорск",
+            listOf(
+                stop("красноярск", 0.0),                                   // общий конец
+                stop("ст2", 15.0),                                          // случайно на оси
+                TrainMapStop("ст3", latAt(30.0) + 3_000.0 / FlatMetric.M_PER_DEG_LAT, LON - 3_000.0 / kx),
+                TrainMapStop("дивногорск", latAt(45.0) - 25_000.0 / FlatMetric.M_PER_DEG_LAT, LON - 25_000.0 / kx),
+            ),
+        )
+        assertEquals(LegFit.NONE, LegSection.fit(s, wrongDirection))
+    }
+
+    @Test fun candidatesIncludeSectionCoveringTheRouteLineButNotTheFarEnd() {
+        // Точка прибытия вне габарита участка, но линия плеча (большинство станций) внутри - участок-кандидат.
+        val summaries = listOf(summary("z", "Златоуст — Челябинск", "Златоуст", "Челябинск"))
+        val kx = FlatMetric.kx(LAT)
+        val lineLeg = TrainLeg(
+            "златоуст", "челябинск",
+            listOf(
+                stop("златоуст", 0.0), stop("м1", 20.0), stop("м2", 40.0), stop("м3", 60.0), stop("м4", 80.0),
+                TrainMapStop("челябинск", latAt(95.0) + 10_000.0 / FlatMetric.M_PER_DEG_LAT, LON + 10_000.0 / kx),
+            ),
+        )
+        assertEquals(listOf("z"), LegSection.candidates(summaries, lineLeg).map { it.id })
+    }
+
     @Test fun routeVariantIsCompleteOnlyWhenEveryLegStationLiesOnItsAxis() {
         val variant = section("v", "Лужская — СПбСМ (через Александровскую)", "Лужская", "СПбСМ", detourAt = KOTLY_KM)
         val fit = LegSection.fit(variant, leg)

@@ -27,7 +27,6 @@ import androidx.compose.ui.Modifier
 import android.widget.Toast
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,6 +43,7 @@ import com.z_company.route.component.ShoulderEditBottomSheet
 import com.z_company.route.component.STATION_SEARCH_LIMIT
 import com.z_company.route.viewmodel.AutoFillFailure
 import com.z_company.route.viewmodel.AutoFillState
+import com.z_company.route.viewmodel.PhaseEnd
 import com.z_company.route.viewmodel.ServicePhaseAutoFillViewModel
 import com.z_company.route.viewmodel.message
 import kotlinx.coroutines.CancellationException
@@ -104,11 +104,15 @@ internal fun mapLegContext(
 
 /** Блок плеча наверху карты — вместо блока станций. */
 internal sealed interface MapLegBlock {
-    /** Плечо не выбрано: предложить выбрать. */
-    data object Invite : MapLegBlock
+    /**
+     * Участка нет и по положению он не определится (вне рельсов, положения нет, участков рядом нет): предложить выбрать
+     * вручную — шторкой, из участков рядом и всего справочника. Выбранный участок сам станет маршрутом карты
+     * («участок = плечо», §6.9).
+     */
+    data object InviteSection : MapLegBlock
 
-    /** Станции плеча определяются на карте. */
-    data object Loading : MapLegBlock
+    /** Станции плеча определяются на карте; [step] — шаг конвейера (0–2), подпись под сферой меняется. */
+    data class Loading(val step: Int) : MapLegBlock
 
     /**
      * Плечо выбрано, но его станции на карте не определились; [message] — почему (null — попытки не было или её отменили).
@@ -129,9 +133,10 @@ internal sealed interface MapLegBlock {
 internal class MapLeg internal constructor(
     /** Плечо для экранов под картой: выбор и редактор открывает сама карта. */
     val context: LegContext,
-    private val noLeg: Boolean,
     private val unresolved: Boolean,
     val running: Boolean,
+    /** Шаг конвейера определения (0–2) для подписи в блоке [MapLegBlock.Loading]. */
+    val loadingStep: Int = 0,
     /** Почему последняя попытка не получилась (null — попытку отменили или попытки не было). */
     val failure: String?,
     /** Начать (повторить) определение станций выбранного плеча. */
@@ -144,13 +149,16 @@ internal class MapLeg internal constructor(
     /** На перегоне несколько участков, а плеча нет: предложить выбрать (null — участок известен или выбирается сам). */
     val sectionChoice: List<SectionChoice>? = null,
 ) {
-    /** [covered] — причину уже объясняет нижняя панель «У плеча нет геоданных» (тогда наверху обычный блок). */
-    fun block(covered: Boolean): MapLegBlock? = when {
-        running -> MapLegBlock.Loading
+    /**
+     * [covered] — причину уже объясняет нижняя панель «У плеча нет геоданных» (тогда наверху обычный блок);
+     * [sectionMissing] — карта без своего участка (плеча) и без участка вообще: предложить выбрать вручную.
+     */
+    fun block(covered: Boolean, sectionMissing: Boolean = false): MapLegBlock? = when {
+        running -> MapLegBlock.Loading(loadingStep)
         unresolved && !covered -> MapLegBlock.Unresolved(failure, start, openEditor, dismiss)
-        // Без участка на этом перегоне профиль не показать: выбор участка важнее приглашения выбрать плечо.
+        // Без участка на этом перегоне профиль не показать: выбор участка важнее.
         sectionChoice != null -> MapLegBlock.ChooseSection(sectionChoice)
-        noLeg -> MapLegBlock.Invite
+        context.title == null && sectionMissing -> MapLegBlock.InviteSection
         else -> null
     }
 }
@@ -213,8 +221,7 @@ private enum class RouteChange { Variants, Along }
  * редактором поверх карты); определённому плечу — смена маршрута («Сменить маршрут» в окне выбора: экран вариантов,
  * затем станции нового пути). null — плеча на карте нет (просмотр трека) или экрану не передан [LegPicker].
  *
- * [blocked] — поверх карты открыта экскурсия: определение ждёт её закрытия. [ready] — плечи ещё загружаются (карта без
- * поезда): неизвестно, выбрано ли запомненное плечо, поэтому блок «Плечо не выбрано» не показывается.
+ * [blocked] — поверх карты открыта экскурсия: определение ждёт её закрытия.
  *
  * Выбор участка на перегоне, где таких несколько, а плеча нет (11.12.2026): [sectionChoice] — участки, которые карта должна
  * предложить (модель профиля); окно выбора открывается тем же блоком и чипом, участки перегона в нём — первая группа
@@ -225,10 +232,11 @@ internal fun rememberMapLeg(
     leg: LegContext?,
     enabled: Boolean,
     blocked: Boolean,
-    ready: Boolean = true,
     sectionChoice: List<SectionChoice>? = null,
     sectionsAtPosition: suspend () -> List<Pair<SectionChoice, SectionProfile>> = { emptyList() },
     chooseSection: (String) -> Unit = {},
+    /** В шторке выбрано своё плечо (в том числе повторно то же): карта переключает все данные на него. */
+    onPhasePicked: () -> Unit = {},
     /** Участок, который карта показывает сейчас (для отметки в окне выбора); null — участок ещё не показан. */
     shownSectionId: String? = null,
 ): MapLeg? {
@@ -238,6 +246,7 @@ internal fun rememberMapLeg(
     // Хост пересоздаёт LegContext при каждой recomposition: в колбэках и эффектах нужно последнее.
     val latest by rememberUpdatedState(ctx)
     val currentPicker by rememberUpdatedState(picker)
+    val latestPhasePicked by rememberUpdatedState(onPhasePicked)
     val vm: ServicePhaseAutoFillViewModel = viewModel(key = "map-leg-determine")
     val repo: SectionProfileRepository = koinInject()
     val directory: StationDirectoryUseCase = koinInject()
@@ -245,13 +254,18 @@ internal fun rememberMapLeg(
     val scope = rememberCoroutineScope()
 
     var pickerOpen by remember { mutableStateOf(false) }
-    /** Участки перегона в окне выбора: считаются по положению на момент открытия окна. */
-    var sectionOptions by remember { mutableStateOf<List<SectionOption>>(emptyList()) }
+    /** Участки перегона в шторке выбора: считаются по положению на момент её открытия; null — считаются. */
+    var sectionOptions by remember { mutableStateOf<List<SectionOption>?>(null) }
+    /** Справочник всех участков для шторки («Все участки»): грузится при первом открытии; null — не загружен. */
+    var summaries by remember { mutableStateOf<List<com.z_company.domain.track.SectionSummary>?>(null) }
+    var summariesFailed by remember { mutableStateOf(false) }
     var editor by remember { mutableStateOf<MapLegEditor?>(null) }
     // Сохранённое в редакторе новое плечо: выбирается для карты, когда редактор закрывается.
     var created by remember { mutableStateOf<ServicePhase?>(null) }
     var runId by remember { mutableIntStateOf(0) }
     var runningPhase by remember { mutableStateOf<ServicePhase?>(null) }
+    /** Шаг конвейера (0–2) — подпись в блоке «Определяем плечо» меняется по нему. */
+    var loadingStep by remember { mutableIntStateOf(0) }
     var failure by remember { mutableStateOf<String?>(null) }
     /** Станциями нужно заняться в редакторе (пользователь отложил «В редактор»): кнопка блока ведёт туда. */
     var pendingEditor by remember { mutableStateOf<MapLegEditor?>(null) }
@@ -265,6 +279,8 @@ internal fun rememberMapLeg(
     }
     var chooseRoute by remember { mutableStateOf<AutoFillState.ChooseRoute?>(null) }
     var clarify by remember { mutableStateOf<AutoFillState.Choose?>(null) }
+    /** Станция, чьё место уточняют на карте в ходе определения ([PhaseEnd] конца); null — уточнения нет. */
+    var clarifyMapPick by remember { mutableStateOf<PhaseEnd?>(null) }
     /** «Плечо требует уточнений»: в редактор — только с согласия (как у кнопки «Определить» в блоке плеча). */
     var refine by remember { mutableStateOf<LegDetermineAction.FixInEditor?>(null) }
     var pickTick by remember { mutableIntStateOf(0) }
@@ -278,6 +294,7 @@ internal fun rememberMapLeg(
     fun stop() {
         vm.cancel()
         runId = 0
+        loadingStep = 0
         chooseRoute = null
         clarify = null
         change = null
@@ -350,7 +367,7 @@ internal fun rememberMapLeg(
         currentPicker.pick(p)
     }
 
-    /** Окно выбора: открывается сразу, а участки перегона (первая группа списка) считаются по положению в фоне. */
+    /** Шторка выбора: открывается сразу, участки перегона и справочник считаются в фоне. */
     fun openPicker() {
         pickerOpen = true
         val legs = currentPicker.phases()
@@ -365,21 +382,25 @@ internal fun rememberMapLeg(
             val options = withContext(Dispatchers.Default) { sectionOptions(sections, legs) }
             if (pickerOpen) sectionOptions = options
         }
+        if (summaries == null && !summariesFailed) {
+            scope.launch {
+                // Сначала кэш (мгновенно), при пустом — сеть: сценарий первого запуска.
+                val cached = runCatching { repo.summaries(refresh = false) }.getOrNull()
+                val fresh = if (!cached.isNullOrEmpty()) cached
+                else runCatching { repo.summaries(refresh = true) }.getOrNull()
+                if (fresh != null) summaries = fresh else summariesFailed = true
+            }
+        }
     }
 
-    /** Выбран участок перегона: показать его (и запомнить); с плечом — выбирается это плечо, без плеча — выбор плеча снимается. */
-    fun pickSection(option: SectionOption) {
-        val leg = option.leg
-        chooseSection(option.section.id)
-        val own = currentPicker.pickSection
-        if (own != null) {
-            // Экран сам связывает участок с плечом и запоминает выбор (карта без поезда).
-            leg?.let { resetForPick(it.id) }
-            own(option.section.id, leg)
-        } else {
-            // Вариант без плеча показанное плечо поезда не трогает: участок на карте поезда выбирают только для просмотра.
-            leg?.let { pick(it) }
-        }
+    /**
+     * Выбран участок (соседний или из справочника): показать его — он сам станет маршрутом карты («участок = плечо»).
+     * Экран без поезда запоминает выбор ([LegPicker.pickSection]); на карте поезда участок показывается для просмотра.
+     */
+    fun pickSectionId(id: String) {
+        chooseSection(id)
+        currentPicker.pickSection?.invoke(id, null)
+        pickerOpen = false
     }
 
     val phase = ctx.phase
@@ -426,6 +447,7 @@ internal fun rememberMapLeg(
         vm.state.collect { raw ->
             val p = runningPhase ?: return@collect
             val st = raw
+            if (st is AutoFillState.Loading) loadingStep = st.step
             val routeChange = change
             val fixable = st is AutoFillState.Failed &&
                 st.failure != AutoFillFailure.STATION_NOT_FOUND && st.failure != AutoFillFailure.NO_PATH
@@ -507,19 +529,19 @@ internal fun rememberMapLeg(
     }
 
     if (pickerOpen) {
-        LegPickerDialog(
+        MapSectionPickerSheet(
+            near = sectionOptions,
+            summaries = summaries,
+            summariesFailed = summariesFailed,
             phases = picker.phases(),
             selectedId = phase?.id,
-            onSelect = { pickerOpen = false; pick(it) },
-            onDismiss = { pickerOpen = false },
-            onCreate = { pickerOpen = false; openEditor(MapLegEditor(null, autoFill = false)) },
-            // «Сменить маршрут» — определённому плечу: обе крайние станции на карте известны, между ними ищутся другие пути.
-            onChangeRoute = phase?.takeIf(LegDetermination::canChangeRoute)?.let { p -> { pickerOpen = false; startChange(p) } },
-            title = picker.pickerTitle,
-            // Участки перегона — первая группа списка: на перегоне их несколько, и без плеча карта сама не выбирает.
-            sections = sectionOptions,
-            onPickSection = { pickerOpen = false; pickSection(it) },
             selectedSectionId = shownSectionId,
+            onPickSection = { pickSectionId(it) },
+            onSelectPhase = { pickerOpen = false; pick(it); latestPhasePicked() },
+            onCreate = { pickerOpen = false; openEditor(MapLegEditor(null, autoFill = false)) },
+            // «Сменить маршрут» — определённому своему участку: обе крайние станции на карте известны, между ними ищутся другие пути.
+            onChangeRoute = phase?.takeIf(LegDetermination::canChangeRoute)?.let { p -> { pickerOpen = false; startChange(p) } },
+            onDismiss = { pickerOpen = false },
         )
     }
 
@@ -576,6 +598,43 @@ internal fun rememberMapLeg(
                 clarify = null
                 cancelRun()
             },
+            // Ни один вариант не подходит (или стоит не там) — место станции уточняют на карте.
+            onPickOnMap = {
+                clarify = null
+                clarifyMapPick = c.end
+            },
+        )
+    }
+    // Уточнение места станции на карте (в ходе определения): точка сохраняется в карточку станции —
+    // справочник остаётся единым источником координат — и определение продолжается от неё.
+    val clarifyEnd = clarifyMapPick
+    val clarifyPhase = runningPhase
+    if (clarifyEnd != null && clarifyPhase != null) {
+        val clarifyName = if (clarifyEnd == PhaseEnd.DEPARTURE) clarifyPhase.departureStation else clarifyPhase.arrivalStation
+        PhaseMapPicker(
+            stationName = clarifyName,
+            kindLabel = "станция",
+            start = null,
+            neighbours = emptyList(),
+            onPick = { p ->
+                clarifyMapPick = null
+                scope.launch { runCatching { directory.updateCoordinates(clarifyName, p.latitude, p.longitude) } }
+                vm.start(
+                    departure = clarifyPhase.departureStation,
+                    arrival = clarifyPhase.arrivalStation,
+                    country = latest?.country ?: "RU",
+                    // Уточнённый конец идёт точкой пользователя (osmId нет), другой — как был.
+                    departureOsmId = if (clarifyEnd == PhaseEnd.DEPARTURE) null else clarifyPhase.departurePoint?.osmId,
+                    arrivalOsmId = if (clarifyEnd == PhaseEnd.ARRIVAL) null else clarifyPhase.arrivalPoint?.osmId,
+                    departurePoint = if (clarifyEnd == PhaseEnd.DEPARTURE) p.latitude to p.longitude
+                    else clarifyPhase.departurePoint?.let { it.latitude to it.longitude },
+                    arrivalPoint = if (clarifyEnd == PhaseEnd.ARRIVAL) p.latitude to p.longitude
+                    else clarifyPhase.arrivalPoint?.let { it.latitude to it.longitude },
+                    viaPoints = clarifyPhase.intermediateStations.filter { it.hasCoordinates }.map { it.latitude!! to it.longitude!! },
+                    pickRoute = clarifyPhase.intermediateStations.none { it.hasCoordinates },
+                )
+            },
+            onDismiss = { clarifyMapPick = null },
         )
     }
     refine?.let { r ->
@@ -607,15 +666,17 @@ internal fun rememberMapLeg(
             country = latest?.country ?: "RU",
             onAddStationNames = picker.addStationNames,
             autoStartAutoFill = e.autoFill,
+            // С карты плечо создаётся как «свой участок» (§6.9, «участок = плечо»).
+            titleOverride = "Свой участок",
         )
     }
 
     val pending = pendingEditor
     return MapLeg(
         context = context,
-        noLeg = ctx.title == null && ready,
         unresolved = needs && noResult && !dismissed,
         running = runId > 0,
+        loadingStep = loadingStep,
         failure = failure,
         start = { phase?.let { start(it) } },
         openEditor = pending?.let { e -> { openEditor(e) } },
@@ -635,23 +696,23 @@ internal fun MapLegBlockView(
     modifier: Modifier = Modifier,
 ) {
     when (block) {
-        MapLegBlock.Invite -> Row(
+        MapLegBlock.InviteSection -> Row(
             modifier = modifier
                 .fillMaxWidth()
                 .shadow(4.dp, RoundedCornerShape(16.dp))
                 .background(Pst.surface, RoundedCornerShape(16.dp))
-                .clickable(onClickLabel = "Выбрать плечо", onClick = onPick)
+                .clickable(onClickLabel = "Выбрать участок", onClick = onPick)
                 .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(Modifier.size(32.dp).background(Pst.accentSoft, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-                PstIcon(PstIcons.Shoulder, 18.dp, Pst.accent)
+                PstIcon(PstIcons.MapPin, 18.dp, Pst.accent)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text("Плечо не выбрано", style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+                Text("Выберите участок", style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
                 Text(
-                    "Выберите плечо — на карте появится маршрут и станции",
+                    "По положению участок не определился — выберите вручную. На карте появятся маршрут, станции и профиль",
                     style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
@@ -659,26 +720,13 @@ internal fun MapLegBlockView(
             PstIcon(PstIcons.ChevronRight, 18.dp, Pst.textFaint)
         }
 
-        MapLegBlock.Loading -> Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .shadow(4.dp, RoundedCornerShape(16.dp))
-                .background(Pst.surface, RoundedCornerShape(16.dp))
-                .padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // Новый индикатор загрузки (сфера): карта остаётся видимой и рабочей, пока станции определяются.
-            LoadingSphere(diameter = 64.dp)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text("Определяем плечо", style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
-                Text(
-                    "Ищем станции по маршруту на карте…",
-                    style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
-                )
-            }
-            PstButton("Отмена", onCancel, kind = PstButtonKind.TEXT, height = 36.dp, fontSize = 13)
-        }
+        is MapLegBlock.Loading -> MapDeterminationLoading(
+            title = "Определяем плечо",
+            captions = LegDeterminationCaptions,
+            step = block.step,
+            modifier = modifier,
+            onCancel = onCancel,
+        )
 
         // На перегоне разные участки, а плеча нет: карта не выбирает сама - пользователь выбирает из списка.
         is MapLegBlock.ChooseSection -> Row(
@@ -759,33 +807,3 @@ internal fun legsCount(n: Int): String = "$n " + when {
     else -> "плеч"
 }
 
-/**
- * Чип того, что показывает карта, — справа под кнопкой «Цель»: название плеча, а без плеча — участка. Нажатие — окно выбора
- * (сменить плечо или создать новое, выбрать участок перегона), то же, что открывает блок «Плечо не выбрано».
- */
-@Composable
-internal fun MapLegChip(title: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier
-            .height(32.dp)
-            // Длинное название («Лужская — Гатчина Товарная Балтийская») помещается целиком; длиннее — обрезается.
-            .widthIn(max = 340.dp)
-            .shadow(2.dp, RoundedCornerShape(16.dp))
-            .background(Pst.surface, RoundedCornerShape(16.dp))
-            .clickable(role = Role.Button, onClickLabel = "Сменить плечо", onClick = onClick)
-            .padding(start = 10.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        PstIcon(PstIcons.Shoulder, 16.dp, Pst.accent)
-        Text(
-            title,
-            style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-            color = Pst.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        PstIcon(PstIcons.ChevronDown, 16.dp, Pst.textMuted)
-    }
-}

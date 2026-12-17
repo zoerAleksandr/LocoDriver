@@ -6,6 +6,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -312,6 +313,17 @@ internal class ProfileModel(
         private set
     private var choosingSection by mutableStateOf(false)
     private var chooseJob: Job? = null
+
+    /**
+     * Счётчик смен участка/плеча ([choose], [chooseSection], [followPickedLeg]): карта держит полноэкранный
+     * лоадинг минимум SECTION_LOADING_MIN_MS после каждого тика — даже когда участок уже в кэше и загрузка
+     * мгновенная (16.12.2026, по слову владельца: «сделай минимальное время отображения лоадинга где-то 1,5 сек»).
+     */
+    var sectionSwitchTick by mutableIntStateOf(0)
+        private set
+
+    /** Предпросмотр участка по старой точке (правило 11.12: вопрос задаёт только живой фикс): живой фикс пересмотрит его. */
+    private var oldFixPreviewId: String? = null
 
     private var selectedTrain by mutableStateOf<ProfileTrain?>(null)
     /** Поезд, с которым открыта карта. */
@@ -899,11 +911,34 @@ internal class ProfileModel(
         names.size >= 2 &&
             LegMatch.fits(s, names.first(), names.last(), legEndPoint(names.first()), legEndPoint(names.last()))
 
-    /** Плечо поезда для выбора участка и переноса ДУ-61: крайние станции по названиям и станции с координатами; null - плеча нет. */
+    /** Плечо поезда для выбора участка и переноса ДУ-61: крайние станции по названиям, станции с координатами и линия маршрута; null - плеча нет. */
     private fun trainLeg(): TrainLeg? {
         val names = restrictionLegNames()
         if (names.size < 2 || names.first().isBlank() || names.last().isBlank()) return null
-        return TrainLeg(names.first(), names.last(), stopPoints)
+        return TrainLeg(names.first(), names.last(), stopPoints, routeLinePoints)
+    }
+
+    /** Станции плеча с карты: смена набора станций сбрасывает линию маршрута - она принадлежала прежнему плечу. */
+    fun updateLegStops(value: List<com.z_company.domain.util.TrainMapStop>) {
+        if (stopPoints == value) return
+        stopPoints = value
+        routeLinePoints = emptyList()
+    }
+
+    /** Линия маршрута плеча по рельсам (построена картой): ещё одна степень проверки участка плеча - по оси, не только по станциям. */
+    private var routeLinePoints: List<Pair<Double, Double>> = emptyList()
+
+    /**
+     * Линия маршрута плеча построена: ресолвер сравнивает её с осями участков - если до линии он не нашёл участка,
+     * пробуем снова сразу (не ждём повтора по таймеру).
+     */
+    fun routeLineBuilt(line: List<Pair<Double, Double>>) {
+        if (routeLinePoints == line) return
+        routeLinePoints = line
+        if (line.size >= 2 && legSectionFailed) {
+            legSectionRetryAtMs = 0
+            ensureLegSection()
+        }
     }
     private var lastFix: GeoFix? = null
     var hasFix by mutableStateOf(false)
@@ -1287,7 +1322,8 @@ internal class ProfileModel(
             // Поэтому при положении вне плеча берём уже загруженный профиль самого плеча, а не профиль у GPS.
             val s = restrictionSection()
             val key = s?.let(::warningsKeyFor)
-            val stops = stopPoints
+            // Без плеча перегоны ДУ-61 — станции показанного участка («участок = плечо»).
+            val stops = stopPoints.takeIf { it.size >= 2 } ?: s?.let(com.z_company.domain.track.SectionStops::from).orEmpty()
             val result = warningStorage { reconcile(s, key, stops, t, j) }
             if (train?.id != t.id) return
             if (result.entries != journalEntries) journalEntries = result.entries
@@ -1303,10 +1339,14 @@ internal class ProfileModel(
 
     private val requestedSections = HashSet<String>()
 
-    /** Участок, к которому относятся ДУ-61 поезда: участок плеча; пока он определяется - никакого (не первый попавшийся). */
+    /**
+     * Участок, к которому относятся ДУ-61 поезда: участок плеча; без плеча — показанный участок («участок = плечо»,
+     * 14.12.2026: ДУ-61 живут на участке, как переезды и скорости); пока участок плеча определяется — никакого
+     * (не первый попавшийся).
+     */
     private fun restrictionSection(): SectionProfile? {
         val names = restrictionLegNames()
-        if (names.size < 2) return null
+        if (names.size < 2) return section
         legSectionId?.let { id -> warningSection(id)?.let { return it } }
         if (legSectionPending()) return null
         val from = stopPoints.firstOrNull { com.z_company.domain.track.SectionPicker.sameStation(it.name, names.first()) }
@@ -2151,15 +2191,28 @@ internal class ProfileModel(
             !loaded -> ProfileEmpty.LOADING
             summaries.isEmpty() && sections.isEmpty() -> ProfileEmpty.NO_SECTIONS
             section == null && !hasFix -> ProfileEmpty.NO_LOCATION
-            sectionChoice != null -> ProfileEmpty.CHOOSE_SECTION
+            // Предложение выбора не прячет мини-профиль: на перегоне с несколькими участками ближайший показан
+            // как предпросмотр, шторка выбора открывается сама. Пусто — только когда показать нечего.
+            section == null && sectionChoice != null -> ProfileEmpty.CHOOSE_SECTION
             section == null && loadingNear -> ProfileEmpty.LOADING
             section == null && offRails == true -> ProfileEmpty.OFF_RAILS
             section == null -> ProfileEmpty.NO_NEARBY
             inventoryUnavailable && !viewingBaseWhileChoosingTrack -> ProfileEmpty.TRACK_UNAVAILABLE
-            (unresolvedTrackInside || trackChoiceView?.available == false) && !viewingBaseWhileChoosingTrack -> ProfileEmpty.TRACK_CHOICE
+            // Путь уже выбран (по умолчанию за базовым или вручную) — полосу не прячем: чипы 1/2 остаются для смены,
+            // «выберите путь» просят, только когда пути действительно нет.
+            (unresolvedTrackInside || trackChoiceView?.available == false) && inventoryView?.selected == null &&
+                !viewingBaseWhileChoosingTrack -> ProfileEmpty.TRACK_CHOICE
             section?.hasProfile != true -> ProfileEmpty.NO_DATA
             else -> null
         }
+
+    /**
+     * Участка на карте нет и по положению он не появится (вне рельсов, положения нет, участков рядом нет или справочник
+     * пуст): карта предлагает выбрать участок вручную — шторкой («участок = плечо», §6.9).
+     */
+    val noSectionShown: Boolean
+        get() = emptyReason == ProfileEmpty.NO_LOCATION || emptyReason == ProfileEmpty.OFF_RAILS ||
+            emptyReason == ProfileEmpty.NO_NEARBY || emptyReason == ProfileEmpty.NO_SECTIONS
 
     /** Список участков: сначала с диска (мгновенно, без сети), затем обновление. Оси подгружаются по положению ([ensureNear]). */
     suspend fun load() {
@@ -2190,25 +2243,29 @@ internal class ProfileModel(
         }
         if (System.currentTimeMillis() < nearRetryAtMs) return
         loadingNear = true
+        // Сбой внутри загрузки (данные, разбор) не оставляет полосу в «Загружаем профили участков…» навсегда - флаг гасится всегда.
         scope.launch {
-            // Сначала то, что уже сохранено на устройстве (мгновенно, без сети), потом - докачка/обновление: при слабой сети профиль
-            // появляется сразу из кэша, а не после таймаута запроса.
-            val cachedNear = runCatching { withContext(Dispatchers.Default) { repo.sectionsNear(fix.latitude, fix.longitude, cacheOnly = true) } }
-                .getOrDefault(emptyList())
-            if (cachedNear.isNotEmpty()) {
-                merge(cachedNear)
-                rebuildAfterNearLoad()
+            try {
+                // Сначала то, что уже сохранено на устройстве (мгновенно, без сети), потом - докачка/обновление: при слабой сети профиль
+                // появляется сразу из кэша, а не после таймаута запроса.
+                val cachedNear = runCatching { withContext(Dispatchers.Default) { repo.sectionsNear(fix.latitude, fix.longitude, cacheOnly = true) } }
+                    .getOrDefault(emptyList())
+                if (cachedNear.isNotEmpty()) {
+                    merge(cachedNear)
+                    rebuildAfterNearLoad()
+                }
+                val found = runCatching { withContext(Dispatchers.Default) {
+                    repo.sectionsNear(fix.latitude, fix.longitude, refresh = true)
+                } }.getOrDefault(emptyList())
+                runCatching { merge(found) }
+                // Пусто (сбой сети/сервера или правда нет участков рядом): центр не запоминаем - через 30 с попробуем снова, а не ждём
+                // сдвига на 2 км (раньше сбой оставлял профиль пустым до повторного входа в карту).
+                if (found.isNotEmpty() || cachedNear.isNotEmpty()) { nearCenter = fix; nearRetryAtMs = 0L }
+                else nearRetryAtMs = System.currentTimeMillis() + NEAR_RETRY_MS
+            } finally {
+                loadingNear = false
+                runCatching { rebuildAfterNearLoad() }
             }
-            val found = runCatching { withContext(Dispatchers.Default) {
-                repo.sectionsNear(fix.latitude, fix.longitude, refresh = true)
-            } }.getOrDefault(emptyList())
-            merge(found)
-            // Пусто (сбой сети/сервера или правда нет участков рядом): центр не запоминаем - через 30 с попробуем снова, а не ждём
-            // сдвига на 2 км (раньше сбой оставлял профиль пустым до повторного входа в карту).
-            if (found.isNotEmpty() || cachedNear.isNotEmpty()) { nearCenter = fix; nearRetryAtMs = 0L }
-            else nearRetryAtMs = System.currentTimeMillis() + NEAR_RETRY_MS
-            loadingNear = false
-            rebuildAfterNearLoad()
         }
     }
 
@@ -2389,7 +2446,8 @@ internal class ProfileModel(
         syncWarnings()
         announceVoiceAlerts(p, trackMovement(fix, speedKmh, timeMs, receivedAtMs), timeMs)
         // Участок выбран автоматически, а мы вне его оси - возможно, поезд уехал на другой участок: подберём заново.
-        if (manualId == null && activeTrackChoice == null && p?.offRoute == true) autoPick(fix, force = true)
+        // Показ выбранного плеча (legHold) этим не подменяется: «вне оси» - норма для плеча вдали от положения.
+        if (manualId == null && activeTrackChoice == null && !legHold && p?.offRoute == true) autoPick(fix, force = true)
         updateMeasure(fix, p)
     }
 
@@ -2422,13 +2480,22 @@ internal class ProfileModel(
     }
 
     /**
-     * Пользователь выбрал участок («Сменить») - посмотреть другой: автоподбор отключается, пока не вызван [useAuto].
-     * Это только просмотр: участок показывается целиком - без обрезки по плечу и под своим именем; участок плеча
-     * ([legSectionId]) и ДУ-61 поезда остаются на своём участке. Ось незагруженного участка подгружается.
+     * Пользователь выбрал участок («Сменить» или шторкой на карте) - посмотреть другой: автоподбор отключается,
+     * пока не вызван [useAuto]. Это только просмотр: участок показывается целиком - без обрезки по плечу и под своим
+     * именем; участок плеча ([legSectionId]) и ДУ-61 поезда остаются на своём участке. Ось незагруженного участка
+     * подгружается. Выбранный вручную участок GPS больше не подменяет (14.12.2026) - ни предпросмотром перегона,
+     * ни вопросом «несколько участков».
+     *
+     * [fromPicker] - выбор из шторки: маршрут карты переключается на этот участок даже при показанном плече;
+     * внутренние показы (участок выбранного плеча, [followPickedLeg]) маршрут за собой не ведут.
      */
-    fun choose(id: String) {
+    fun choose(id: String, fromPicker: Boolean = true) {
         chooseJob?.cancel()
         chooseError = null
+        oldFixPreviewId = null
+        sectionChoice = null
+        sectionRoutePicked = fromPicker
+        sectionSwitchTick++
         val shown = sections.firstOrNull { it.id == id }
         choosingSection = shown == null
         chooseJob = scope.launch(Dispatchers.Main.immediate) {
@@ -2447,6 +2514,54 @@ internal class ProfileModel(
             }
         }
     }
+
+    /**
+     * Показано плечо — все данные переключаются на него (16.12.2026, по слову владельца: «разницы между участком
+     * и плечом быть не должно»): показывается участок плеча, даже дальний от положения (грузится с полноэкранным
+     * лоадингом). Опубликованного участка нет — ближний по положению не подставляется: полоса остаётся на профиле
+     * по станциям плеча (виртуальный, если соберётся), иначе честно пустая.
+     */
+    fun followPickedLeg() {
+        sectionRoutePicked = false
+        val known = legSectionId
+        if (known != null) {
+            if (manualId != null) useAuto()
+            choose(known, fromPicker = false) // тик лоадинга переключения ставит choose()
+            return
+        }
+        // Опубликованного участка нет: сами снимаем ручной показ (без автоподбора - он вернул бы ближний участок)
+        // и держим показ за плечом: полоса - профиль по станциям плеча или пустая, положение её не подменяет.
+        chooseJob?.cancel()
+        choosingSection = false
+        chooseError = null
+        oldFixPreviewId = null
+        sectionSwitchTick++
+        manualId = null
+        manualReversed = null
+        trainFlipped = false
+        legHold = true
+        scope.launch {
+            legSectionJob?.join()
+            if (manualId != null || sectionRoutePicked) return@launch
+            val resolved = legSectionId
+            if (resolved != null) {
+                choose(resolved, fromPicker = false)
+            } else {
+                autoId = null
+                live = null
+                position = null
+                motionReversed = null
+                virtualLegKey = null
+                rebuild()
+                pickLeg()
+            }
+        }
+    }
+
+    /** Показ держится плечом без опубликованного участка: автоподбор по положению не подменяет, пока не выберут участок. */
+    internal val legHoldView: Boolean get() = legHold
+
+    private var legHold by mutableStateOf(false)
 
     val refreshableSectionId: String?
         get() = currentId()?.takeUnless { it.startsWith("virtual:") || needLogin || choosingSection }
@@ -2540,6 +2655,7 @@ internal class ProfileModel(
 
     private fun applyChoice(id: String) {
         val sameAxis = trackBase()?.id == id
+        legHold = false
         manualId = id
         manualReversed = null
         trainFlipped = false
@@ -2550,10 +2666,33 @@ internal class ProfileModel(
         refreshTrackChoice()
     }
 
+    /** Показывается участок, выбранный вручную для просмотра — автоподбор выключен до [useAuto] или выбора плеча. */
+    val manualView: Boolean get() = manualId != null
+
+    /**
+     * В шторке выбран участок (не плечо, 16.12.2026): маршрут карты строится по этому участку, даже когда показано
+     * плечо поезда. Выбор плеча и возврат к автоподбору снимают.
+     */
+    var sectionRoutePicked by mutableStateOf(false)
+
+
+    /** Дальний участок подгружается после выбора в шторке: карта показывает блок определения с меняющимися подписями. */
+    val loadingSection: Boolean get() = choosingSection
+
+    /**
+     * Ручной просмотр участка ВНЕ локации (положение вне его оси, 15.12.2026): участок показан целиком - карта на нём,
+     * профиль (полоса и полный экран) - от начала участка, положение поезда не участвует. Живой фикс или возврат
+     * к автоподбору вернут обычное поведение.
+     */
+    val farSectionView: Boolean get() = manualId != null && position?.offRoute == true
+
     fun useAuto() {
         chooseJob?.cancel()
         choosingSection = false
         chooseError = null
+        oldFixPreviewId = null
+        sectionRoutePicked = false
+        legHold = false
         manualId = null
         manualReversed = null
         motionReversed = null
@@ -2659,6 +2798,8 @@ internal class ProfileModel(
      * (при развороте хвост справа от головы - запас справа, впереди слева).
      */
     fun stripWindow(live: LiveProfile, widthKm: Double): ProfileWindow {
+        // Просмотр участка вне локации: данные с начала участка, окно не привязано к положению.
+        if (farSectionView) return live.windowFrom(widthKm)
         val tailSide = ((trainLengthKm ?: 0.0) + 0.15).coerceIn(0.3, widthKm / 2)
         return if (trainFlipped) live.window(widthKm - tailSide, tailSide) else live.window(tailSide, widthKm - tailSide)
     }
@@ -2823,6 +2964,17 @@ internal class ProfileModel(
     private fun followLegSection() {
         if (manualId != null) return
         val id = legSectionId
+        // Показ держится выбранным плечом (legHold): участок плеча подставляем сами - автоподбор по положению
+        // вернул бы ближний участок и погасил показ плеча.
+        if (legHold) {
+            if (id != null && autoId != id && sections.any { it.id == id }) {
+                autoId = id
+                motionReversed = null
+                resetMotion()
+                rebuild()
+            }
+            return
+        }
         val fix = lastFix
         if (fix == null) {
             // Положения нет: профиль плеча - профиль участка плеча, обрезанный показом по плечу.
@@ -2907,6 +3059,20 @@ internal class ProfileModel(
             }
             if (manualId != null || live != null || names != legStopNames()) return@launch
             if (v == null) {
+                // Частичный профиль: весь путь по графу не нашёлся, но непрерывная часть линии плеча лежит на оси
+                // одного участка (первая часть «красноярск — дивногорск» - голова «Красноярск — Уяр — Иланская») -
+                // из этого диапазона собирается виртуальный профиль (16.12.2026, по слову владельца).
+                val partial = try {
+                    buildPartialVirtualLeg(names, stopPoints)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (partial != null) {
+                    if (manualId == null && live == null && names == legStopNames()) showVirtualLeg(key, partial)
+                    return@launch
+                }
                 val coverage = withContext(Dispatchers.Default) { repo.routeCoverage(names.map(String::trim)) }
                 if (coverage != null && manualId == null && live == null && names == legStopNames()) {
                     partialLegPreview = names to coverage
@@ -2914,6 +3080,54 @@ internal class ProfileModel(
                 return@launch
             }
             showVirtualLeg(key, v)
+        }
+    }
+
+    /** Сколько участков можно скачать для частичного профиля плеча за прогон. */
+    private val PARTIAL_LEG_MAX_LOADS = 4
+
+    /**
+     * Частичный виртуальный профиль плеча: на весь путь графа не нашлось, но части линии плеча лежат на осях участков
+     * справочника - [PartialLegProfile] собирает профиль на всю длину плеча: покрытое - данные участков, остальное -
+     * серые зоны. Кандидаты - участки с профилем, чей габарит накрывает хотя бы одну станцию плеча. null - покрытой
+     * части нет (меньше двух станций плеча подряд нигде).
+     */
+    private suspend fun buildPartialVirtualLeg(
+        names: List<String>,
+        stops: List<com.z_company.domain.util.TrainMapStop>,
+    ): VirtualLeg? {
+        if (stops.size < 2 || repo.deviceRejected || repo.rateLimited) return null
+        val summaries = runCatching { repo.summaries(refresh = false) }.getOrNull().orEmpty()
+            .ifEmpty { runCatching { repo.summaries() }.getOrNull().orEmpty() }
+            .filter { it.hasProfile }
+        val byBox = summaries.filter { s ->
+            s.box?.let { b -> stops.any { b.distanceM(it.latitude, it.longitude) <= com.z_company.domain.track.LegSection.BOX_MARGIN_M } } == true
+        }
+        if (byBox.isEmpty()) return null
+        val leg = com.z_company.domain.track.TrainLeg(
+            names.firstOrNull().orEmpty(), names.lastOrNull().orEmpty(),
+            stops.map { com.z_company.domain.util.TrainMapStop(it.name, it.latitude, it.longitude) },
+        )
+        return withContext(Dispatchers.Default) {
+            val owners = ArrayList<com.z_company.domain.track.SectionProfile>()
+            var loads = 0
+            for (s in com.z_company.domain.track.LegSection.freshestFirst(byBox)) {
+                if (repo.deviceRejected || repo.rateLimited) break
+                val section = runCatching { repo.cached(s.id) }.getOrNull()
+                    ?: (if (loads < PARTIAL_LEG_MAX_LOADS) {
+                        loads++
+                        runCatching { repo.section(s.id, refresh = false) }.getOrNull()
+                    } else null)
+                    ?: continue
+                if (com.z_company.domain.track.LegSection.coverageRuns(section, leg).isNotEmpty()) {
+                    owners += section
+                }
+            }
+            if (owners.isEmpty()) return@withContext null
+            val profile = com.z_company.domain.track.PartialLegProfile.compose(
+                leg, owners, name = "Плечо: ${names.firstOrNull()} — ${names.lastOrNull()}",
+            ) ?: return@withContext null
+            VirtualLeg(profile, owners.associate { it.id to (it.updatedAt ?: 0L) })
         }
     }
 
@@ -3079,7 +3293,11 @@ internal class ProfileModel(
     private suspend fun autoPick(fix: GeoFix, force: Boolean = false) {
         // Превью выбранной ветки держим до входа на неё - GPS-подбор его не подменяет.
         if (branchPreview != null) return
-        if (!force && autoId != null && live?.position?.offRoute != true && sections === lastAutoPickSections) return
+        // Показ держится плечом без участка ([followPickedLeg]): автоподбор не подменяет; найденный участок плеча
+        // применяет [followLegSection] с force.
+        if (legHold && !force) return
+        // Предпросмотр по старой точке - не решение: первый живой фикс пересматривает подбор (и может спросить шторкой).
+        if (!force && autoId != null && autoId != oldFixPreviewId && live?.position?.offRoute != true && sections === lastAutoPickSections) return
         // Участок плеча ещё определяется (по кэшу - миллисекунды): подождём его недолго, иначе под плечо попадает
         // первый попавшийся участок с общей осью - без путей и разметки участка плеча.
         legSectionJob?.takeIf { it.isActive && legSectionPending() }?.let { withTimeoutOrNull(LEG_SECTION_WAIT_MS) { it.join() } }
@@ -3089,7 +3307,7 @@ internal class ProfileModel(
         if (manualId != null || branchPreview != null || lastFix !== fix || sections !== available) return
         lastAutoPickSections = available
         // Вне оси держимся за плечо или виртуальный участок.
-        if (near.isEmpty()) { sectionChoice = null; autoId = legSectionId ?: firstLoadedLegSection() ?: virtualSection?.id ?: autoId; return }
+        if (near.isEmpty()) { sectionChoice = null; oldFixPreviewId = null; autoId = legSectionId ?: firstLoadedLegSection() ?: virtualSection?.id ?: autoId; return }
         // Карта без поезда: участок, выбранный вместе с показанным плечом, важнее правила о самом свежем участке плеча.
         val legSection = if (chosenSectionHoldsLeg && preferredSectionId in legIds) preferredSectionId else legSectionId
         var asked: List<LocatedSection>? = null
@@ -3097,28 +3315,65 @@ internal class ProfileModel(
         val asking = askSectionChoice && names.size < 2
         // По точке из прошлой сессии выбранный участок не подставляется и выбор не предлагается - решит первый живой фикс.
         val byOldFix = asking && !lastFixLive
-        if (byOldFix && factChoiceForFix(near, preferredSectionId, autoId, oldFix = true) == null) return
+        if (byOldFix && factChoiceForFix(near, preferredSectionId, autoId, oldFix = true) == null) {
+            // …но полоса не ждёт живого фикса в «Загружаем профили участков…» (карта поезда из раздела «Поезд», 15.12.2026):
+            // сразу показываем предпросмотр - выбранный раньше на этом перегоне участок, иначе ближайший. Живой фикс
+            // пересмотрит ([oldFixPreviewId] не даёт предпросмотру считаться решением) и при необходимости спросит шторкой.
+            val preview = oldFixPreviewSection(near, preferredSectionId)
+            if (preview != null && autoId != preview) { autoId = preview; motionReversed = null; resetMotion() }
+            oldFixPreviewId = preview
+            return
+        }
         val chosen = pickNearSection(near, legIds, legSection, autoId, selectedBranchSectionId,
             keepCurrentTrack = inventoryManual?.let { it.first == autoId } == true,
             preferredId = preferredSectionId.takeUnless { byOldFix }, ask = asking, onAsk = { asked = it })
         if (asked != null) {
-            sectionChoice = asked.map { a -> SectionChoice(a.match.sectionId, available.firstOrNull { it.id == a.match.sectionId }?.name.orEmpty()) }
-            if (autoId != null) { autoId = null; motionReversed = null; resetMotion() }
+            sectionChoice = asked.map { a ->
+                val s = available.firstOrNull { it.id == a.match.sectionId }
+                SectionChoice(a.match.sectionId, s?.name.orEmpty(), s?.lengthKm)
+            }
+            // Мини-профиль не прячем (14.12.2026): ближайший участок перегона показывается как предпросмотр,
+            // а выбор предлагается шторкой — она открывается сама; сообщение вместо профиля больше не появляется.
+            val preview = asked.first().match.sectionId
+            oldFixPreviewId = null
+            if (autoId != preview) { autoId = preview; motionReversed = null; resetMotion() }
             return
         }
         sectionChoice = null
         if (chosen == null) return
+        oldFixPreviewId = null
         if (chosen.sectionId != autoId) { autoId = chosen.sectionId; motionReversed = null; resetMotion() }
     }
 
     /**
      * Пользователь выбрал участок на перегоне, где таких несколько (без плеча): показать и запомнить ([preferredSectionId]).
-     * Когда поезд с него уедет, подбор «по факту» продолжается сам.
+     * Когда поезд с него уедет, подбор «по факту» продолжается сам. Дальний участок справочника (ось не загружена,
+     * выбрали вручную из шторки) подгружается и показывается так же.
      */
     fun chooseSection(id: String) {
         preferredSectionId = id
         sectionChoice = null
-        if (sections.none { it.id == id }) return
+        sectionSwitchTick++
+        if (sections.none { it.id == id }) {
+            choosingSection = true
+            chooseJob = scope.launch {
+                val loaded = withContext(Dispatchers.Default) {
+                    runCatching { repo.section(id, refresh = false) }.getOrNull()
+                }
+                choosingSection = false
+                if (loaded == null) {
+                    chooseError = if (repo.rateLimited) "Сервер временно ограничил загрузку профилей путей. Повторите через несколько минут."
+                    else "Не удалось загрузить участок. Проверьте интернет."
+                } else if (preferredSectionId == id) {
+                    merge(listOf(loaded))
+                    autoId = id
+                    motionReversed = null
+                    resetMotion()
+                    refreshTrackChoice()
+                }
+            }
+            return
+        }
         autoId = id
         motionReversed = null
         resetMotion()
@@ -3131,7 +3386,8 @@ internal class ProfileModel(
         val available = sections
         val (near, _) = withContext(Dispatchers.Default) { nearSections(fix, available, emptyList()) }
         val atStretch = sectionsAtStretch(near).mapNotNull { located ->
-            available.firstOrNull { it.id == located.match.sectionId }?.let { SectionChoice(it.id, it.name) to it }
+            available.firstOrNull { it.id == located.match.sectionId }
+                ?.let { SectionChoice(it.id, it.name, it.lengthKm) to it }
         }
         // По названию: у участков перегона общая ось, и «ближайший» меняется от фикса к фиксу на сантиметры.
         return sectionsByName(atStretch) { it.first.name }
@@ -3140,7 +3396,38 @@ internal class ProfileModel(
     private fun currentId(): String? = manualId ?: autoId
 
     private fun knownDirection(section: SectionProfile): Boolean? =
-        manualReversed ?: legReversed(section, legStopNames()) ?: motionReversed
+        manualReversed ?: legReversed(section, legStopNames()) ?: directionByStops(section)
+            ?: directionByGoal(section) ?: motionReversed ?: sectionAsRouteDirection()
+
+    /**
+     * Без своего участка (плеча) показанный участок сам — маршрут карты («участок = плечо», §6.9): станции и ETA
+     * показываются в порядке оси, и путь выбирается по этому же направлению — чёт/нечёт по росту километража
+     * ([parityByKmMarks]): «в Будогощь — чётное» даёт путь 2 без ожидания движения. Движение, когда появится,
+     * скорректирует ([motionReversed] стоит раньше в цепочке). С плечом направление не угадываем — его дают плечо
+     * или движение.
+     */
+    private fun sectionAsRouteDirection(): Boolean? = if (legStopNames().size < 2) false else null
+
+    /**
+     * Направление по станциям плеча на оси показанного участка ([LegMatch.reversedByStops]): крайние станции плеча могут
+     * быть вне участка (плечо через несколько участков — тогда [legReversed] null), а промежуточные на нём: их порядок
+     * и задаёт направление.
+     */
+    private fun directionByStops(section: SectionProfile): Boolean? {
+        if (stopPoints.size < 2) return null
+        return LegMatch.reversedByStops(section, stopPoints.map { it.name to (it.latitude to it.longitude) })
+    }
+
+    /**
+     * Направление по цели ([LegMatch.directionByGoal]): станция прибытия плеча против касательной оси в текущей позиции —
+     * работает и когда плечо идёт через несколько участков и его концы не оба на оси показанного (тогда [legReversed] — null),
+     * и когда поезд стоит (движение направления ещё не дало).
+     */
+    private fun directionByGoal(section: SectionProfile): Boolean? {
+        val names = legStopNames()
+        if (names.size < 2) return null
+        return LegMatch.directionByGoal(section, live?.position?.kmAxis, legEndPoint(names.last()))
+    }
 
     private fun reversedNow(section: SectionProfile): Boolean = knownDirection(section) ?: false
 
@@ -3623,7 +3910,7 @@ internal fun rememberProfileModel(
         }
     }
     model.stopNames = remember(stops) { stops.map { it.name }.filter { it.isNotBlank() } }
-    model.stopPoints = stops
+    model.updateLegStops(stops)
     // Концы плеча по названиям есть даже у плеча без геоданных (координат станций нет - stopNames пуст).
     model.legEnds = remember(legEnds) { legEnds?.takeIf { it.first.isNotBlank() && it.second.isNotBlank() } }
     // Участок, выбранный на перегоне с несколькими участками (без плеча): на карте без поезда его передаёт открывший карту экран,

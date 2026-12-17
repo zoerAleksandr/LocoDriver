@@ -100,6 +100,35 @@ class SectionChoiceTest {
         assertNull(section.leg)
     }
 
+    @Test fun chosenSectionIsKeptWhenNothingIsNearbyEvenOutsideIt() {
+        // «Дома» (14.12.2026): выбранный вручную участок держится и вне пределов, когда рядом участков нет.
+        val section = assertIs<BareMapRestore.Section>(
+            bareMapRestore(null, legWithin = null, legSectionId = null, sectionId = DETOUR, sectionWithin = false, sectionLeg = null, sectionsNearby = false),
+        )
+        assertEquals(DETOUR, section.sectionId)
+        // Рядом есть участки (на рельсах) или неизвестно - прежнее правило: только в пределах.
+        assertEquals(
+            BareMapRestore.Nothing,
+            bareMapRestore(null, null, null, DETOUR, sectionWithin = false, sectionLeg = null, sectionsNearby = true),
+        )
+        assertEquals(
+            BareMapRestore.Nothing,
+            bareMapRestore(null, null, null, DETOUR, sectionWithin = false, sectionLeg = null, sectionsNearby = null),
+        )
+    }
+
+    @Test fun sectionsNearbyIsDecidedBySummaryBoxes() {
+        val near = listOf(summary(box = com.z_company.domain.track.SectionBox(55.0, 36.0, 56.0, 37.0)))
+        val far = listOf(summary(box = com.z_company.domain.track.SectionBox(50.0, 40.0, 51.0, 41.0)))
+        assertEquals(true, sectionsNearby(near, 55.5, 36.5))
+        assertEquals(true, sectionsNearby(far + near, 55.5, 36.5))
+        assertEquals(false, sectionsNearby(far, 55.5, 36.5))
+        // Нет положения или списка — решать нечем; габарита нет — участок не рядом.
+        assertNull(sectionsNearby(near, null, 36.5))
+        assertNull(sectionsNearby(emptyList(), 55.5, 36.5))
+        assertEquals(false, sectionsNearby(listOf(summary(box = null)), 55.5, 36.5))
+    }
+
     @Test fun stretchChoicePrefersCurrentThenChosenThenTheOnlyOne() {
         val nearest = located(DETOUR, 3.0)
         val other = located(ALONG, 5.0)
@@ -117,6 +146,22 @@ class SectionChoiceTest {
         assertNull(factChoiceForFix(near, preferredId = ALONG, currentId = null, oldFix = true))
         // По живому фиксу выбранный участок показывается.
         assertEquals(ALONG, (factChoiceForFix(near, ALONG, null, oldFix = false) as FactChoice.Show).section.match.sectionId)
+    }
+
+    @Test fun arrivalPlanKeyFollowsTheTrainThenTheShownSection() {
+        // Цель хранится по поезду; без поезда — по показанному участку («участок = плечо»): переживает переоткрытия карты.
+        assertEquals("t1", arrivalPlanKey(trainId = "t1", sectionId = "s9"))
+        assertEquals("section:s9", arrivalPlanKey(trainId = null, sectionId = "s9"))
+        assertNull(arrivalPlanKey(trainId = null, sectionId = null))
+    }
+
+    @Test fun byTheOldFixTheStripStillShowsAPreviewImmediately() {
+        // Полоса не ждёт живого фикса в «Загружаем профили участков…» (карта поезда из раздела «Поезд», 15.12.2026):
+        // предпросмотр - выбранный раньше участок перегона, без выбранного - ближайший, нечего показать - ничего.
+        val near = listOf(located(DETOUR, 3.0), located(ALONG, 5.0))
+        assertEquals(ALONG, oldFixPreviewSection(near, preferredId = ALONG))
+        assertEquals(DETOUR, oldFixPreviewSection(near, preferredId = null))
+        assertNull(oldFixPreviewSection(emptyList(), preferredId = ALONG))
     }
 
     @Test fun byTheOldFixTheCurrentOrTheOnlySectionIsStillShown() {
@@ -146,6 +191,10 @@ class SectionChoiceTest {
     }
 
     private fun choice(s: SectionProfile) = SectionChoice(s.id, s.name)
+
+    private fun summary(box: com.z_company.domain.track.SectionBox?) = com.z_company.domain.track.SectionSummary(
+        id = "sum", name = "Сводный", fromStation = "А", toStation = "В", lengthKm = 10.0, hasProfile = true, updatedAt = 1L, box = box,
+    )
 
     private fun located(id: String, distanceM: Double): LocatedSection {
         val axis = SectionAxis(id, id, listOf(AxisPoint(0.0, 55.0, 37.0), AxisPoint(40.0, 55.4, 37.0)))

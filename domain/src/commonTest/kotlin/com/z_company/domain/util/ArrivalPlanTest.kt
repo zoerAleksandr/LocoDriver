@@ -1,5 +1,6 @@
 package com.z_company.domain.util
 
+import com.z_company.domain.entities.setting.ServicePhaseStationKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -7,6 +8,24 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ArrivalPlanTest {
+
+    @Test fun stopsFromRouteStartGiveDistancesAlongTheLineWithoutPosition() {
+        // Просмотр участка без GPS-позиции (15.12.2026): список станций со временем прибытия работает от начала маршрута.
+        val stops = listOf(
+            TrainMapStop("А", 60.0, 30.0, null),
+            TrainMapStop("Б", 60.0, 30.05, ServicePhaseStationKind.STATION),
+            TrainMapStop("В", 60.0, 30.10, null),
+        )
+        val line = listOf(60.0 to 30.0, 60.0 to 30.05, 60.0 to 30.10)
+        val ahead = ArrivalPlan.stopsFromRouteStart(stops, line)
+        assertEquals(listOf("А", "Б", "В"), ahead.map { it.stop.name })
+        assertEquals(0.0, ahead.first().distanceM)
+        assertTrue(ahead[1].distanceM > 2500 && ahead[1].distanceM < 4500) // ~0.05° долготы на 60° широты
+        assertTrue(ahead[2].distanceM > ahead[1].distanceM)
+        // Без линии - станции с нулевыми расстояниями (список всё равно показывается).
+        assertEquals(3, ArrivalPlan.stopsFromRouteStart(stops, null).size)
+    }
+
     // Прямая линия по экватору: 0°..1° долготы (~111 км)
     private val line = listOf(0.0 to 0.0, 0.0 to 0.5, 0.0 to 1.0)
     private val stops = listOf(

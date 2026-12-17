@@ -57,7 +57,6 @@ private fun SpeedChartDemo() {
     var dark by rememberSaveable { mutableStateOf(systemDark) }
     var expanded by rememberSaveable { mutableStateOf(false) }
     var selectedTime by rememberSaveable { mutableStateOf<Long?>(null) }
-    var stripVisible by rememberSaveable { mutableStateOf(true) }
     val selected = demo.track.points.firstOrNull { it.timeMs == selectedTime }
 
     CompositionLocalProvider(LocalPstMapColors provides PstMapColors.forMap(dark)) {
@@ -71,24 +70,8 @@ private fun SpeedChartDemo() {
                 PstButton(if (dark) "Светлая тема" else "Тёмная тема", onClick = { dark = !dark }, kind = PstButtonKind.TONAL)
             }
             Spacer(Modifier.weight(1f))
-            if (stripVisible) {
-                SpeedStrip(
-                    height = 88.dp,
-                    speedKmh = selected?.speedKmh ?: demo.track.points.last().speedKmh,
-                    caption = null,
-                    samples = demo.samples,
-                    limits = demo.limits,
-                    profile = SpeedProfile.FREIGHT,
-                    selectedTimeMs = selectedTime,
-                    emptyText = "Нет данных о скорости",
-                    emptyActionLabel = null,
-                    onEmptyAction = null,
-                    onExpand = { expanded = true },
-                    onHide = { stripVisible = false },
-                )
-            } else {
-                PstButton("Показать мини-график", onClick = { stripVisible = true }, modifier = Modifier.padding(12.dp))
-            }
+            // Полоса скорости с карты убрана (16.12.2026): демо открывает график напрямую.
+            PstButton("Открыть график", onClick = { expanded = true }, modifier = Modifier.padding(12.dp))
         }
 
         if (expanded) {

@@ -10,7 +10,13 @@ import kotlin.math.abs
  */
 
 /** Плечо поезда: крайние станции по названиям и станции плеча с координатами (полный список, по ходу движения). */
-data class TrainLeg(val from: String, val to: String, val stops: List<TrainMapStop> = emptyList()) {
+data class TrainLeg(
+    val from: String,
+    val to: String,
+    val stops: List<TrainMapStop> = emptyList(),
+    /** Линия маршрута плеча по рельсам (построена картой), по ходу движения; пусто - ещё не построена. */
+    val line: List<Pair<Double, Double>> = emptyList(),
+) {
     /** Ключ плеча: названия без регистра и знаков, в порядке следования (как у ключей истории ДУ-61). */
     val key: String get() = "${norm(from)}>${norm(to)}"
 
@@ -30,6 +36,10 @@ data class LegFit(val ends: EndFit, val stopsOnAxis: Int, val stopsTotal: Int) {
     enum class EndFit {
         /** Крайние станции плеча на оси не найдены. */
         NONE,
+        /** Крайние станции плеча не найдены на оси, но сама линия плеча (большинство его станций) лежит на оси:
+         *  крайняя точка плеча могла определиться в справочнике в другом месте (плечо «челябинск» - станция в 10 км
+         *  от концевой «Челябинск-Главный» участка), а маршрут проложен по тем же местам. */
+        LINE,
         /** Ось проходит через обе крайние станции плеча (не дальше [TrackWarnings.STATION_MAX_OFFSET_M]), но по названию их на оси нет. */
         RELAXED,
         /** Обе крайние станции плеча есть на оси по названию. */
@@ -47,19 +57,47 @@ data class LegFit(val ends: EndFit, val stopsOnAxis: Int, val stopsTotal: Int) {
 object LegSection {
     /**
      * Подходит ли участок плечу и насколько: крайние станции плеча на оси по названию ([LegMatch]) или ось проходит через их
-     * координаты; затем считается, сколько станций плеча с координатами лежат на оси (проекция не дальше
-     * [TrackWarnings.STATION_MAX_OFFSET_M]).
+     * координаты; затем считается, сколько станций плеча с координатами лежит на оси (проекция не дальше
+     * [TrackWarnings.STATION_MAX_OFFSET_M]). Крайние станции не нашлись, но большинство станций плеча лежит на оси -
+     * [LegFit.EndFit.LINE]: линия маршрута плеча проложена по тем же местам, что ось участка (16.12.2026, по слову
+     * владельца), а крайняя точка могла определиться в справочнике в другом месте.
      */
     fun fit(section: SectionProfile, leg: TrainLeg): LegFit {
+        val located = leg.stops.map { it.latitude to it.longitude }
+        val onAxis = located.count { (lat, lon) -> nearAxis(section, lat to lon) }
         val ends = when {
             LegMatch.sections(listOf(section), listOf(leg.from, leg.to)).isNotEmpty() -> LegFit.EndFit.STRICT
             nearAxis(section, leg.pointOf(leg.from)) && nearAxis(section, leg.pointOf(leg.to)) -> LegFit.EndFit.RELAXED
+            // Большинство строго больше 2/3: секция на другом направлении от общей станции плеча
+            // (плечо на Дивногорск, ось на Уяр - 2 станции из 4) не подходит.
+            located.size >= 2 && onAxis >= 2 && onAxis * 3 > located.size * 2 -> LegFit.EndFit.LINE
+            // Станций мало (крайние могли определиться в разных местах), но линия маршрута по рельсам совпадает
+            // с осью участка (16.12.2026, по слову владельца «смотреть не только на станции, но и на ось»).
+            lineOnAxisShare(section, leg.line) > LINE_MIN_SHARE -> LegFit.EndFit.LINE
             else -> return LegFit.NONE
         }
-        val located = leg.stops.map { it.latitude to it.longitude }
-        val onAxis = located.count { (lat, lon) -> nearAxis(section, lat to lon) }
         return LegFit(ends, onAxis, located.size)
     }
+
+    /** Доля точек линии маршрута плеча на оси участка: линия семплится (не больше [LINE_SAMPLE_POINTS] точек). */
+    private fun lineOnAxisShare(section: SectionProfile, line: List<Pair<Double, Double>>): Double {
+        if (line.size < 2) return 0.0
+        val step = maxOf(1, line.size / LINE_SAMPLE_POINTS)
+        var on = 0
+        var total = 0
+        for (i in line.indices step step) {
+            val (lat, lon) = line[i]
+            total++
+            if (nearAxis(section, lat to lon)) on++
+        }
+        return if (total == 0) 0.0 else on.toDouble() / total
+    }
+
+    /** Сколько точек линии плеча проверяется на ось (семплинг для скорости). */
+    private const val LINE_SAMPLE_POINTS = 50
+
+    /** Минимальная доля линии плеча на оси, чтобы участок подходил: строго больше 2/3. */
+    private const val LINE_MIN_SHARE = 2.0 / 3.0
 
     /**
      * Самый свежий из участков, чьи крайние станции - это крайние станции плеча (в любом порядке): плечо совпадает с участком.
@@ -74,18 +112,41 @@ object LegSection {
 
     /**
      * Кандидаты по списку участков (ось не нужна): с профилем; у обеих крайних станций плеча есть координаты - габарит участка
-     * накрывает обе (с запасом [BOX_MARGIN_M]); координат нет - обе станции названы в участке.
+     * накрывает обе (с запасом [BOX_MARGIN_M]); координат нет - обе станции названы в участке. Габарит может накрывать и
+     * линию плеча, не его крайнюю точку (точка прибытия «челябинск» - станция в 10 км от концевой «Челябинск-Главный»
+     * участка «Златоуст — Челябинск»): участок-кандидат и тот, чей габарит накрывает большинство станций плеча.
      */
     fun candidates(summaries: List<SectionSummary>, leg: TrainLeg): List<SectionSummary> {
         val points = listOfNotNull(leg.pointOf(leg.from), leg.pointOf(leg.to))
         val withProfile = summaries.withProfile()
         if (points.size == 2) return withProfile.filter { s ->
-            s.box?.let { b -> points.all { (lat, lon) -> b.distanceM(lat, lon) <= BOX_MARGIN_M } } == true
+            s.box?.let { b ->
+                points.all { (lat, lon) -> b.distanceM(lat, lon) <= BOX_MARGIN_M } ||
+                    // Линия плеча (большинство станций строго больше 2/3) в габарите - тот же порог, что у fit(LINE).
+                    (leg.stops.size >= 3 && leg.stops.count { b.distanceM(it.latitude, it.longitude) <= BOX_MARGIN_M } * 3 > leg.stops.size * 2) ||
+                    // Габариты линии маршрута и участка пересекаются: линия по рельсам проходит по тем же местам
+                    // (точки крайних станций могли определиться в других местах).
+                    lineMeetsBox(leg.line, b)
+            } == true
         }
         return withProfile.filter { s ->
             val text = "${s.name} ${s.fromStation} ${s.toStation}"
             SectionPicker.mentions(text, leg.from) && SectionPicker.mentions(text, leg.to)
         }
+    }
+
+    /** Пересекается ли линия маршрута с габаритом участка (с запасом [BOX_MARGIN_M]); пустая линия - нет. */
+    private fun lineMeetsBox(line: List<Pair<Double, Double>>, box: SectionBox): Boolean {
+        if (line.size < 2) return false
+        val latMin = line.minOf { it.first }
+        val latMax = line.maxOf { it.first }
+        val lonMin = line.minOf { it.second }
+        val lonMax = line.maxOf { it.second }
+        // Пересечение прямоугольников с запасом в градусах (~BOX_MARGIN_M).
+        val dLat = BOX_MARGIN_M / FlatMetric.M_PER_DEG_LAT
+        val dLon = BOX_MARGIN_M / FlatMetric.kx((latMin + latMax) / 2.0)
+        return latMax >= box.minLat - dLat && latMin <= box.maxLat + dLat &&
+            lonMax >= box.minLon - dLon && lonMin <= box.maxLon + dLon
     }
 
     /**
@@ -124,6 +185,38 @@ object LegSection {
 
     /** Запас за крайними станциями плеча, внутри которого место всё ещё считается в пределах плеча, км. */
     const val EDGE_MARGIN_KM = 2.0
+
+    /**
+     * Покрытая часть плеча одним участком: цепочка станций плеча ПОДРЯД (индексы [firstStop]..[lastStop]) на оси
+     * участка, км оси от первой до последней по ходу плеча. Даже минимальное совпадение - часть профиля
+     * (16.12.2026, по слову владельца); непокрытые части плеча показываются серой зоной ([PartialLegProfile]).
+     */
+    data class LegCoverage(val sectionId: String, val firstStop: Int, val lastStop: Int, val fromKm: Double, val toKm: Double) {
+        val stops: Int get() = lastStop - firstStop + 1
+    }
+
+    /** Все максимальные цепочки подряд идущих станций плеча на оси участка (длиной ≥ 2 станций). */
+    fun coverageRuns(section: SectionProfile, leg: TrainLeg): List<LegCoverage> {
+        data class Hit(val km: Double, val index: Int)
+        val hits = ArrayList<Hit>()
+        leg.stops.forEachIndexed { i, st ->
+            val hit = section.axis.locator.project(st.latitude, st.longitude) ?: return@forEachIndexed
+            if (abs(hit.offsetM) <= TrackWarnings.STATION_MAX_OFFSET_M) hits += Hit(hit.kmM / 1000.0, i)
+        }
+        val runs = ArrayList<LegCoverage>()
+        var start = 0
+        for (i in 1..hits.size) {
+            if (i == hits.size || hits[i].index != hits[i - 1].index + 1) {
+                if (i - start >= 2) {
+                    val a = hits[start]
+                    val b = hits[i - 1]
+                    runs += LegCoverage(section.id, a.index, b.index, a.km, b.km)
+                }
+                start = i
+            }
+        }
+        return runs
+    }
 
     private fun List<SectionSummary>.withProfile() = filter { it.hasProfile }
 

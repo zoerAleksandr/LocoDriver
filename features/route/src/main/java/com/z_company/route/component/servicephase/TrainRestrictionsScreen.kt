@@ -715,8 +715,18 @@ internal fun restrictionDirectionParity(section: SectionProfile, km: Double, rev
     when (SignalRules.parity(section.signals, km, if (reversed) -1 else 1, section.signalDirections)) {
         TravelParity.EVEN -> TrainParity.EVEN
         TravelParity.ODD -> TrainParity.ODD
-        null -> null
+        // Светофоры не оцифрованы: чётность по километражу — номера километров растут в нечётном направлении.
+        null -> parityByKmMarks(section, km, reversed)
     }
+
+/** Чётность по направлению роста километража (отметка в месте поезда): поезд по росту км — нечётный. */
+private fun parityByKmMarks(section: SectionProfile, km: Double, reversed: Boolean): TrainParity? {
+    val mark = section.kmMarks.lastOrNull { it.km <= km } ?: section.kmMarks.firstOrNull() ?: return null
+    // dir: 1 - километраж растёт вдоль оси, -1 - убывает (0 - не указан, считаем ростом).
+    val growsWithAxis = if (mark.dir < 0) false else true
+    val travelsWithAxis = !reversed
+    return if (growsWithAxis == travelsWithAxis) TrainParity.ODD else TrainParity.EVEN
+}
 
 /**
  * Запись с правками из формы. Километры изменились у записи с участком - ось-привязка (км оси) устарела: запись становится «без участка»

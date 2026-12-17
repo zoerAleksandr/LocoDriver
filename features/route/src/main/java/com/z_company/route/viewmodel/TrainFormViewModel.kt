@@ -693,6 +693,14 @@ class TrainFormViewModel(
     fun trainMapStops(): List<com.z_company.domain.util.TrainMapStop> =
         fullSelectedPhase()?.let { stationDirectory.resolve(it) }?.let(com.z_company.domain.util.TrainMapRoute::stops).orEmpty()
 
+    /**
+     * Станции конкретного плеча с координатами — как [trainMapStops], но для произвольного плеча: карта с Главного
+     * держит локальный выбор плеча, не переписывая поезд (16.12.2026, по слову владельца: «только устанавливало,
+     * если там пусто, но не меняло»).
+     */
+    fun trainMapStopsFor(phase: ServicePhase?): List<com.z_company.domain.util.TrainMapStop> =
+        phase?.let { stationDirectory.resolve(it) }?.let(com.z_company.domain.util.TrainMapRoute::stops).orEmpty()
+
     /** Записанный трек поезда для карты (SCREEN_SPECS §6.9, этап 4а). */
     class TrainMapTrack(
         /** Все точки (по времени) — для тапа по пройденному пути. */
