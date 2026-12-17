@@ -79,7 +79,7 @@ fun SettingsAccountingContent(
                 onClick = { showNightSheet = true },
             )
         }
-        SettingsSectionNote("Интервал ночных часов для расчёта доплаты за работу ночью. Время указывается по МСК.")
+        SettingsSectionNote("Интервал для расчёта доплаты за ночную работу. Укажите местное время по домашнему часовому поясу, даже если маршрут ведёте по МСК.")
 
         SettingsGroupHeader("БУДУЩИЕ МАРШРУТЫ", top = 20.dp, startPad = 4.dp)
         SettingsCard {
@@ -173,7 +173,7 @@ private fun NightRangeSheet(
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Интервал, который считается ночным временем (по МСК)",
+                text = "Укажите начало и конец ночи по домашнему часовому поясу. Переводить время в МСК не нужно.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
