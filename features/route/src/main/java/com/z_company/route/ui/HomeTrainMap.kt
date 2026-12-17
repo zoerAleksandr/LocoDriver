@@ -103,6 +103,8 @@ internal fun HomeTrainMap(
         makeTarget = { viewModel.trainMapMakeTarget() },
         loadConflictText = { viewModel.trainMapConflictText() },
         findStation = { q, near -> railVm.lookup(q, viewModel.userCountry, near) },
+        // Промежуточные станции вдоль построенной линии маршрута - плечо без станций заполняется само.
+        fillLegStations = { departure, arrival, country, points -> railVm.stationsAlong(departure, arrival, country, points) },
         onSetCoordinates = { n, lat, lon -> viewModel.saveStationCoordinates(n, lat, lon) },
         loadZone = { viewModel.trainMapZone() },
         planKey = remember { viewModel.trainMapPlanKey() },

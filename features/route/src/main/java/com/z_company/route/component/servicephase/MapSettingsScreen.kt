@@ -76,6 +76,7 @@ internal object TrainMapPrefs {
     private const val KEY_MORE_PATHS = "more_paths_at_low_zoom"
     private const val KEY_BARE_LEG = "bare_leg_id"
     private const val KEY_CHOSEN_SECTION = "chosen_section_id"
+    private const val KEY_LEG_FILL_HALTS = "leg_fill_show_halts"
 
     private val _sensitivity = MutableStateFlow(LocationSensitivity.DEFAULT)
     private val _profileVisible = MutableStateFlow(true)
@@ -87,6 +88,11 @@ internal object TrainMapPrefs {
     private val _bareLegId = MutableStateFlow<String?>(null)
     /** Участок, выбранный на перегоне, где таких несколько (без плеча поезда): открывается снова, пока поезд в его пределах. */
     private val _chosenSectionId = MutableStateFlow<String?>(null)
+    /**
+     * Остановочные пункты при автоподборе станций плеча (17.12.2026, по слову владельца): по умолчанию выключено -
+     * только станции; для МВПС позже включат, ручка остаётся. Не синхронизируется - настройка устройства.
+     */
+    private val _legFillShowHalts = MutableStateFlow(false)
     private var loaded = false
 
     fun sensitivity(context: Context): StateFlow<Int> {
@@ -181,6 +187,18 @@ internal object TrainMapPrefs {
         _chosenSectionId.value = id
     }
 
+    /** Остановочные пункты в станциях, которые карта подбирает сама (по умолчанию нет - только станции). */
+    fun legFillShowHalts(context: Context): StateFlow<Boolean> {
+        ensureLoaded(context)
+        return _legFillShowHalts.asStateFlow()
+    }
+
+    fun setLegFillShowHalts(context: Context, value: Boolean) {
+        ensureLoaded(context)
+        runCatching { prefs(context).edit().putBoolean(KEY_LEG_FILL_HALTS, value).apply() }
+        _legFillShowHalts.value = value
+    }
+
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     @Synchronized
@@ -197,11 +215,15 @@ internal object TrainMapPrefs {
             _morePaths.value = p.getBoolean(KEY_MORE_PATHS, false)
             _bareLegId.value = p.getString(KEY_BARE_LEG, null)
             _chosenSectionId.value = p.getString(KEY_CHOSEN_SECTION, null)
+            _legFillShowHalts.value = p.getBoolean(KEY_LEG_FILL_HALTS, false)
         }
     }
 }
 
 internal enum class MapTheme { APP, LIGHT, DARK }
+
+/** Показывать в «Настройках карты» ручку «Остановочные пункты плеча»: скрыта до появления режима МВПС. */
+private const val SHOW_LEG_FILL_HALTS_SETTING = false
 
 /** Тема подложки, общая для основной карты, карты редактора плеча и остальных MapLibre-экранов. */
 @Composable
@@ -245,6 +267,8 @@ internal fun MapSettingsScreen(
     onMapTheme: (MapTheme) -> Unit,
     morePathsAtLowZoom: Boolean,
     onMorePathsAtLowZoomChange: (Boolean) -> Unit,
+    legFillShowHalts: Boolean = false,
+    onLegFillShowHaltsChange: (Boolean) -> Unit = {},
     onOpenVoice: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -342,6 +366,27 @@ internal fun MapSettingsScreen(
                     }
                 }
                 if (!viewOnly) {
+                    // Ручка «Остановочные пункты плеча» пока скрыта из UI (17.12.2026, по слову владельца: «позже
+                    // будем это реализовывать» - для МВПС). Сама настройка и фильтр в автоподборе работают
+                    // (TrainMapPrefs.legFillShowHalts, по умолчанию выключено - только станции).
+                    if (SHOW_LEG_FILL_HALTS_SETTING) {
+                        SettingsCard {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Остановочные пункты плеча", style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+                                    Text(
+                                        "Включать о.п. в станции, которые карта подбирает сама при построении маршрута. Выключено — только станции.",
+                                        style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted,
+                                    )
+                                }
+                                Switch(
+                                    checked = legFillShowHalts,
+                                    onCheckedChange = onLegFillShowHaltsChange,
+                                    colors = SwitchDefaults.colors(checkedTrackColor = Pst.accent),
+                                )
+                            }
+                        }
+                    }
                     SettingsCard {
                         Text(
                             text = "Поезд на плане",

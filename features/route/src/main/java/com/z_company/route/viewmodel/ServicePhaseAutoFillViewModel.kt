@@ -249,6 +249,65 @@ class ServicePhaseAutoFillViewModel : ViewModel(), KoinComponent {
         run()
     }
 
+    /**
+     * Промежуточные станции вдоль пути через [points] по порядку — тихое заполнение плеча без станций при
+     * построении линии маршрута на карте (17.12.2026, по слову владельца: «поиск выполнялся всегда»).
+     * Путь строго через точки — тот же маршрут, что уже показан («молчаливых кратчайших путей» нет).
+     * null — не вышло (лимит, сеть, крайние не нашлись или неоднозначны): молча, без состояний экрана.
+     */
+    internal suspend fun stationsAlong(
+        departure: String,
+        arrival: String,
+        country: String,
+        points: List<Pair<Double, Double>>,
+    ): List<com.z_company.domain.entities.setting.ServicePhaseStation>? {
+        if (departure.isBlank() || arrival.isBlank() || points.size < 2) return null
+        if (GeoRateLimit.remainingMs() > 0) return null
+        val dep = points.first()
+        val arr = points.last()
+        val vias = points.subList(1, points.size - 1)
+        return try {
+            val token = bearerOrNull()
+            val result = withTimeout(TIMEOUT_MS) {
+                api.suggestServicePhaseStations(
+                    token,
+                    ServicePhaseSuggestRequest(
+                        departureStation = departure.trim(),
+                        arrivalStation = arrival.trim(),
+                        country = country.ifBlank { "RU" },
+                        departurePoint = LatLon(dep.first, dep.second),
+                        arrivalPoint = LatLon(arr.first, arr.second),
+                        viaPoints = vias.map { (lat, lon) -> LatLon(lat, lon) },
+                    ),
+                )
+            }
+            if (result.status != "ok") null
+            else {
+                // По слову владельца 17.12.2026: автоподбор пишет только станции; о.п. (kind="halt") - по ручке
+                // «Остановочные пункты плеча» в настройках карты (позже нужна для МВПС, по умолчанию выключена).
+                val halts = com.z_company.route.component.servicephase.TrainMapPrefs.legFillShowHalts(appContext).value
+                result.stations.mapNotNull { st ->
+                    if (st.kind == "halt" && !halts) return@mapNotNull null
+                    com.z_company.domain.entities.setting.ServicePhaseStation(
+                        name = st.name,
+                        latitude = st.latitude,
+                        longitude = st.longitude,
+                        kmFromStart = st.kmFromStart,
+                        kind = if (st.kind == "halt") com.z_company.domain.entities.setting.ServicePhaseStationKind.HALT
+                        else com.z_company.domain.entities.setting.ServicePhaseStationKind.STATION,
+                        esr = st.esr?.takeIf(String::isNotBlank),
+                        osmId = st.osmId,
+                        source = com.z_company.domain.entities.setting.ServicePhaseStationSource.OSM,
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun choose(end: PhaseEnd, candidate: OsmStationCandidate) {
         val r = request ?: return
         request = when (end) {

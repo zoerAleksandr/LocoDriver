@@ -224,6 +224,9 @@ internal fun TrainMapScreen(
     loadConflictText: suspend () -> String? = { null },
     /** Поиск станции по названию на карте (сервер) рядом с точками плеча; null в ответе - ошибка сети/сервиса; null-параметр - поиска нет. */
     findStation: (suspend (String, List<Pair<Double, Double>>) -> List<com.z_company.repository.remote_rest.response.OsmStationCandidate>?)? = null,
+    /** Тихий поиск промежуточных станций вдоль построенного пути (точки по порядку: крайние + путь): заполняет
+     *  плечо без станций при построении линии маршрута (17.12.2026); null в ответе - не вышло; null-параметр - функции нет. */
+    fillLegStations: (suspend (departure: String, arrival: String, country: String, points: List<Pair<Double, Double>>) -> List<com.z_company.domain.entities.setting.ServicePhaseStation>?)? = null,
     /** Записать в справочник координаты, указанные пользователем на карте вручную (станция, широта, долгота); null - ручного выбора нет. */
     onSetCoordinates: (suspend (String, Double, Double) -> Boolean)? = null,
     /** Пояс отображения времени (displayTimeZone), нужен для ввода планового времени, когда трека нет. */
@@ -305,6 +308,9 @@ internal fun TrainMapScreen(
         var aheadReroute by remember { mutableStateOf<List<Pair<Double, Double>>?>(null) }
         val triedFactRuns = remember { mutableSetOf<String>() }
         var fittedKey by remember { mutableStateOf<String?>(null) }
+        // Камера «встала» на текущий показ (17.12.2026): каждый охват/ведомое следование поднимают счётчик - лоадинг
+        // ждёт его движения, чтобы за сферой карта уже стояла на нужном месте.
+        var arrangedSerial by remember { mutableIntStateOf(0) }
         var track by remember { mutableStateOf<TrainFormViewModel.TrainMapTrack?>(null) }
         var liveSpeed by remember { mutableStateOf<Double?>(null) }
         var liveAtMs by remember { mutableStateOf(0L) }
@@ -361,35 +367,39 @@ internal fun TrainMapScreen(
                 sLonMax >= lLonMin - 0.5 && sLonMin <= lLonMax + 0.5
             return if (ok) line else null
         }
-        // Лоадинг смены участка/плеча (15–16.12.2026): полноэкранный оверлей при КАЖДОЙ смене — счётчик
+        // Лоадинг смены участка/плеча (15–17.12.2026): полноэкранный оверлей при КАЖДОЙ смене — счётчик
         // [ProfileModel.sectionSwitchTick] тикает и на закэшированный участок (мгновенный), и на загрузку по сети
-        // ([loadingSection]). Держим минимум [SECTION_LOADING_MIN_MS] и пока идёт загрузка, но не дольше
-        // [SECTION_SWITCH_MAX_MS]; подписи под сферой ротируются по таймеру.
+        // ([loadingSection]). Держим минимум [SECTION_LOADING_MIN_MS], пока идёт загрузка и пока показ НЕ СОБРАН
+        // ([mapReady]: участок найден, станции определены, камера встала — за сферой всё готово, 17.12.2026),
+        // но не дольше [SECTION_SWITCH_MAX_MS].
         var sectionLoadStep by remember { mutableIntStateOf(0) }
         var sectionLoadShownSinceMs by remember { mutableStateOf<Long?>(null) }
+        val mapReady = remember { mutableStateOf(false) }
         LaunchedEffect(profileModel.sectionSwitchTick) {
             if (profileModel.sectionSwitchTick == 0) return@LaunchedEffect
             sectionLoadStep = 0
+            val startSerial = arrangedSerial
             val sinceMs = System.currentTimeMillis()
             sectionLoadShownSinceMs = sinceMs
             while (true) {
                 delay(250)
                 val elapsed = System.currentTimeMillis() - sinceMs
-                if (elapsed / 2_500 > sectionLoadStep) sectionLoadStep = (elapsed / 2_500).toInt()
                 if (elapsed >= SECTION_SWITCH_MAX_MS) break
-                if (elapsed >= SECTION_LOADING_MIN_MS && !profileModel.loadingSection) break
+                if (elapsed >= SECTION_LOADING_MIN_MS && !profileModel.loadingSection &&
+                    arrangedSerial > startSerial && mapReady.value
+                ) break
             }
             sectionLoadShownSinceMs = null
         }
         val sectionLoading = sectionLoadShownSinceMs != null
-        // Лоадинг открытия карты (§6.9, 14.12.2026): пока положение и участок не определились, экран закрывает сфера —
-        // минимум [LOCATING_MIN_MS] (не мигает), не дольше [LOCATING_MAX_MS]; блок «Выберите участок» появляется только
-        // когда участка действительно нет, а не на миг загрузки.
+        // Лоадинг открытия карты (§6.9, 14.12.2026): пока показ не собран (положение, участок, станции, камера),
+        // экран закрывает сфера — минимум [LOCATING_MIN_MS] (не мигает), не дольше [LOCATING_MAX_MS]; блок
+        // «Выберите участок» появляется только когда участка действительно нет, а не на миг загрузки.
         val openedAtMs = remember { System.currentTimeMillis() }
         var locating by remember { mutableStateOf(!viewOnly) }
-        LaunchedEffect(viewOnly, profileModel.section) {
+        LaunchedEffect(viewOnly, mapReady.value) {
             if (!locating) return@LaunchedEffect
-            if (!viewOnly && profileModel.section == null) return@LaunchedEffect
+            if (!viewOnly && !mapReady.value) return@LaunchedEffect
             val elapsed = System.currentTimeMillis() - openedAtMs
             if (elapsed < LOCATING_MIN_MS) delay(LOCATING_MIN_MS - elapsed)
             locating = false
@@ -397,6 +407,16 @@ internal fun TrainMapScreen(
         LaunchedEffect(Unit) {
             delay(LOCATING_MAX_MS)
             locating = false
+        }
+        // Ротация подписей под сферой — и при открытии, и при смене участка (17.12.2026): один таймер на весь оверлей.
+        LaunchedEffect(locating, sectionLoadShownSinceMs != null) {
+            if (!locating && sectionLoadShownSinceMs == null) return@LaunchedEffect
+            val sinceMs = System.currentTimeMillis()
+            while (locating || sectionLoadShownSinceMs != null) {
+                delay(250)
+                val elapsed = System.currentTimeMillis() - sinceMs
+                if (elapsed / 2_500 > sectionLoadStep) sectionLoadStep = (elapsed / 2_500).toInt()
+            }
         }
         val profileSpeedReady = profileTrainReady && (profileTrainId == null || selectedProfileTrain != null) &&
             profileModel.train == selectedProfileTrain && !profileModel.awaitingSpeedCertificate
@@ -536,6 +556,7 @@ internal fun TrainMapScreen(
         val mapTheme by TrainMapPrefs.mapTheme(context).collectAsState()
         val darkMap = rememberMapThemeIsDark()
         val morePathsAtLowZoom = rememberMorePathsAtLowZoom()
+        val legFillShowHalts by TrainMapPrefs.legFillShowHalts(context).collectAsState()
         val latestDarkMap = rememberUpdatedState(darkMap)
         var appliedDarkMap by remember { mutableStateOf<Boolean?>(null) }
         var appliedMorePaths by remember { mutableStateOf<Boolean?>(null) }
@@ -1008,6 +1029,70 @@ internal fun TrainMapScreen(
             val line = (railState as? ServicePhaseAutoFillViewModel.RailLineResult.Ok)?.line ?: return@LaunchedEffect
             val forStops = lineForCurrentStops(line) ?: return@LaunchedEffect
             if (!sectionAsRoute) profileModel.routeLineBuilt(forStops)
+        }
+        // Промежуточные станции плеча при построении маршрута (17.12.2026, по слову владельца: «поиск выполнялся
+        // всегда»): линия построена, а станций у плеча нет - ищем вдоль ЭТОЙ же линии (путь строго через её точки,
+        // «молчаливых кратчайших путей» нет) и записываем в плечо. Один раз на плечо за запуск; концы и расстояние
+        // плеча не трогаем. Не вышло (сеть, лимит) - молча, повторится при следующем построении.
+        val legStationsFilledFor = remember { mutableStateOf(setOf<String>()) }
+        LaunchedEffect(railState, legCtx?.phase?.id, sectionAsRoute) {
+            // Только линия ЭТОГО плеча: railState до перестройки держит прежнюю (маршрут «не мигает»), её via-точки
+            // чужие - фильтр по остановкам, как у подсылки routeLineBuilt.
+            val line = (railState as? ServicePhaseAutoFillViewModel.RailLineResult.Ok)?.line?.let { lineForCurrentStops(it) }
+            if (line == null) return@LaunchedEffect
+            if (sectionAsRoute || viewOnly) return@LaunchedEffect
+            val ctx = legCtx ?: return@LaunchedEffect
+            val phase = ctx.phase ?: return@LaunchedEffect
+            val fill = fillLegStations ?: return@LaunchedEffect
+            if (phase.intermediateStations.isNotEmpty()) return@LaunchedEffect
+            if (phase.id in legStationsFilledFor.value) return@LaunchedEffect
+            val dep = phase.departurePoint?.let { it.latitude to it.longitude } ?: line.first()
+            val arr = phase.arrivalPoint?.let { it.latitude to it.longitude } ?: line.last()
+            // Путь задаём точками построенной линии (до 12 равномерно между концами) - поиск строго по этому маршруту.
+            val inner = if (line.size <= 2) emptyList() else {
+                val n = minOf(12, line.size - 2)
+                (1..n).map { i -> line[((i.toDouble() / (n + 1)) * (line.size - 1)).toInt().coerceIn(1, line.size - 2)] }
+            }
+            // Отметку ставим ПОСЛЕ вызова: перестройка линии меняет ключ эффекта и отменяет корутину посреди
+            // запроса - отменённая попытка не должна навсегда закрыть плечо.
+            val found = fill(phase.departureStation, phase.arrivalStation, ctx.country, listOf(dep) + inner + listOf(arr))
+            legStationsFilledFor.value = legStationsFilledFor.value + phase.id
+            val current = legCtx?.phase
+            if (!found.isNullOrEmpty() && current?.id == phase.id && current.intermediateStations.isEmpty()) {
+                ctx.picker?.save(phase.copy(intermediateStations = found), false)
+            }
+        }
+        // Готовность показа для лоадинга (17.12.2026, по слову владельца: «когда он скроется - всё готово»):
+        // участок найден (или его точно нет / показываем плечо), станции определены (не идёт ни определение крайних,
+        // ни автозаполнение промежуточных), линия маршрута собрана под текущие остановки, камера встала
+        // ([arrangedSerial] двигнулся). Считаем заново на каждое изменение входов.
+        LaunchedEffect(
+            viewOnly, sectionAsRoute, hasRoute, stops, railState, arrangedSerial,
+            profileModel.section, profileModel.noSectionShown, profileModel.loadingSection, profileModel.legHoldView,
+            mapLeg?.running, legCtx?.phase?.id, legCtx?.phase?.intermediateStations, legStationsFilledFor.value,
+        ) {
+            val phase = legCtx?.phase
+            val rail = railState
+            mapReady.value = viewOnly ||
+                (
+                    // Участок: найден, показываем плечо или его точно нет (не в процессе поиска — иначе «нет рядом»
+                    // мелькает, пока участок грузится).
+                    profileModel.section != null || profileModel.legHoldView ||
+                        (!profileModel.loadingSection && profileModel.noSectionShown)
+                    ) &&
+                (
+                    // Станции: определение крайних не идёт; промежуточные либо есть, либо автозаполнение уже отработало.
+                    mapLeg?.running != true && (!hasRoute || sectionAsRoute || phase == null ||
+                        phase.intermediateStations.isNotEmpty() || phase.id in legStationsFilledFor.value)
+                    ) &&
+                (
+                    // Линия маршрута построена под текущие остановки (или её не нужно строить / не вышло).
+                    !hasRoute || sectionAsRoute || sectionAxisLine.isNotEmpty() ||
+                        lineForCurrentStops((rail as? ServicePhaseAutoFillViewModel.RailLineResult.Ok)?.line) != null ||
+                        rail is ServicePhaseAutoFillViewModel.RailLineResult.NoPath ||
+                        rail is ServicePhaseAutoFillViewModel.RailLineResult.Failed
+                    ) &&
+                arrangedSerial > 0
         }
         val stopsState = remember { StopRefreshState() }
         fun refreshStopSources(cause: Int = REFRESH_DATA) {
@@ -1839,13 +1924,23 @@ internal fun TrainMapScreen(
         // трек или первая точка.
         LaunchedEffect(styleGen, styleReady, railState, myFix != null, track != null, profileModel.farSectionView) {
             val hasTrack = track != null
-            if (!styleReady || (!hasRoute && !hasTrack)) return@LaunchedEffect
+            if (!styleReady || (!hasRoute && !hasTrack)) {
+                // Стиль готов, охватывать нечего - камера уже на месте; лоадинг этого ждёт (arrangedSerial).
+                if (styleReady) arrangedSerial++
+                return@LaunchedEffect
+            }
             // В движении при включённом следовании камеру ведёт положение, а не охват маршрута.
-            if (follow && (ride || liveSpeed?.let { it >= moveThresholdKmh } == true) && nowMs - liveAtMs < 15_000) return@LaunchedEffect
+            if (follow && (ride || liveSpeed?.let { it >= moveThresholdKmh } == true) && nowMs - liveAtMs < 15_000) {
+                arrangedSerial++
+                return@LaunchedEffect
+            }
             val m = map ?: return@LaunchedEffect
             val line = lineForCurrentStops((railState as? ServicePhaseAutoFillViewModel.RailLineResult.Ok)?.line)
             val key = "${line?.size}|${myFix != null}|$hasTrack"
-            if (fittedKey == key) return@LaunchedEffect
+            if (fittedKey == key) {
+                arrangedSerial++
+                return@LaunchedEffect
+            }
             fittedKey = key
             // Дальний участок или выбранное плечо без участка: охват - только маршрут, без текущей локации и трека.
             val farView = profileModel.farSectionView || legHoldOffRoute
@@ -1854,6 +1949,7 @@ internal fun TrainMapScreen(
             val pad = (48 * density).toInt()
             // Сверху плашка, справа кнопки, снизу панели.
             fitCameraTo(m, pts, pad, pad * 2, pad * 2, pad * 3, animate = true, userZoom = userZoom)
+            arrangedSerial++
         }
         // Дальний участок (15.12.2026, по слову владельца): карта показывают его целиком - охват по станциям и оси,
         // без перемещения к текущей локации. Общий охват выше исключает локацию и трек, но мог уже «уместиться» раньше -
@@ -1867,6 +1963,7 @@ internal fun TrainMapScreen(
                 val pad = (48 * density).toInt()
                 fitCameraTo(m, pts, pad, pad * 2, pad * 2, pad * 3, animate = true)
             }
+            arrangedSerial++
         }
         // Выбранное плечо без участка (16.12.2026, по слову владельца: «маршрут нужно строить в любом случае»):
         // линия по рельсам строится по станциям плеча — при каждом выборе плеча камера летит к его маршруту
@@ -1883,6 +1980,7 @@ internal fun TrainMapScreen(
                 val pad = (48 * density).toInt()
                 fitCameraTo(m, pts, pad, pad * 2, pad * 2, pad * 3, animate = true)
             }
+            arrangedSerial++
         }
         DisposableEffect(Unit) {
             mapView.onStart()
@@ -2427,6 +2525,8 @@ internal fun TrainMapScreen(
                     onMapTheme = { TrainMapPrefs.setMapTheme(context, it) },
                     morePathsAtLowZoom = morePathsAtLowZoom,
                     onMorePathsAtLowZoomChange = { TrainMapPrefs.setMorePaths(context, it) },
+                    legFillShowHalts = legFillShowHalts,
+                    onLegFillShowHaltsChange = { TrainMapPrefs.setLegFillShowHalts(context, it) },
                     onOpenVoice = { showSettings = false; showVoiceSettings = true },
                     onDismiss = { showSettings = false },
                 )
@@ -2645,13 +2745,15 @@ internal fun TrainMapScreen(
                 )
             }
 
-            // Лоадинг открытия и смены участка: сфера на весь экран (нажатия под ней не проходят); при смене участка
-            // подпись под сферой меняется по таймеру, как в блоке определения (16.12.2026, по слову владельца).
+            // Лоадинг открытия и смены участка: сфера на весь экран, фон НЕПРОЗРАЧНЫЙ (17.12.2026, по слову владельца);
+            // нажатия под ней не проходят. Подпись под сферой ротируется по таймеру и при открытии, и при смене
+            // участка (17.12.2026); оверлей держится, пока показ не собран (участок, станции, камера) — когда
+            // скроется, всё готово.
             if ((locating || sectionLoading) && !mapHintsOpen) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Pst.bg.copy(alpha = 0.94f))
+                        .background(Pst.bg)
                         .pointerInput(Unit) { detectTapGestures { } },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -2660,19 +2762,11 @@ internal fun TrainMapScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         LoadingSphere(diameter = 96.dp)
-                        if (sectionLoading && !locating) {
-                            Crossfade(
-                                targetState = SectionLoadingCaptions[sectionLoadStep.coerceIn(0, SectionLoadingCaptions.lastIndex)],
-                                label = "map-section-loading-caption",
-                            ) { c ->
-                                Text(c, style = Pst.sans.copy(fontSize = 15.sp), color = Pst.textMuted)
-                            }
-                        } else {
-                            Text(
-                                "Определяем положение и участок…",
-                                style = Pst.sans.copy(fontSize = 15.sp),
-                                color = Pst.textMuted,
-                            )
+                        Crossfade(
+                            targetState = SectionLoadingCaptions[sectionLoadStep.coerceIn(0, SectionLoadingCaptions.lastIndex)],
+                            label = "map-section-loading-caption",
+                        ) { c ->
+                            Text(c, style = Pst.sans.copy(fontSize = 15.sp), color = Pst.textMuted)
                         }
                     }
                 }

@@ -497,6 +497,8 @@ fun HomeScreen(
                 if (phase == null) railVm.railLine(points)
                 else railVm.plannedRailLine(sectionRepo, phase.departureStation, phase.arrivalStation, points)
             },
+            // Промежуточные станции вдоль построенной линии маршрута - и на карте без поезда (§6.9, как в HomeTrainMap).
+            fillLegStations = { departure, arrival, country, points -> railVm.stationsAlong(departure, arrival, country, points) },
             currentFix = { com.z_company.route.util.DeviceLocation.currentFix(mapContext.applicationContext) },
             autoRecording = bareAutoState.enabled,
             onToggleRecording = bareToggle,
