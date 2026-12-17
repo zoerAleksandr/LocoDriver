@@ -183,25 +183,15 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
     val checkedNow = pastChecked.filter { it in pastIds }.toSet()
     val placements by rememberPlacements(active, model.stopPoints)
     var added by remember { mutableStateOf(0) }
-    val fact = model.usesFactWarningPlaces
-    val legStops = if (fact) emptyList() else model.stopPoints
+    val legStops = model.stopPoints
     val allPlaces = remember(section, reversed, legStops) { warningPlaces(section, reversed, legStops) }
-    val junction = model.junctionAhead(section, reversed)
-    val factRange = model.factWarningRange(section, reversed)
     val posKm = model.position?.takeIf { !it.offRoute }?.kmAxis
-    val places = remember(allPlaces, fact, factRange, reversed, posKm) {
-        if (fact) {
-            // Положение ещё не определилось - показываем все станции и перегоны участка: они уже известны
-            // («участок = плечо», 17.12.2026), пустой список данных не добавляет.
-            if (factRange == null) allPlaces
-            else allPlaces.filter { pl ->
-                FactRoute.containsAheadEnd(factRange, pl.startKm, pl.endKm, reversed)
-            }
-        } else {
-            allPlaces.filter { pl ->
-                posKm == null || if (reversed) pl.startKm <= posKm + 0.05 else pl.endKm >= posKm - 0.05
-            }.ifEmpty { allPlaces }
-        }
+    // Единая фильтрация для любого показа (участок выбран или «по факту», 17.12.2026): пройденные места не
+    // предлагаются - по позиции на оси; позиции нет (слабый GPS) - показать всё, фильтровать нечем.
+    val places = remember(allPlaces, reversed, posKm) {
+        allPlaces.filter { pl ->
+            posKm == null || if (reversed) pl.startKm <= posKm + 0.05 else pl.endKm >= posKm - 0.05
+        }.ifEmpty { allPlaces }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         FollowDeviceOrientation()
@@ -295,9 +285,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
                 leg = shownLeg,
                 places = places.map { WhereItem(it.title, it.isStation) },
                 hint = when {
-                    fact && places.isEmpty() -> "Впереди на этом отрезке нет станций или перегонов для добавления."
-                    junction != null -> "Выберите станцию или перегон до ближайшей развилки" +
-                        (junction.name.takeIf { it.isNotEmpty() }?.let { " (до ст. $it)" } ?: "") + "."
+                    places.isEmpty() -> "На этом участке нет станций или перегонов для добавления."
                     else -> "Выберите станцию или перегон участка."
                 },
                 onPick = {

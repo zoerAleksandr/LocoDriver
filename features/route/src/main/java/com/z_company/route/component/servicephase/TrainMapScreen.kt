@@ -264,6 +264,8 @@ internal fun TrainMapScreen(
     chosenSectionId: String? = null,
     /** Карта без поезда: выбранный участок держит и показанное плечо - важнее правила о самом свежем участке плеча. */
     chosenSectionHoldsLeg: Boolean = false,
+    /** «По факту» выбрано владельцем (кнопка в шторке): участок подбирается по положению молча, без вопросов о выборе. */
+    factPreferred: Boolean = false,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -339,6 +341,7 @@ internal fun TrainMapScreen(
             chosenSectionId = chosenSectionId,
             chosenSectionHoldsLeg = chosenSectionHoldsLeg,
             askSectionChoice = !viewOnly,
+            factPreferred = factPreferred,
         )
         // «Участок = плечо» (§6.9): свой участок (плечо) не выбран, а участок справочника показан — его станции становятся
         // маршрутом карты на весь участок: линия по оси (без сети), маркеры станций, «Цель» и ETA. Профиль модели при этом
@@ -474,6 +477,10 @@ internal fun TrainMapScreen(
             // Своё плечо выбрано в шторке (и повторно то же) — все данные переключаются на него.
             onPhasePicked = { phasePickTick++ },
             shownSectionId = profileModel.section?.id,
+            // «По факту» в шторке: выбор участка и показ плеча сняты, участок подбирается по положению молча;
+            // на голой карте это ещё и подавление вопросов «Выберите участок» (флаг на устройстве).
+            useFact = { profileModel.useAuto() },
+            factActive = factPreferred,
         )
         // Тик срабатывает после пересборки маршрута на плече: ручной просмотр участка заканчивается, профиль
         // переключается на участок плеча (дальний грузится с полноэкранным лоадингом), без опубликованного

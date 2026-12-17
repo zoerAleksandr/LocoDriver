@@ -78,6 +78,8 @@ internal class LegPicker(
      * она запоминает его и выбирает плечо (вариант без плеча на карте поезда выбранное плечо не меняет).
      */
     val pickSection: ((id: String, leg: ServicePhase?) -> Unit)? = null,
+    /** «По факту» выбрано в шторке: снять выбор участка/плеча и вернуться к подбору по положению; null — нельзя. */
+    val clearSection: (() -> Unit)? = null,
 )
 
 /**
@@ -239,6 +241,10 @@ internal fun rememberMapLeg(
     onPhasePicked: () -> Unit = {},
     /** Участок, который карта показывает сейчас (для отметки в окне выбора); null — участок ещё не показан. */
     shownSectionId: String? = null,
+    /** «По факту» выбрано в шторке: участок подбирается по положению молча, без вопросов о выборе. */
+    factActive: Boolean = false,
+    /** Кнопка «По факту» в шторке: снять ручной показ участка/плеча (ProfileModel.useAuto). */
+    useFact: () -> Unit = {},
 ): MapLeg? {
     val ctx = leg ?: return null
     val picker = ctx.picker ?: return null
@@ -538,6 +544,9 @@ internal fun rememberMapLeg(
             selectedSectionId = shownSectionId,
             onPickSection = { pickSectionId(it) },
             onSelectPhase = { pickerOpen = false; pick(it); latestPhasePicked() },
+            // «По факту» (17.12.2026): выбор участка/плеча снят, вопросы о участке подавлены, пока не выберут.
+            onUseFact = { useFact(); currentPicker.clearSection?.invoke(); pickerOpen = false },
+            factActive = factActive,
             onCreate = { pickerOpen = false; openEditor(MapLegEditor(null, autoFill = false)) },
             // «Сменить маршрут» — определённому своему участку: обе крайние станции на карте известны, между ними ищутся другие пути.
             onChangeRoute = phase?.takeIf(LegDetermination::canChangeRoute)?.let { p -> { pickerOpen = false; startChange(p) } },

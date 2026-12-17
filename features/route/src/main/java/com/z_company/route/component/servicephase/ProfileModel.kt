@@ -658,6 +658,11 @@ internal class ProfileModel(
 
     /** Просмотр трека: участок «по факту» подбирается сам, как раньше, - выбрать на этом экране нечем. */
     var askSectionChoice: Boolean = true
+    /**
+     * «По факту» выбрано владельцем (17.12.2026, кнопка в шторке выбора): вопросы о участке подавлены - блок «Выберите
+     * участок» и автопоказ шторки не появляются, ближайший участок показывается «по факту» молча, пока не выберут.
+     */
+    var factPreferred: Boolean = false
 
     /** Виртуальный участок из графа стыков (плечо через несколько участков); показывается как обычный. */
     private var virtualSection: SectionProfile? = null
@@ -1573,12 +1578,6 @@ internal class ProfileModel(
         val w = resolved.warning
         val visible = section ?: return "Участок изменился. Выберите место заново."
         val s = warningSections().firstOrNull { it.id == w.sectionId } ?: return "Участок изменился. Выберите место заново."
-        if (usesFactWarningPlaces) {
-            val range = factWarningRange(visible, reversed) ?: return "Границы участка по факту пока не определены."
-            if (!FactRoute.containsAheadEnd(range, resolved.fromKm, resolved.toKm, reversed)) {
-                return "Предупреждение выходит за пределы отрезка впереди поезда."
-            }
-        }
         val store = warningStore ?: return "Не удалось сохранить предупреждение."
         val k = warningsKeyFor(s)
         val t = train
@@ -3312,7 +3311,8 @@ internal class ProfileModel(
         val legSection = if (chosenSectionHoldsLeg && preferredSectionId in legIds) preferredSectionId else legSectionId
         var asked: List<LocatedSection>? = null
         // Без плеча (нет ни поезда с плечом, ни самого поезда) участок на перегоне с разными участками карта не выбирает сама.
-        val asking = askSectionChoice && names.size < 2
+        // «По факту» выбрано владельцем (17.12.2026): вопросов нет — ближайший участок подставляется молча.
+        val asking = askSectionChoice && !factPreferred && names.size < 2
         // По точке из прошлой сессии выбранный участок не подставляется и выбор не предлагается - решит первый живой фикс.
         val byOldFix = asking && !lastFixLive
         if (byOldFix && factChoiceForFix(near, preferredSectionId, autoId, oldFix = true) == null) {
@@ -3871,6 +3871,8 @@ internal fun rememberProfileModel(
     chosenSectionHoldsLeg: Boolean = false,
     /** Предлагать выбрать участок, когда на перегоне их несколько и плеча нет (в просмотре трека выбрать нечем). */
     askSectionChoice: Boolean = true,
+    /** «По факту» выбрано владельцем (кнопка в шторке): вопросы о участке подавлены, ближайший участок показывается молча. */
+    factPreferred: Boolean = false,
 ): ProfileModel {
     val repo: SectionProfileRepository = koinInject()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -3919,6 +3921,7 @@ internal fun rememberProfileModel(
     model.preferredSectionId = chosenSectionId ?: rememberedSection
     model.chosenSectionHoldsLeg = chosenSectionHoldsLeg
     model.askSectionChoice = askSectionChoice
+    model.factPreferred = factPreferred
     LaunchedEffect(model, workPeriod) {
         if (workPeriod == null) model.followWorkPeriod(null)
     }

@@ -147,11 +147,12 @@ class TrainMapLegViewModel : ViewModel(), KoinComponent {
         _loaded.value = true
     }
 
-    /** Выбрать плечо для карты (запоминается между открытиями); null — снять выбор. */
+    /** Выбрать плечо для карты (запоминается между открытиями); null — снять выбор. Любой выбор сбрасывает «По факту». */
     fun select(phase: ServicePhase?) {
         selectedId.value = phase?.id
         TrainMapPrefs.setBareLegId(appContext, phase?.id)
         _openSection.value = null
+        TrainMapPrefs.setSectionFactPreferred(appContext, false)
     }
 
     /**
@@ -164,6 +165,22 @@ class TrainMapLegViewModel : ViewModel(), KoinComponent {
         selectedId.value = leg?.id
         TrainMapPrefs.setBareLegId(appContext, leg?.id)
     }
+
+    /**
+     * «По факту» выбрано владельцем (17.12.2026, кнопка в шторке выбора): выбор участка снят, блок «Выберите участок»
+     * и автопоказ шторки подавлены — участок подбирается по положению молча, пока не выберут другой. Любой выбор
+     * участка/плеча сбрасывает.
+     */
+    fun useFact() {
+        TrainMapPrefs.setChosenSectionId(appContext, null)
+        TrainMapPrefs.setBareLegId(appContext, null)
+        TrainMapPrefs.setSectionFactPreferred(appContext, true)
+        selectedId.value = null
+        _openSection.value = null
+    }
+
+    /** Активно ли «По факту» (кнопкой в шторке); сбрасывается любым выбором участка/плеча. */
+    val factPreferred: StateFlow<Boolean> = TrainMapPrefs.sectionFactPreferred(appContext)
 
     /** Сохранить плечо из редактора: новое добавляется, существующее обновляется; [createReverse] — создать и обратное. */
     fun save(phase: ServicePhase, createReverse: Boolean) {

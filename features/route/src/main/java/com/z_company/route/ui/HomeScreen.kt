@@ -486,6 +486,7 @@ fun HomeScreen(
         val legStationNames by legVm.stationNames.collectAsState()
         val legCountry by legVm.country.collectAsState()
         val legSection by legVm.openSection.collectAsState()
+        val legFactPreferred by legVm.factPreferred.collectAsState()
         val railVm: com.z_company.route.viewmodel.ServicePhaseAutoFillViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
         val sectionRepo: com.z_company.repository.remote_rest.tracks.SectionProfileRepository = org.koin.compose.koinInject()
         TrainMapScreen(
@@ -523,11 +524,14 @@ fun HomeScreen(
                     addStationNames = { legVm.addStationNames(it) },
                     pickerTitle = "Плечо на карте",
                     pickSection = { id, leg -> legVm.showSection(id, leg) },
+                    // «По факту» в шторке: выбор участка и плеча снят, вопросы о участке подавлены (17.12.2026).
+                    clearSection = { legVm.useFact() },
                 ),
             ),
             // Участок, выбранный на этом перегоне раньше (восстановлен, только пока поезд в его пределах), держит и плечо карты.
             chosenSectionId = legSection,
             chosenSectionHoldsLeg = legSection != null,
+            factPreferred = legFactPreferred,
         )
     }
     var copyRouteId by remember { mutableStateOf<String?>(null) }

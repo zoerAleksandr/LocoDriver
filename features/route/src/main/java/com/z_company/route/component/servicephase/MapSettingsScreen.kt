@@ -77,6 +77,7 @@ internal object TrainMapPrefs {
     private const val KEY_BARE_LEG = "bare_leg_id"
     private const val KEY_CHOSEN_SECTION = "chosen_section_id"
     private const val KEY_LEG_FILL_HALTS = "leg_fill_show_halts"
+    private const val KEY_SECTION_FACT = "section_fact_preferred"
 
     private val _sensitivity = MutableStateFlow(LocationSensitivity.DEFAULT)
     private val _profileVisible = MutableStateFlow(true)
@@ -93,6 +94,12 @@ internal object TrainMapPrefs {
      * только станции; для МВПС позже включат, ручка остаётся. Не синхронизируется - настройка устройства.
      */
     private val _legFillShowHalts = MutableStateFlow(false)
+    /**
+     * «По факту» выбрано владельцем (17.12.2026): выбор участка снят кнопкой «По факту» в шторке — блок «Выберите
+     * участок» и автопоказ шторки гаснут, участок подбирается по положению молча. Сбрасывается любым выбором
+     * участка/плеча. Не синхронизируется - настройка устройства.
+     */
+    private val _sectionFactPreferred = MutableStateFlow(false)
     private var loaded = false
 
     fun sensitivity(context: Context): StateFlow<Int> {
@@ -185,6 +192,19 @@ internal object TrainMapPrefs {
         ensureLoaded(context)
         runCatching { prefs(context).edit().putString(KEY_CHOSEN_SECTION, id).apply() }
         _chosenSectionId.value = id
+        if (id != null) setSectionFactPreferred(context, false)
+    }
+
+    /** «По факту» выбрано владельцем: вопросы о участке подавлены, пока не выберут участок. */
+    fun sectionFactPreferred(context: Context): StateFlow<Boolean> {
+        ensureLoaded(context)
+        return _sectionFactPreferred.asStateFlow()
+    }
+
+    fun setSectionFactPreferred(context: Context, value: Boolean) {
+        ensureLoaded(context)
+        runCatching { prefs(context).edit().putBoolean(KEY_SECTION_FACT, value).apply() }
+        _sectionFactPreferred.value = value
     }
 
     /** Остановочные пункты в станциях, которые карта подбирает сама (по умолчанию нет - только станции). */
@@ -216,6 +236,7 @@ internal object TrainMapPrefs {
             _bareLegId.value = p.getString(KEY_BARE_LEG, null)
             _chosenSectionId.value = p.getString(KEY_CHOSEN_SECTION, null)
             _legFillShowHalts.value = p.getBoolean(KEY_LEG_FILL_HALTS, false)
+            _sectionFactPreferred.value = p.getBoolean(KEY_SECTION_FACT, false)
         }
     }
 }

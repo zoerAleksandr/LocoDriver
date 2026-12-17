@@ -55,6 +55,10 @@ internal fun MapSectionPickerSheet(
     onCreate: (() -> Unit)?,
     /** Сменить маршрут показанного своего участка (определённого плеча); null — нельзя. */
     onChangeRoute: (() -> Unit)? = null,
+    /** «По факту» (17.12.2026): снять выбор участка/плеча — участок подбирается по положению молча; null — нельзя. */
+    onUseFact: (() -> Unit)? = null,
+    /** «По факту» активно (выбор снят кнопкой): строка подсвечена. */
+    factActive: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(
@@ -77,17 +81,27 @@ internal fun MapSectionPickerSheet(
                 if (onChangeRoute != null) {
                     item(key = "change-route") { ChangeRouteRow(onClick = onChangeRoute) }
                 }
+                if (onUseFact != null) {
+                    item(key = "use-fact") {
+                        SectionPickerRow(
+                            name = "По факту · участок по положению",
+                            subtitle = "Без выбранного участка — берётся тот, что у текущего места",
+                            selected = factActive || (selectedId == null && selectedSectionId == null),
+                        ) { onUseFact() }
+                    }
+                }
                 if (near != null && near.isNotEmpty()) {
                     item(key = "near-title") { PickerGroupTitle("Рядом с вами") }
                     val bySection = near.groupBy { it.section.id }
                     items(bySection.entries.toList(), key = { "near:${it.key}" }) { (_, options) ->
                         val first = options.first()
                         val mine = options.count { it.leg != null }
-                        SectionPickerRow(
-                            name = first.section.name,
-                            subtitle = sectionRowSubtitle(first.section.lengthKm, mine),
-                            selected = first.section.id == selectedSectionId,
-                        ) { onPickSection(first.section.id) }
+                    SectionPickerRow(
+                        name = first.section.name,
+                        subtitle = sectionRowSubtitle(first.section.lengthKm, mine),
+                        // При активном «По факту» участок не «выбран» - он просто показан по положению: подсветки нет.
+                        selected = !factActive && first.section.id == selectedSectionId,
+                    ) { onPickSection(first.section.id) }
                     }
                 }
                 if (phases.isNotEmpty()) {
@@ -119,7 +133,7 @@ internal fun MapSectionPickerSheet(
                             SectionPickerRow(
                                 name = s.name,
                                 subtitle = sectionRowSubtitle(s.lengthKm, 0),
-                                selected = s.id == selectedSectionId,
+                                selected = !factActive && s.id == selectedSectionId,
                             ) { onPickSection(s.id) }
                         }
                     }
