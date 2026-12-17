@@ -156,6 +156,17 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
     val live = model.live
     val section = live?.section ?: draft?.section ?: run { onDismiss(); return }
     val reversed = live?.reversed ?: draft?.reversed ?: false
+    // Плечо = выбранному участку («участок = плечо», 17.12.2026, по слову владельца: «показывать то же плечо, что
+    // и на участке выбран - станции уже определены, больше данных не нужно»): без плеча поезда/карты строка плеча
+    // показывает сам участок. Своё выбранное плечо показывается как раньше; «Сменить» открывает тот же выбор.
+    val shownLeg = if (leg?.title != null) leg else leg?.let { ctx ->
+        LegContext(
+            title = section.name, phase = null, country = ctx.country,
+            onSelect = ctx.onSelect, onUpdate = ctx.onUpdate, onAddNames = ctx.onAddNames,
+            onOpenEditor = ctx.onOpenEditor, editorAvailable = ctx.editorAvailable,
+            onEditLeg = ctx.onEditLeg, editOverMap = ctx.editOverMap, picker = ctx.picker,
+        )
+    }
     var editing by remember { mutableStateOf<TrackWarning?>(null) }
     var showWhere by remember { mutableStateOf(false) }
     var toRemove by remember { mutableStateOf<RestrictionPass?>(null) }
@@ -180,7 +191,9 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
     val posKm = model.position?.takeIf { !it.offRoute }?.kmAxis
     val places = remember(allPlaces, fact, factRange, reversed, posKm) {
         if (fact) {
-            if (factRange == null) emptyList()
+            // Положение ещё не определилось - показываем все станции и перегоны участка: они уже известны
+            // («участок = плечо», 17.12.2026), пустой список данных не добавляет.
+            if (factRange == null) allPlaces
             else allPlaces.filter { pl ->
                 FactRoute.containsAheadEnd(factRange, pl.startKm, pl.endKm, reversed)
             }
@@ -227,7 +240,7 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
                 }
             }
             // Плечо поезда: то же, что в «Поезде» и «Ограничениях поезда» (выбор плеча, пометка «проверено на карте», кнопка «Определить»).
-            if (leg != null) LegBlock(leg)
+            if (shownLeg != null) LegBlock(shownLeg)
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (active.isNotEmpty()) {
                     item { SmallCaps(if (model.train == null) "ДЕЙСТВУЮЩИЕ НА УЧАСТКЕ" else "ДЕЙСТВУЮЩИЕ — общий список поезда") }
@@ -279,10 +292,9 @@ internal fun WarningsDialog(model: ProfileModel, onVoice: () -> Unit, onDismiss:
             )
         } else if (showWhere && live != null) {
             WhereSheet(
-                leg = leg,
+                leg = shownLeg,
                 places = places.map { WhereItem(it.title, it.isStation) },
                 hint = when {
-                    fact && factRange == null -> "Список мест появится, когда определятся положение, направление и границы участка."
                     fact && places.isEmpty() -> "Впереди на этом отрезке нет станций или перегонов для добавления."
                     junction != null -> "Выберите станцию или перегон до ближайшей развилки" +
                         (junction.name.takeIf { it.isNotEmpty() }?.let { " (до ст. $it)" } ?: "") + "."
