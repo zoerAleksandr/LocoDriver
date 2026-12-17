@@ -1944,7 +1944,12 @@ private fun ProfileWarningsPanel(
                             items(rows, key = { it.first.warning.id }) { (item, distance) ->
                                 val warning = item.warning
                                 Column(
-                                    modifier = Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(10.dp)).padding(8.dp),
+                                    // Нажатие открывает правку предупреждения той же шторкой, что тап по зоне на графике
+                                    // (17.12.2026, по слову владельца).
+                                    modifier = Modifier.fillMaxWidth()
+                                        .background(Pst.bgSubtle, RoundedCornerShape(10.dp))
+                                        .clickable(onClickLabel = warning.title) { model.editWarning(warning.id) }
+                                        .padding(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
