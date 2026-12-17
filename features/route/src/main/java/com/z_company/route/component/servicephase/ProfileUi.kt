@@ -120,6 +120,7 @@ import com.z_company.domain.track.PermanentSpeedChange
 import com.z_company.domain.track.PermanentSpeedCategory
 import com.z_company.domain.track.PermanentSpeedRange
 import com.z_company.domain.track.ProfileElement
+import com.z_company.domain.track.ResolvedWarning
 import com.z_company.domain.track.RestrictionStatus
 import com.z_company.domain.track.SignalTrack
 import com.z_company.domain.track.TrackWarnings
@@ -917,42 +918,6 @@ internal fun ProfileChart(
                 close()
             }
             drawPath(fill, accent.copy(alpha = 0.16f))
-            // Предупреждения: жёлтый фон на всю высоту графика с подписью вверху зоны.
-            model.activeWarnings.forEach { r ->
-                val a = max(minOf(live.toView(r.fromKm), live.toView(r.toKm)), window.fromX)
-                val b = minOf(max(live.toView(r.fromKm), live.toView(r.toKm)), window.toX)
-                if (b <= a) return@forEach
-                val x1 = px(a)
-                val x2 = max(px(b), x1 + 3f * dp)
-                drawRect(WarningYellow.copy(alpha = 0.38f), Offset(x1, topPad), androidx.compose.ui.geometry.Size(x2 - x1, bottomOfRows - topPad))
-                drawLine(WarningYellow, Offset(x1, topPad), Offset(x1, bottomOfRows), strokeWidth = 2f * dp)
-                // Подпись - карточка с жёлтой рамкой и указателем вниз, как на карте, но короче: у ограничения скорости только число,
-                // у остальных видов - текст. Стоит по центру видимой части зоны и может быть шире самой зоны (внутри зоны подпись не влезала).
-                val tl = measurer.measure(
-                    r.warning.chartLabel, warningStyle, overflow = TextOverflow.Ellipsis, maxLines = 1,
-                    constraints = androidx.compose.ui.unit.Constraints(maxWidth = (140f * dp).toInt()),
-                )
-                val padX = 5f * dp
-                val padY = 2f * dp
-                val pointer = 4f * dp
-                val cw = tl.size.width + padX * 2
-                val ch = tl.size.height + padY * 2
-                val plotL = px(window.fromX)
-                val plotR = px(window.toX)
-                val cl = ((x1 + x2) / 2f - cw / 2f).coerceIn(plotL, max(plotL, plotR - cw))
-                val ct = topPad + 2f * dp
-                val card = Path().apply {
-                    addRoundRect(androidx.compose.ui.geometry.RoundRect(cl, ct, cl + cw, ct + ch, androidx.compose.ui.geometry.CornerRadius(5f * dp)))
-                    val mid = ((x1 + x2) / 2f).coerceIn(cl + 6f * dp, cl + cw - 6f * dp)
-                    moveTo(mid - pointer, ct + ch - 0.5f)
-                    lineTo(mid, ct + ch + pointer)
-                    lineTo(mid + pointer, ct + ch - 0.5f)
-                    close()
-                }
-                drawPath(card, Color.White)
-                drawPath(card, WarningYellow, style = Stroke(width = 1.5f * dp))
-                drawText(tl, topLeft = Offset(cl + padX, ct + padY))
-            }
             val stroke = Path().apply {
                 moveTo(px(xs[0]), py(hs[0]))
                 for (i in 1..n) lineTo(px(xs[i]), py(hs[i]))
@@ -1268,6 +1233,45 @@ internal fun ProfileChart(
                 }
             }
 
+            // Предупреждения ДУ-61 — стиль iOS (17.12.2026, по слову владельца: «высокую, выше элементов и в таком
+            // же стиле — границы обе тёмно-жёлтым цветом»): жёлтая колонка на всю высоту графика рисуется ПОВЕРХ
+            // элементов (светофоры, знаки, подписи станций видны сквозь полупрозрачную заливку), обе границы -
+            // тёмно-жёлтые. Подпись - карточка по центру видимой части зоны, может быть шире самой зоны.
+            model.activeWarnings.forEach { r ->
+                val a = max(minOf(live.toView(r.fromKm), live.toView(r.toKm)), window.fromX)
+                val b = minOf(max(live.toView(r.fromKm), live.toView(r.toKm)), window.toX)
+                if (b <= a) return@forEach
+                val x1 = px(a)
+                val x2 = max(px(b), x1 + 3f * dp)
+                drawRect(WarningYellow.copy(alpha = 0.26f), Offset(x1, topPad), androidx.compose.ui.geometry.Size(x2 - x1, bottomOfRows - topPad))
+                drawLine(WarningYellowDark, Offset(x1, topPad), Offset(x1, bottomOfRows), strokeWidth = 1.2f * dp)
+                drawLine(WarningYellowDark, Offset(x2, topPad), Offset(x2, bottomOfRows), strokeWidth = 1.2f * dp)
+                val tl = measurer.measure(
+                    r.warning.chartLabel, warningStyle, overflow = TextOverflow.Ellipsis, maxLines = 1,
+                    constraints = androidx.compose.ui.unit.Constraints(maxWidth = (140f * dp).toInt()),
+                )
+                val padX = 5f * dp
+                val padY = 2f * dp
+                val pointer = 4f * dp
+                val cw = tl.size.width + padX * 2
+                val ch = tl.size.height + padY * 2
+                val plotL = px(window.fromX)
+                val plotR = px(window.toX)
+                val cl = ((x1 + x2) / 2f - cw / 2f).coerceIn(plotL, max(plotL, plotR - cw))
+                val ct = topPad + 2f * dp
+                val card = Path().apply {
+                    addRoundRect(androidx.compose.ui.geometry.RoundRect(cl, ct, cl + cw, ct + ch, androidx.compose.ui.geometry.CornerRadius(5f * dp)))
+                    val mid = ((x1 + x2) / 2f).coerceIn(cl + 6f * dp, cl + cw - 6f * dp)
+                    moveTo(mid - pointer, ct + ch - 0.5f)
+                    lineTo(mid, ct + ch + pointer)
+                    lineTo(mid + pointer, ct + ch - 0.5f)
+                    close()
+                }
+                drawPath(card, Color.White)
+                drawPath(card, WarningYellowDark, style = Stroke(width = 1.5f * dp))
+                drawText(tl, topLeft = Offset(cl + padX, ct + padY))
+            }
+
             // Линия поезда: от головы (положение) назад по ходу на длину поезда, вдоль линии профиля.
             val trainKm = model.trainLengthKm
             if (pos != null && trainKm != null && !pos.offRoute) {
@@ -1382,6 +1386,9 @@ internal fun ProfileChart(
 
 /** Жёлтый фон зоны предупреждения (профиль и карта). */
 internal val WarningYellow = Color(0xFFFFD60A)
+
+/** Тёмно-жёлтый границы зоны предупреждения на графике профиля (стиль iOS, 17.12.2026): обе стороны колонки и рамка подписи. */
+internal val WarningYellowDark = Color(0xFFC79100)
 
 /** Пресеты масштаба полноэкранного профиля в км. */
 internal enum class ProfileScale(val label: String, val spanKm: Double) {
@@ -1900,8 +1907,16 @@ private fun ProfileWarningsPanel(
                     model.activeWarnings.mapNotNull { item ->
                         if (item.warning.id in completed) return@mapNotNull null
                         val distance = TrackWarnings.distanceAheadM(item, position.kmAxis, dir)
-                        distance?.takeIf { it > 0 }?.let { item.warning to it }
+                        distance?.takeIf { it > 0 }?.let { item to it }
                     }.sortedBy { it.second }
+                }
+                // Километр и пикет границы ограничения (17.12.2026, по слову владельца: «в списке нет километра
+                // и пикета»): ось показанного участка -> отметки участка -> «N км M пк».
+                val warnMarks = model.section?.kmMarks.orEmpty()
+                fun warningKmRange(item: ResolvedWarning): String {
+                    val from = KmMarks.textToPicket(warnMarks, item.fromKm)
+                    val to = KmMarks.textToPicket(warnMarks, item.toKm)
+                    return listOfNotNull(from, to).distinct().joinToString(" — ")
                 }
                 val detailStyle = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp)
                 Column(
@@ -1926,7 +1941,8 @@ private fun ProfileWarningsPanel(
                         Text(message, style = detailStyle, color = Pst.textMuted)
                     } else {
                         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(rows, key = { it.first.id }) { (warning, distance) ->
+                            items(rows, key = { it.first.warning.id }) { (item, distance) ->
+                                val warning = item.warning
                                 Column(
                                     modifier = Modifier.fillMaxWidth().background(Pst.bgSubtle, RoundedCornerShape(10.dp)).padding(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1938,7 +1954,9 @@ private fun ProfileWarningsPanel(
                                             style = detailStyle, color = Pst.textMuted, maxLines = 1)
                                     }
                                     val place = restrictionPlaceWithTrack(warning.place, warning.trackLabel)
-                                    if (place.isNotBlank()) Text(place, style = detailStyle, color = Pst.textMuted)
+                                    val location = listOfNotNull(warningKmRange(item).takeIf(String::isNotBlank), place.takeIf(String::isNotBlank))
+                                        .joinToString(" · ")
+                                    if (location.isNotBlank()) Text(location, style = detailStyle, color = Pst.textMuted)
                                     if (warning.type != WarningType.OTHER && warning.note.isNotBlank()) {
                                         Text(warning.note, style = detailStyle, color = Pst.textMuted)
                                     }
