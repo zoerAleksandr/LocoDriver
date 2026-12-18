@@ -187,7 +187,7 @@ private fun ChangeRouteRow(onClick: () -> Unit) {
 
 /** Строка участка: имя, подпись (расстояние · свои участки по нему) или расстояние справа. */
 @Composable
-private fun SectionPickerRow(
+internal fun SectionPickerRow(
     name: String,
     subtitle: String?,
     selected: Boolean,
@@ -230,7 +230,7 @@ private fun PickerHintRow(text: String, spinner: Boolean = false) {
 }
 
 @Composable
-private fun PickerGroupTitle(text: String) {
+internal fun PickerGroupTitle(text: String) {
     Text(
         text, style = Pst.sans.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Pst.textMuted,
         modifier = Modifier.padding(start = 4.dp, top = 6.dp),

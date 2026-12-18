@@ -256,6 +256,10 @@ internal data class ProfileTrain(
 internal fun profileTrainForMap(trains: List<ProfileTrain>, trainId: String?): ProfileTrain? =
     if (trainId == null) trains.lastOrNull() else trains.singleOrNull { it.id == trainId }
 
+/** Только записи без номера пути общие. Привязанную запись нельзя показать на другом пути. */
+internal fun du61AppliesToMapPath(warningPath: String?, selectedPath: String?): Boolean =
+    warningPath == null || warningPath == selectedPath
+
 /** Что показывать вместо графика, когда рисовать нечего. */
 internal enum class ProfileEmpty {
     LOADING, LOAD_FAILED, NO_LOCATION, NO_SECTIONS, OFF_RAILS, NO_NEARBY, NO_DATA, NEED_LOGIN, TRACK_CHOICE, TRACK_UNAVAILABLE,
@@ -1081,8 +1085,10 @@ internal class ProfileModel(
 
     private fun visibleTrackWarning(s: SectionProfile, w: TrackWarning): RestrictionTrackZone? {
         val zone = RestrictionTracks.resolve(s, w, stopPoints) ?: return null
-        val label = w.trackLabel ?: return zone
-        if (trackBase()?.id != s.id || inventoryUnavailable || inventoryView?.selected != label) return null
+        val label = w.trackLabel
+        if (!du61AppliesToMapPath(label, inventoryView?.selected)) return null
+        if (label == null) return zone
+        if (trackBase()?.id != s.id || inventoryUnavailable) return null
         val direction = warningDirection(s)
         val manual = inventoryManual?.takeIf { it.first == s.id }?.second
         val view = inventoryView
@@ -1109,6 +1115,15 @@ internal class ProfileModel(
 
     val displayedRestrictions: List<RestrictionPass>
         get() = if (train != null) trainRestrictions else activeList.map { RestrictionPass.planned("", "", it, 0L) }
+
+    /** Для ссылок берём записи на исходной оси, а не перенесённые для показа на текущем профиле. */
+    val shareableWarnings: List<TrackWarning>
+        get() {
+            val ids = (pastWarnings.map { it.id } + displayedRestrictions.map { it.warningId }).toSet()
+            return (journalEntries.map(::warningOf) + history).filter { it.id in ids }.distinctBy { it.sectionId to it.id }
+        }
+
+    suspend fun refreshImportedWarnings() { reloadWarningHistory() }
 
     /** Правка ограничения, лежащего не на выбранном участке (или без участка): так же, как в «Ограничениях поезда». */
     suspend fun saveJournalEdit(e: RestrictionPass, w: TrackWarning): String? {

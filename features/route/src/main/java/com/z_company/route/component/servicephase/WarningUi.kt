@@ -24,6 +24,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -128,21 +130,6 @@ private fun WarningPanel(widthFraction: Float = 0.85f, fill: Boolean = true, con
     ) { content() }
 }
 
-/** Отдельный экран предупреждений: на весь экран (не диалог-карточка), с отступами под системные панели и клавиатуру. */
-@Composable
-private fun WarningScreen(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Pst.bg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) { content() }
-}
-
 /**
  * На время показа экрана предупреждений снимает горизонтальную блокировку профиля: экран поворачивается вслед за телефоном
  * (в любую сторону). На выходе возвращается прежняя ориентация (у профиля - горизонталь).
@@ -174,7 +161,7 @@ private fun Chip(text: String, on: Boolean, onClick: () -> Unit) {
 
 /**
  * «Предупреждения»: сначала список станций и перегонов участка (и уже добавленные предупреждения с галочкой «действует» и
- * удалением); выбор места открывает форму, после «Сохранить» возвращаемся к списку, «Готово» закрывает.
+ * удалением); выбор места открывает форму, после «Сохранить» возвращаемся к списку, стрелка «Назад» закрывает.
  */
 @Composable
 internal fun WarningsDialog(
@@ -192,6 +179,9 @@ internal fun WarningsDialog(
     // и на участке выбран - станции уже определены, больше данных не нужно»): без плеча поезда/карты строка плеча
     // показывает сам участок. Своё выбранное плечо показывается как раньше; «Сменить» открывает тот же выбор.
     val sectionPicked = model.sectionRoutePicked
+    var showShareWarnings by remember(section.id) { mutableStateOf(false) }
+    val importedRevision by TrackWarningStore.historyImports.collectAsState()
+    LaunchedEffect(model, importedRevision) { if (importedRevision > 0) model.refreshImportedWarnings() }
     val shownLeg = if (leg?.title != null && !sectionPicked) leg else leg?.let { ctx ->
         LegContext(
             title = section.name, phase = null, country = ctx.country,
@@ -233,62 +223,50 @@ internal fun WarningsDialog(
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         FollowDeviceOrientation()
-        val portrait = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
-        WarningScreen {
-            val titleBlock: @Composable (Modifier) -> Unit = { m ->
-                Column(m, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            Modifier.fillMaxSize().background(Pst.bg).statusBarsPadding().navigationBarsPadding().imePadding(),
+        ) {
+          Column(
+              Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                com.z_company.route.component.HeaderBackTile(onDismiss)
+                Column(Modifier.weight(1f)) {
                     Text("ДУ-61", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
                     Text(
                         text = section.name + if (added > 0) " · добавлено: $added" else "",
                         style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Du61VoiceTile(onClick = onVoice, enabled = model.voiceSettings != null)
             }
-            // «Звук» стоит рядом с «Добавить», а «Готово» - отдельно, у противоположного края (чтобы не нажать по ошибке).
-            val leftButtons: @Composable () -> Unit = {
-                PstButton("Добавить", { if (draft == null) showWhere = true }, kind = PstButtonKind.FILLED, enabled = live != null, height = 40.dp, fontSize = 14)
-                PstButton("Звук", onVoice, kind = PstButtonKind.TONAL, height = 40.dp, fontSize = 14)
-            }
-            val doneButton: @Composable () -> Unit = {
-                PstButton("Готово", onDismiss, kind = PstButtonKind.TONAL, height = 40.dp, fontSize = 14)
-            }
-            if (portrait) {
-                titleBlock(Modifier.fillMaxWidth())
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    leftButtons()
-                    androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-                    doneButton()
-                }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    titleBlock(Modifier.weight(1f))
-                    leftButtons()
-                    androidx.compose.foundation.layout.Spacer(Modifier.size(24.dp))
-                    doneButton()
-                }
-            }
-            // Плечо поезда: то же, что в «Поезде» и «Ограничениях поезда» (выбор плеча, пометка «проверено на карте», кнопка «Определить»).
             if (shownLeg != null) LegBlock(shownLeg, allowDetermination = allowLegDetermination)
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (active.isNotEmpty()) {
                     item { SmallCaps(if (model.train == null) "ДЕЙСТВУЮЩИЕ НА УЧАСТКЕ" else "ДЕЙСТВУЮЩИЕ — общий список поезда") }
                     items(active, key = { "a" + it.warningId }) { e ->
                         val row = RestrictionReport.rows(listOf(e), zone).first()
+                        val onEdit = {
+                            if (e.sectionId == section.id || e.trackLabel != null && model.warningSection(e.sectionId) != null) editing = e.toWarning()
+                            else editingOther = e
+                        }
                         com.z_company.route.component.SwipeToRevealDelete(
                             modifier = Modifier.fillMaxWidth(),
                             onDeleteClick = { toRemove = e },
-                            onContentClick = {
-                                if (e.sectionId == section.id || e.trackLabel != null && model.warningSection(e.sectionId) != null) editing = e.toWarning()
-                                else editingOther = e
-                            },
+                            onContentClick = onEdit,
                             backgroundVerticalPadding = 0.dp,
                             itemKey = e.warningId,
-                        ) { _ -> RestrictionCard(row, e, placementNote(placements[e.warningId])) }
+                        ) { _ -> RestrictionCard(row, e, placementNote(placements[e.warningId]), onEdit = onEdit) }
                     }
                 }
                 if (past.isNotEmpty()) item(key = "past_block") {
                     PastRestrictionsBlock(
-                        title = "Прошлые на этом участке",
+                        title = "Мои ДУ-61",
                         rows = past.map { w ->
                             PastRow(
                                 id = w.id, place = restrictionPlaceWithTrack(w.place.ifBlank { w.label }, w.trackLabel),
@@ -312,6 +290,14 @@ internal fun WarningsDialog(
                     )
                 }
             }
+          }
+          Du61BottomActions {
+              Du61BottomAction("Поделиться", com.z_company.route.R.drawable.share_24px,
+                  { showShareWarnings = true }, enabled = model.shareableWarnings.isNotEmpty())
+              androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+              Du61BottomAction("Добавить", com.z_company.core.R.drawable.ic_add,
+                  { if (draft == null) showWhere = true }, enabled = live != null, isAdd = true)
+          }
         }
         editingPast?.let { original ->
             PastWarningEditSheet(
@@ -320,6 +306,7 @@ internal fun WarningsDialog(
                 onDismiss = { editingPast = null },
             )
         }
+        if (showShareWarnings) Du61ShareDialog(model.shareableWarnings, shownLeg?.title ?: section.name, onDismiss = { showShareWarnings = false })
         val currentDraft = draft
         if (currentDraft != null) {
             ProfileRestrictionForm(
@@ -349,7 +336,7 @@ internal fun WarningsDialog(
             com.z_company.route.component.AppAlertDialog(
                 onDismissRequest = { toRemove = null },
                 title = if (model.train == null) "Снять действующее ограничение?" else "Убрать ограничение из поезда?",
-                text = if (e.hasData) "Записанные время и скорость проследования будут удалены." else "Ограничение останется в прошлых ограничениях участка.",
+                text = if (e.hasData) "Записанные время и скорость проследования будут удалены." else "Предупреждение останется в «Моих ДУ-61».",
                 confirmText = "Убрать", isDestructive = true, dismissText = "Отмена",
                 onConfirm = { toRemove = null; model.deleteWarning(e.warningId) },
             )
@@ -369,7 +356,7 @@ internal fun WarningsDialog(
         toForget?.let { w ->
             com.z_company.route.component.AppAlertDialog(
                 onDismissRequest = { toForget = null },
-                title = "Удалить из прошлых?",
+                title = "Удалить из «Моих ДУ-61»?",
                 text = "Запись ДУ-61 будет стёрта из истории участка.",
                 confirmText = "Удалить", isDestructive = true, dismissText = "Отмена",
                 onConfirm = { toForget = null; model.forgetPast(w.id) },
@@ -484,10 +471,11 @@ internal fun WarningOfferDialog(model: ProfileModel) {
                     ) {
                         Checkbox(checked = w.id in checked, onCheckedChange = { checked = if (it) checked + w.id else checked - w.id })
                         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                            Text(w.label, style = Pst.sans.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold), color = Pst.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${w.place} · ${kmText(section, w)}", style = Pst.sans.copy(fontSize = 11.sp), color = Pst.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(w.place.ifBlank { "Место не указано" }, style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+                            Text(kmText(section, w), style = Pst.mono.copy(fontSize = 12.sp), color = Pst.textMuted)
+                            Text(w.label, style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Pst.accent)
                         }
-                        PastWarningEditButton { editingPast = model.pastWarningForEdit(w.id) }
+                        WarningEditButton { editingPast = model.pastWarningForEdit(w.id) }
                     }
                 }
             }
@@ -511,7 +499,13 @@ internal fun WarningOfferDialog(model: ProfileModel) {
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun WarningVoiceDialog(model: ProfileModel, onDismiss: () -> Unit) {
-    val settings = model.voiceSettings ?: run { onDismiss(); return }
+    val settings = model.voiceSettings ?: return
+    Du61VoiceSettingsSheet(settings, model::testVoice, onDismiss)
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun Du61VoiceSettingsSheet(settings: WarningVoiceSettings, onTest: () -> Unit, onDismiss: () -> Unit) {
     val cat = com.z_company.domain.track.VoiceCategory.DU61
     var cs by remember { mutableStateOf(settings.category(cat)) }
     androidx.compose.material3.ModalBottomSheet(
@@ -561,7 +555,7 @@ internal fun WarningVoiceDialog(model: ProfileModel, onDismiss: () -> Unit) {
                 }
             }
             PstSheetFooter {
-                PstButton("Проверить звук", { model.testVoice() }, kind = PstButtonKind.TONAL, modifier = Modifier.fillMaxWidth())
+                PstButton("Проверить звук", onTest, kind = PstButtonKind.TONAL, modifier = Modifier.fillMaxWidth())
                 PstButton("Готово", onDismiss, kind = PstButtonKind.CTA, modifier = Modifier.fillMaxWidth())
             }
         }

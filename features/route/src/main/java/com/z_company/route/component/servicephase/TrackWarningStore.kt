@@ -29,6 +29,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Предупреждения по участкам: хранятся на устройстве (SharedPreferences, JSON по ключу «участок + направление + плечо») и на сервер не уходят. Список
@@ -60,6 +62,22 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
             .flatMap { load(it, it.substringBefore('|')) }
             .distinctBy { it.id }
     }.getOrDefault(emptyList())
+
+    /** Снимок для «ДУ-61» на Главной. Использует ту же историю, без копирования и активации. */
+    fun archive(): List<Du61ArchiveEntry> = synchronized(prefs) {
+        prefs.all.entries.asSequence()
+            .filter { (key, value) -> !key.startsWith("map_active:") && value is String && value.startsWith("[") }
+            .flatMap { (key, _) ->
+                val sectionId = key.substringBefore('|')
+                val leg = key.split('|', limit = 3).getOrNull(2)?.takeIf {
+                    val ends = it.split('>', limit = 2)
+                    ends.size == 2 && ends.all(String::isNotBlank)
+                }
+                load(key, sectionId).asSequence().map { Du61ArchiveEntry(leg, it, key) }
+            }
+            .distinctBy { Triple(it.leg, it.warning.sectionId, it.warning.id) }
+            .toList()
+    }
 
     fun save(key: String, list: List<TrackWarning>) {
         runCatching {
@@ -98,6 +116,35 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
             }
             change.commit()
         }.getOrDefault(false)
+    }
+
+    companion object {
+        val historyImports = MutableStateFlow(0L)
+    }
+
+    /** Импорт только в историю. Не записывает активные ID или журнал поезда. */
+    fun importPast(entries: List<Pair<String, TrackWarning>>): Int? = synchronized(prefs) {
+        if (entries.isEmpty() || entries.any { (key, w) -> !key.startsWith("${w.sectionId}|") }) return@synchronized null
+        runCatching {
+            val edit = prefs.edit()
+            var added = 0
+            entries.groupBy { it.first }.forEach { (key, group) ->
+                val section = group.first().second.sectionId
+                val existing = load(key, section).toMutableList()
+                group.forEach { (_, w) ->
+                    if (existing.none { it.id == w.id || it == w.copy(id = it.id) }) {
+                        existing.add(w)
+                        added++
+                    }
+                }
+                edit.putString(key, JSONArray(existing.map(::toJson)).toString())
+            }
+            if (added == 0) 0
+            else if (edit.commit()) {
+                historyImports.update { it + 1 }
+                added
+            } else null
+        }.getOrNull()
     }
 
     /** Убрать предупреждение [id] участка [sectionId] из всех ключей. */

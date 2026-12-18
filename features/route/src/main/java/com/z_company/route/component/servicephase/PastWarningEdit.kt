@@ -55,7 +55,7 @@ internal fun PastWarningEditSheet(
         sectionId = original.sectionId, place = original.place, existing = original,
         kmRequired = original.startAbsKm != null || original.endAbsKm != null,
         trackOptions = tracks,
-        titleOverride = "ДУ-61: прошлое предупреждение",
+        titleOverride = "Редактировать предупреждение",
         preserveExistingKmWhenUntouched = true,
         onSave = { updated ->
             val validated = withContext(Dispatchers.Default) { preparePastWarningEdit(original, updated, owner, stops) }
@@ -67,7 +67,7 @@ internal fun PastWarningEditSheet(
 }
 
 @Composable
-internal fun PastWarningEditButton(onClick: () -> Unit) {
+internal fun WarningEditButton(onClick: () -> Unit) {
     androidx.compose.material3.IconButton(onClick = onClick) {
         PstIcon(PstIcons.Edit, 18.dp, Pst.textMuted, description = "Редактировать предупреждение")
     }

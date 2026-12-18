@@ -39,6 +39,7 @@ import com.z_company.domain.track.WarningType
 import com.z_company.domain.util.generateId
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -126,9 +127,11 @@ internal fun TrainRestrictionsScreen(
     // Порядок станций плеча по ходу движения: по нему сортируется список и подбираются прошлые предупреждения.
     val order = remember(stops, legFrom, legTo) { stops.map { it.name }.filter { it.isNotBlank() }.ifEmpty { listOfNotNull(legFrom, legTo) } }
     val warningStore = remember { TrackWarningStore(context.applicationContext) }
+    val importedRevision by TrackWarningStore.historyImports.collectAsState()
+    var showShareWarnings by remember(trainId) { mutableStateOf(false) }
     var pastAll by remember { mutableStateOf(emptyList<TrackWarning>()) }
     var editingPast by remember(trainId, leg.endNames) { mutableStateOf<TrackWarning?>(null) }
-    LaunchedEffect(trainId, legSelected, leg.endNames) {
+    LaunchedEffect(trainId, legSelected, leg.endNames, importedRevision) {
         pastAll = leg.endNames?.takeIf { legSelected }?.let { (from, to) ->
             withContext(Dispatchers.Default) { warningStore.loadEvery(from, to) }
         } ?: emptyList()
@@ -163,13 +166,32 @@ internal fun TrainRestrictionsScreen(
         }
     }
 
+    var showDu61Voice by remember { mutableStateOf(false) }
+    val shareable = entries.filterNot { it.isDeleted }.map { it.toWarning() } +
+        pastAll.filter { w -> pastCandidates.any { it.warningId == w.id } }
+    val exportPdf: () -> Unit = {
+        exporting = true
+        scope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { RestrictionPdfGenerator(context).generate(trainTitle, rows, RestrictionReport.progress(entries)) }
+                pdfUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            } catch (e: Exception) {
+                Toast.makeText(context, "Не удалось сформировать PDF", Toast.LENGTH_LONG).show()
+            } finally {
+                exporting = false
+            }
+        }
+    }
+
     Dialog(onDismissRequest = { if (tourOpen) tourOpen = false else onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
       Box(Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize().background(Pst.bg).statusBarsPadding().navigationBarsPadding().imePadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+          Column(
+              Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 com.z_company.route.component.HeaderBackTile(onDismiss)
                 Column(Modifier.weight(1f)) {
@@ -181,50 +203,15 @@ internal fun TrainRestrictionsScreen(
                         Text("?", style = Pst.sans.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold), color = Pst.textMuted)
                     }
                 }
+                Du61VoiceTile(onClick = { showDu61Voice = true })
             }
             LegBlock(leg, Modifier.coachAnchor(tourAnchors.getValue(RestrictionsTourStep.LEG)))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                PstButton(
-                    "Добавить", { if (addStep == null) addStep = RestrictionAddStep.ChoosePlace() },
-                    kind = PstButtonKind.FILLED, enabled = legSelected, height = 44.dp, fontSize = 14,
-                    modifier = Modifier.weight(1f).coachAnchor(tourAnchors.getValue(RestrictionsTourStep.ADD)),
-                )
-                PstButton(
-                    if (exporting) "Формируем…" else "Отчёт PDF",
-                    {
-                        exporting = true
-                        scope.launch {
-                            try {
-                                val file = withContext(Dispatchers.IO) { RestrictionPdfGenerator(context).generate(trainTitle, rows, RestrictionReport.progress(entries)) }
-                                pdfUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "Не удалось сформировать PDF", Toast.LENGTH_LONG).show()
-                            } finally {
-                                exporting = false
-                            }
-                        }
-                    },
-                    kind = PstButtonKind.TONAL, enabled = rows.isNotEmpty() && !exporting, height = 44.dp, fontSize = 14,
-                    modifier = Modifier.weight(1f).coachAnchor(tourAnchors.getValue(RestrictionsTourStep.PDF)),
-                )
-            }
-            val hint = when {
-                !legSelected -> "Чтобы добавлять ограничения, выберите плечо поезда: участок определяется по нему."
-                rows.isEmpty() -> "Ограничений нет. «Добавить» открывает «Где действует»: выберите станцию или перегон; при включённой «Автозаписи» время и скорость проследования запишутся сами."
-                !ready -> "Отчёт можно сформировать в любое время: непроследованные ограничения будут без времени (осталось проследовать: $left)."
-                entries.none { it.tracked && !it.isDeleted } -> "Ограничения без участка автоматически не отслеживаются — в отчёте они помечены. Отчёт можно сформировать."
-                else -> "Все отслеживаемые ограничения проследованы — можно сформировать отчёт."
-            }
-            Text(hint, style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted)
-            if (!legSelected) {
-                Text("Выберите плечо для подбора предупреждений из прошлых поездок", style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted)
-            }
             // Порядок по ходу движения: места плеча (станции и перегоны) по порядку станций плеча; ограничения без места плеча - в конце.
             val sorted = remember(entries, order) { sortRestrictions(entries, order) }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (pastCandidates.isNotEmpty()) item(key = "past_offer") {
                     PastRestrictionsBlock(
-                        title = "Из прошлых поездок",
+                        title = "Мои ДУ-61",
                         rows = pastCandidates.map { c ->
                             val row = RestrictionReport.rows(listOf(c), zone).first()
                             val isSpeed = c.kind == "speed"
@@ -264,14 +251,40 @@ internal fun TrainRestrictionsScreen(
                         onContentClick = { editing = e },
                         backgroundVerticalPadding = 0.dp,
                         itemKey = e.warningId,
-                    ) { _ -> RestrictionCard(row, e, placementNote(placements[e.warningId])) }
+                    ) { _ -> RestrictionCard(row, e, placementNote(placements[e.warningId]), onEdit = { editing = e }) }
                 }
             }
+          }
+          Du61BottomActions {
+              Du61BottomAction("Поделиться", com.z_company.route.R.drawable.share_24px,
+                  { showShareWarnings = true }, enabled = shareable.isNotEmpty())
+              Du61BottomAction(
+                  if (exporting) "Формируем…" else "Отчёт PDF", com.z_company.route.R.drawable.picture_as_pdf_24px,
+                  exportPdf, enabled = rows.isNotEmpty() && !exporting,
+                  modifier = Modifier.coachAnchor(tourAnchors.getValue(RestrictionsTourStep.PDF)),
+              )
+              androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+              Du61BottomAction(
+                  "Добавить", com.z_company.core.R.drawable.ic_add,
+                  { if (addStep == null) addStep = RestrictionAddStep.ChoosePlace() }, enabled = legSelected,
+                  modifier = Modifier.coachAnchor(tourAnchors.getValue(RestrictionsTourStep.ADD)),
+                  isAdd = true,
+              )
+          }
         }
         if (tourOpen) {
             CoachTour(
                 steps = RestrictionsTourStep.entries.map { st ->
-                    TourStep(st.title, st.text, tourAnchors.getValue(st), present = st != RestrictionsTourStep.LIST || entries.isNotEmpty())
+                    val hint = when {
+                        st == RestrictionsTourStep.LEG && !legSelected ->
+                            "Чтобы добавить предупреждение или подобрать записи из «Моих ДУ-61», выберите плечо поезда."
+                        st == RestrictionsTourStep.ADD && rows.isEmpty() ->
+                            "${st.text} Если включена «Автозапись», время и скорость проследования запишутся сами."
+                        st == RestrictionsTourStep.PDF && rows.isNotEmpty() && !ready ->
+                            "${st.text} Осталось проследовать: $left."
+                        else -> st.text
+                    }
+                    TourStep(st.title, hint, tourAnchors.getValue(st), present = st != RestrictionsTourStep.LIST || entries.isNotEmpty())
                 },
                 onDismiss = { tourOpen = false },
             )
@@ -279,6 +292,13 @@ internal fun TrainRestrictionsScreen(
       }
     }
 
+    if (showShareWarnings) Du61ShareDialog(shareable, leg.title, onDismiss = { showShareWarnings = false })
+    if (showDu61Voice) {
+        val settings = remember(context) { WarningVoiceSettings(context) }
+        val preview = remember(context, settings) { WarningVoice(context, settings) }
+        androidx.compose.runtime.DisposableEffect(preview) { onDispose { preview.shutdown() } }
+        Du61VoiceSettingsSheet(settings, preview::playPreview, onDismiss = { showDu61Voice = false })
+    }
     editingPast?.let { original ->
         PastWarningEditSheet(
             original = original, stops = stops,
@@ -391,7 +411,7 @@ internal fun PastRestrictionsBlock(
                     place = r.place, limit = r.limit, exceeded = false, kmText = r.kmText, boldTitle = r.boldTitle,
                     modifier = m,
                     leading = { androidx.compose.material3.Checkbox(checked = r.id in checked, onCheckedChange = { onToggle(r.id) }) },
-                    trailing = { PastWarningEditButton { onEdit(r.id) } },
+                    trailing = { WarningEditButton { onEdit(r.id) } },
                 )
             }
             if (onForget != null) {
@@ -413,11 +433,17 @@ internal fun PastRestrictionsBlock(
 }
 
 @Composable
-internal fun RestrictionCard(row: RestrictionReport.Row, e: RestrictionPass, note: Pair<String, Boolean>? = null) {
+internal fun RestrictionCard(
+    row: RestrictionReport.Row,
+    e: RestrictionPass,
+    note: Pair<String, Boolean>? = null,
+    onEdit: () -> Unit,
+) {
     val isSpeed = e.kind == "speed"
     RestrictionItem(
         place = row.place.ifBlank { row.title }, limit = row.limit.takeIf { isSpeed }, exceeded = row.exceeded, kmText = row.kmText,
         boldTitle = row.title.takeIf { !isSpeed },
+        trailing = { WarningEditButton(onEdit) },
     ) {
         // Не на карте (нет профиля, серая зона, нет км): выделено, чтобы машинист видел, что это ограничение только в списке.
         note?.let { PlacementTag(it) }
@@ -452,6 +478,7 @@ internal fun RestrictionItem(
     modifier: Modifier = Modifier,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    showPlaceLabel: Boolean = true,
     extra: @Composable () -> Unit = {},
 ) {
     Row(
@@ -461,16 +488,19 @@ internal fun RestrictionItem(
     ) {
         leading?.invoke()
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    place, style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = Pst.text,
-                    modifier = Modifier.weight(1f), maxLines = 2,
-                )
-                if (limit != null) {
-                    Text(limit, style = Pst.mono.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold), color = if (exceeded) Pst.danger else Pst.text)
-                }
+            if (showPlaceLabel) Text("Место", style = Pst.sans.copy(fontSize = 11.sp), color = Pst.textMuted)
+            Text(place, style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+            kmText?.takeIf { it.isNotBlank() }?.let {
+                Text(it, style = Pst.mono.copy(fontSize = 12.sp, lineHeight = 17.sp), color = Pst.textMuted)
             }
-            kmText?.let { Text(it, style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted) }
+            if (limit != null) {
+                Text(
+                    limit, style = Pst.mono.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                    color = if (exceeded) Pst.danger else Pst.accent,
+                    modifier = Modifier.padding(top = 3.dp).background(Pst.bgSubtle, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                )
+            }
             // Опускание, выключение тока, прочее: жирным вид (для прочего - текст предупреждения).
             if (boldTitle != null) Text(boldTitle, style = Pst.sans.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold), color = Pst.text)
             extra()
@@ -815,6 +845,7 @@ internal fun WhereSheet(
     onOther: (() -> Unit)?,
     onClose: () -> Unit,
     allowLegDetermination: Boolean = true,
+    extraHeader: (@Composable () -> Unit)? = null,
 ) {
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onClose,
@@ -825,7 +856,8 @@ internal fun WhereSheet(
             Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Где действует", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+            PstSheetHeader("Где действует", onClose, subtitle = "ДУ-61")
+            extraHeader?.invoke()
             if (leg != null) LegBlock(leg, allowDetermination = allowLegDetermination)
             Text(hint, style = Pst.sans.copy(fontSize = 12.sp, lineHeight = 16.sp), color = Pst.textMuted)
             LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 480.dp).separateSheetFromScroll(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -847,7 +879,7 @@ internal fun WhereSheet(
                     }
                 }
             }
-            if (onOther != null) PstButton("Другое место", onOther, kind = PstButtonKind.TONAL, height = 44.dp, fontSize = 14, modifier = Modifier.fillMaxWidth())
+            if (onOther != null) PstButton("Другое место", onOther, kind = PstButtonKind.TONAL, height = 48.dp, fontSize = 14, modifier = Modifier.fillMaxWidth())
         }
     }
 }

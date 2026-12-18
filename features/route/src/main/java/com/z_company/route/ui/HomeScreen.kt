@@ -454,6 +454,13 @@ fun HomeScreen(
     val autoRecordForMap: com.z_company.route.autorecord.AutoRecordManager = koinInject()
     val trackRepoForMap: com.z_company.domain.track.TrackRepository = koinInject()
     var showBareMap by rememberSaveable { mutableStateOf(false) }
+    var showDu61Archive by rememberSaveable { mutableStateOf(false) }
+    if (showDu61Archive) {
+        com.z_company.route.component.servicephase.Du61ArchiveScreen(
+            knownLegs = currentRoute?.trains.orEmpty().mapNotNull { it.servicePhase },
+            onDismiss = { showDu61Archive = false },
+        )
+    }
     // Плитка «Карта» с поездом: карта поезда открывается сразу поверх Главного (без формы «Поезд»).
     var mapTrainId by rememberSaveable { mutableStateOf<String?>(null) }
     var mapBasicId by rememberSaveable { mutableStateOf("") }
@@ -1779,6 +1786,17 @@ fun HomeScreen(
                                             } else showBareMap = true
                                         }
                                     }
+                            )
+                            ActionCard(
+                                title = "Мои ДУ-61",
+                                iconRes = R.drawable.ic_tool_map,
+                                interactionSource = interactionSource,
+                                onClick = { showDu61Archive = true },
+                                iconContent = { tint ->
+                                    com.z_company.route.component.servicephase.PstIcon(
+                                        com.z_company.route.component.servicephase.PstIcons.Warning, 24.dp, tint,
+                                    )
+                                },
                             )
                             // Карточка «ВУ-45» — расчёт справки о тормозах (SCREEN_SPECS §26); данные берутся
                             // из поезда текущего маршрута (правило «АВТО»), если он есть.

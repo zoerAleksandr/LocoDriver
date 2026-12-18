@@ -18,67 +18,65 @@ data class ShareLinkData(
     val subject: String,
 ) {
     companion object {
-        /**
-         * Собирает [ShareLinkData] из маршрута и публичной ссылки.
-         * Единая точка формирования текста и темы — раньше эта логика
-         * была дублирована в HomeViewModel/FormViewModel/AllRouteViewModel.
-         */
-        fun fromRoute(route: Route, url: String): ShareLinkData {
-            val text = buildString {
-                append("Маршрут из приложения «Машинист» \uD83D\uDE82")
-                append("\n")
-                route.basicData.timeStartWork?.let { ms ->
-                    val sdf = java.text.SimpleDateFormat(
-                        "dd.MM.yyyy HH:mm",
-                        java.util.Locale.getDefault()
-                    )
-                    append(" от ${sdf.format(java.util.Date(ms))}")
-                }
-                append("\n")
-                // Маршрут следования: первая и последняя станции
-                val stations = route.trains
-                    .flatMap { it.stations }
-                    .sortedBy { it.orderIndex }
-                val firstStation = stations.firstOrNull()?.stationName?.takeIf { it.isNotBlank() }
-                val lastStation = stations.lastOrNull()?.stationName?.takeIf { it.isNotBlank() }
-                if (firstStation != null && lastStation != null && firstStation != lastStation) {
-                    append(", $firstStation — $lastStation")
-                }
-                append("\n\n")
-                append("Открыть в приложении:")
-                append("\n")
-                append(url)
+        /** Формат одинаков для отправки из формы, главного экрана и списка маршрутов. */
+        fun fromRoute(route: Route, url: String): ShareLinkData =
+            compose(listOf(route), url)
+
+        /** В тексте только маршруты, для которых действительно созданы ссылки. */
+        fun fromRoutes(links: List<Pair<Route, String>>): ShareLinkData {
+            val shared = links.mapNotNull { (route, url) ->
+                ShareRouteManager.parseShareId(url)?.let { route to it }
+            }.distinctBy { it.second }
+            require(shared.isNotEmpty()) { "No public route links" }
+            val ids = shared.map { it.second }
+            // Закодированный разделитель не обрывает URL в распознавателях ссылок.
+            // Чтение старого и закодированного разделителей уже поддерживается.
+            val url = ShareRouteManager.buildShareUrl(ids).replace(",", "%2C")
+            return compose(shared.map { it.first }, url)
+        }
+
+        private fun compose(routes: List<Route>, url: String): ShareLinkData {
+            val single = routes.singleOrNull()
+            val title = if (single != null) "Маршрут" else "Маршруты"
+            val date = single?.basicData?.timeStartWork?.let { ms ->
+                java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date(ms))
             }
-
-            val subject = route.basicData.timeStartWork?.let { ms ->
-                val sdf = java.text.SimpleDateFormat(
-                    "dd.MM.yyyy HH:mm",
-                    java.util.Locale.getDefault()
-                )
-                "Маршрут от ${sdf.format(java.util.Date(ms))}"
-            } ?: "Маршрут"
-
+            val legs = routes.flatMap(::routeLegs).distinct()
+            val text = buildString {
+                append(title).append(" из приложения «Машинист»")
+                if (date != null) append(" от ").append(date)
+                append("\nМаршрутов: ").append(routes.size)
+                if (legs.isEmpty()) append("\nПлечо: не указано")
+                else append(if (legs.size == 1) "\nПлечо: " else "\nПлечи: ")
+                    .append(legs.joinToString("; "))
+                // Обычный HTTPS в отдельной строке без Markdown и завершающей пунктуации.
+                append("\n\nОткрыть в приложении:\n").append(url)
+            }
+            val subject = if (single == null) "Маршруты (${routes.size})"
+            else if (date == null) "Маршрут" else "Маршрут от $date"
             return ShareLinkData(text = text, subject = subject)
         }
 
-        /** Собирает сообщение с общей ссылкой для выбранной группы маршрутов. */
-        fun fromRoutes(links: List<Pair<Route, String>>): ShareLinkData {
-            if (links.size == 1) {
-                val (route, url) = links.first()
-                return fromRoute(route, url)
+        private fun routeLegs(route: Route): List<String> {
+            fun label(from: String?, to: String?): String? {
+                fun clean(value: String?) = value.orEmpty().trim().replace(Regex("\\s+"), " ")
+                val a = clean(from)
+                val b = clean(to)
+                return "$a — $b".takeIf { a.isNotEmpty() && b.isNotEmpty() && !a.equals(b, ignoreCase = true) }
             }
-            val shareIds = links.mapNotNull { (_, url) ->
-                ShareRouteManager.parseShareId(url)
+            val trainLegs = route.trains.mapNotNull { train ->
+                val phase = train.servicePhase
+                label(phase?.departureStation, phase?.arrivalStation) ?: run {
+                    val stations = train.stations.sortedBy { it.orderIndex }.mapNotNull { s ->
+                        s.stationName?.takeIf { it.isNotBlank() }
+                    }
+                    label(stations.firstOrNull(), stations.lastOrNull())
+                }
             }
-            val commonUrl = ShareRouteManager.buildShareUrl(shareIds)
-            val text = buildString {
-                append("Маршруты из приложения «Машинист» \uD83D\uDE82")
-                append(" (${shareIds.size})")
-                append("\n\nОткрыть в приложении:")
-                append("\n")
-                append(commonUrl)
+            return trainLegs.ifEmpty {
+                route.passengers.mapNotNull { label(it.stationDeparture, it.stationArrival) }
             }
-            return ShareLinkData(text = text, subject = "Маршруты (${shareIds.size})")
         }
     }
 }

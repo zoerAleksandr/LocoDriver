@@ -1,20 +1,28 @@
 package com.z_company.route.component.servicephase
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +31,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -33,18 +44,17 @@ import com.z_company.domain.track.RestrictionTrackOptions
 import com.z_company.domain.track.TrackWarnings
 import com.z_company.domain.track.WarningType
 import com.z_company.domain.util.generateId
-import com.z_company.route.component.separateSheetFromScroll
+import com.z_company.route.component.HeaderBackTile
 import kotlinx.coroutines.launch
 
 /**
- * Единая форма добавления/правки ДУ-61: одна и та же из любого места (профиль пути, карта, раздел «Поезд»). Шторка: вид, станция или
- * перегон, скорость (под местом), начало (км и пикет), конец (ниже; не указан - действует один пикет, 100 м), примечание.
+ * Единая полноэкранная форма ДУ-61 из поезда, карты и профиля. Место, вид и скорость, путь и границы
+ * расположены как отдельные блоки; прокручиваются поля, а основные действия остаются внизу.
  *
  * [kmRequired] - километр начала обязателен (у участка без километровых отметок км не вводится: берётся место целиком).
  * [placeBounds] - границы выбранного места на оси участка (профиль), null - место задано только названием (журнал без участка).
  * [onSave] получает готовое предупреждение; возвращает текст ошибки (форма остаётся открытой) или null.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RestrictionFormSheet(
     sectionId: String,
@@ -130,60 +140,159 @@ internal fun RestrictionFormSheet(
         }
     }
 
-    FollowDeviceOrientation()
     val scroll = rememberScrollState()
-    ModalBottomSheet(
+    val screenTitle = titleOverride ?: if (existing != null) "Редактировать предупреждение" else "Новое предупреждение"
+    FollowDeviceOrientation()
+    Dialog(
         onDismissRequest = { if (!saving) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = {
-            it != SheetValue.Hidden || !saving
-        }),
-        containerColor = Pst.bg,
+        properties = DialogProperties(
+            dismissOnBackPress = !saving,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Column(
-            Modifier.fillMaxWidth().imePadding().navigationBarsPadding().separateSheetFromScroll(scroll)
-                .verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxSize().background(Pst.bg)
+                .statusBarsPadding().navigationBarsPadding().imePadding(),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(titleOverride ?: if (existing != null) "ДУ-61: предупреждение" else "ДУ-61: новое предупреждение", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
-            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                WarningType.values().forEach { t -> RestrictionChip(t.title, type == t) { type = t; error = null } }
-            }
-            PstTextField(placeText, { placeText = it }, "Станция или перегон")
-            if (type == WarningType.SPEED) {
-                PstTextField(speed, { speed = it; error = null }, "Ограничение, км/ч", Modifier.fillMaxWidth(0.4f), keyboardOptions = numeric, mono = true)
-            }
-            if (kmRequired) {
-                hint?.let { Text(it, style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted) }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PstTextField(startKm, { startKm = it; error = null }, "Начало, км", Modifier.weight(1f), keyboardOptions = numeric, mono = true)
-                    PstTextField(startPk, { startPk = it; error = null }, "Начало, пикет", Modifier.weight(1f), keyboardOptions = numeric, mono = true)
+            Row(
+                Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HeaderBackTile(onClick = { if (!saving) onDismiss() })
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (existing == null) {
+                        Text("ДУ-61", color = Pst.accent, style = Pst.mono.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                    Text(screenTitle, style = Pst.sans.copy(fontSize = 21.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PstTextField(endKm, { endKm = it; error = null }, "Конец, км", Modifier.weight(1f), keyboardOptions = numeric, mono = true)
-                    PstTextField(endPk, { endPk = it; error = null }, "Конец, пикет", Modifier.weight(1f), keyboardOptions = numeric, mono = true)
-                }
-                if (noEnd) Text("Конец не указан — предупреждение действует на одном пикете (100 м).", style = Pst.sans.copy(fontSize = 12.sp), color = Pst.textMuted)
-            } else {
-                Text("У участка нет километровой привязки — предупреждение займёт весь выбранный отрезок.", style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted)
             }
-            if (trackOptions != null) {
-                Text("Путь", style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted)
-                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    trackOptions.labels.forEach { label ->
-                        RestrictionChip(label, trackLabel == label) { trackLabel = label; error = null }
+
+            Column(
+                Modifier.weight(1f).widthIn(max = 640.dp).fillMaxWidth().verticalScroll(scroll)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RestrictionFormSection("Место") {
+                    PstTextField(
+                        placeText, { placeText = it; error = null }, "Станция или перегон",
+                        modifier = Modifier.fillMaxWidth(), containerColor = Pst.bgSubtle,
+                    )
+                }
+
+                RestrictionFormSection("Предупреждение") {
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val compact = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.3f
+                        val kindField: @Composable (Modifier) -> Unit = { modifier ->
+                            RestrictionKindPicker(type, modifier) { type = it; error = null }
+                        }
+                        val speedField: @Composable (Modifier) -> Unit = { modifier ->
+                            PstTextField(speed, { speed = it; error = null }, "Скорость, км/ч",
+                                modifier, keyboardOptions = numeric, mono = true, containerColor = Pst.bgSubtle)
+                        }
+                        if (type != WarningType.SPEED) kindField(Modifier.fillMaxWidth())
+                        else if (compact) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                kindField(Modifier.fillMaxWidth())
+                                speedField(Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                kindField(Modifier.weight(1.45f))
+                                speedField(Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
-            } else {
-                val trackMessage = if (checkingTracks) "Проверяем пути для этого места…" else trackLabel?.let { "Путь: $it" }
-                trackMessage?.let { Text(it, style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted) }
+
+                if (trackOptions != null || checkingTracks || trackLabel != null) {
+                    RestrictionFormSection("Путь") {
+                        if (trackOptions != null) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                trackOptions.labels.forEach { label ->
+                                    PstButton(label, { trackLabel = label; error = null },
+                                        kind = if (trackLabel == label) PstButtonKind.FILLED else PstButtonKind.TONAL,
+                                        height = 48.dp)
+                                }
+                            }
+                        } else {
+                            val text = if (checkingTracks) "Проверяем пути для этого места…" else trackLabel.orEmpty()
+                            Text(text, style = Pst.sans.copy(fontSize = 14.sp), color = Pst.textMuted)
+                        }
+                    }
+                }
+
+                RestrictionFormSection("Границы") {
+                    if (kmRequired) {
+                        hint?.let { Text(it, style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted) }
+                        RestrictionBoundaryFields(
+                            title = "Начало", km = startKm, picket = startPk,
+                            onKm = { startKm = it; error = null }, onPicket = { startPk = it; error = null },
+                        )
+                        RestrictionBoundaryFields(
+                            title = "Конец · необязательно", km = endKm, picket = endPk,
+                            onKm = { endKm = it; error = null }, onPicket = { endPk = it; error = null },
+                        )
+                        if (noEnd) Text("Без конца действует один пикет (100 м).",
+                            style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted)
+                    } else {
+                        Text("У участка нет километровой привязки — предупреждение займёт весь выбранный отрезок.",
+                            style = Pst.sans.copy(fontSize = 14.sp), color = Pst.textMuted)
+                    }
+                }
+
+                RestrictionFormSection("Примечание") {
+                    PstTextField(note, { note = it; error = null },
+                        if (type == WarningType.OTHER) "Описание предупреждения" else "Необязательно",
+                        modifier = Modifier.fillMaxWidth(), singleLine = false, containerColor = Pst.bgSubtle)
+                }
+                if (existing != null && onDelete != null) {
+                    PstButton("Удалить предупреждение", onDelete, kind = PstButtonKind.DANGER,
+                        enabled = !saving, height = 48.dp, modifier = Modifier.fillMaxWidth())
+                }
             }
-            PstTextField(note, { note = it; error = null }, if (type == WarningType.OTHER) "Примечание" else "Примечание (необязательно)", singleLine = false)
-            error?.let { Text(it, style = Pst.sans.copy(fontSize = 13.sp, lineHeight = 17.sp), color = Pst.danger) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                if (existing != null && onDelete != null) PstButton("Удалить", onDelete, kind = PstButtonKind.DANGER, enabled = !saving, height = 44.dp, fontSize = 14)
-                PstButton("Отмена", onDismiss, kind = PstButtonKind.TEXT, enabled = !saving, height = 44.dp, fontSize = 14)
-                PstButton(
-                    "Сохранить", { save() }, kind = PstButtonKind.FILLED, enabled = !checkingTracks && !saving, height = 44.dp, fontSize = 14,
+
+            Du61BottomActions(
+                message = error?.let { msg ->
+                    { Text(msg, style = Pst.sans.copy(fontSize = 13.sp, lineHeight = 17.sp), color = Pst.danger) }
+                },
+            ) {
+                PstButton("Отмена", onDismiss, kind = PstButtonKind.TONAL, enabled = !saving,
+                    height = 52.dp, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp))
+                PstButton(if (saving) "Сохраняем…" else "Сохранить", ::save, kind = PstButtonKind.CTA,
+                    enabled = !checkingTracks && !saving, height = 52.dp, modifier = Modifier.weight(1.4f),
+                    contentPadding = PaddingValues(horizontal = 8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RestrictionFormSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(Pst.surface, RoundedCornerShape(16.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(title, style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+        content()
+    }
+}
+
+@Composable
+private fun RestrictionKindPicker(type: WarningType, modifier: Modifier, onPick: (WarningType) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        PstButton(type.title + " ▾", { open = true }, modifier = Modifier.fillMaxWidth(),
+            kind = PstButtonKind.TONAL, height = 56.dp, maxLines = 2,
+            contentPadding = PaddingValues(horizontal = 10.dp))
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Pst.surface) {
+            WarningType.entries.forEach { kind ->
+                DropdownMenuItem(
+                    text = { Text(kind.title, style = Pst.sans.copy(fontSize = 15.sp), color = if (kind == type) Pst.accent else Pst.text) },
+                    onClick = { onPick(kind); open = false },
                 )
             }
         }
@@ -191,6 +300,16 @@ internal fun RestrictionFormSheet(
 }
 
 @Composable
-private fun RestrictionChip(text: String, on: Boolean, onClick: () -> Unit) {
-    PstButton(text, onClick, kind = if (on) PstButtonKind.FILLED else PstButtonKind.TONAL, height = 36.dp, fontSize = 13)
+private fun RestrictionBoundaryFields(
+    title: String, km: TextFieldValue, picket: TextFieldValue,
+    onKm: (TextFieldValue) -> Unit, onPicket: (TextFieldValue) -> Unit,
+) {
+    val numeric = KeyboardOptions(keyboardType = KeyboardType.Number)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = Pst.textMuted)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PstTextField(km, onKm, "Км", Modifier.weight(1f), keyboardOptions = numeric, mono = true, containerColor = Pst.bgSubtle)
+            PstTextField(picket, onPicket, "Пикет", Modifier.weight(1f), keyboardOptions = numeric, mono = true, containerColor = Pst.bgSubtle)
+        }
+    }
 }

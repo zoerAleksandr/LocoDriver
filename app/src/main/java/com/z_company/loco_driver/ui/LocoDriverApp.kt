@@ -94,6 +94,8 @@ fun LocoDriverApp(
     pendingImportRoute: Route? = null,
     onConfirmImport: () -> Unit = {},
     onDismissImport: () -> Unit = {},
+    pendingDu61Link: String? = null,
+    onDismissDu61Link: () -> Unit = {},
     pendingSharedRouteImport: SharedRouteImportState? = null,
     onSaveSharedRouteImport: () -> Unit = {},
     onCancelSharedRouteImport: () -> Unit = {},
@@ -397,6 +399,10 @@ fun LocoDriverApp(
                     dismissText = "Отмена",
                     onDismiss = onDismissImport
                 )
+            }
+
+            pendingDu61Link?.let { url ->
+                com.z_company.route.component.servicephase.Du61ImportFromLink(url, onDismissDu61Link)
             }
 
             pendingSharedRouteImport?.let { state ->

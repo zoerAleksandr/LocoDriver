@@ -57,6 +57,38 @@ class TrackWarningStoreDirectionTest {
         assertEquals(false, store.replacePast(edited, edited.copy(sectionId = "other")))
     }
 
+    @Test
+    fun importedTemplatesDeduplicateWithoutChangingActiveWarnings() {
+        val store = TrackWarningStore(MemPrefs())
+        val key = "source|+|alpha>beta"
+        val w = warning("stable-import-id", "source", "Alpha — Beta")
+        store.setMapActive(key, "old-active", true)
+        assertEquals(1, store.importPast(listOf(key to w)))
+        assertEquals(0, store.importPast(listOf(key to w.copy(id = "same-template-another-id"))))
+        assertEquals(listOf(w), store.loadEvery("Alpha", "Beta"))
+        assertEquals(setOf("old-active"), store.mapActiveIds(key))
+        assertEquals(null, store.importPast(listOf("other|+|alpha>beta" to w)))
+    }
+
+    @Test
+    fun archiveIncludesExistingAndReceivedWarningsGroupedByLegOrSection() {
+        val store = TrackWarningStore(MemPrefs())
+        val old = warning("recorded", "source", "Alpha — Beta")
+        val incoming = warning("received", "shared", "Alpha — Beta")
+        val noLeg = warning("section-only", "separate", "Gamma")
+        store.save("source|+|alpha>beta", listOf(old))
+        store.save("source|-|beta>alpha", listOf(old))
+        store.setMapActive("source|+|alpha>beta", old.id, true)
+        store.save("separate|+|", listOf(noLeg))
+        assertEquals(1, store.importPast(listOf("shared|+|alpha>beta" to incoming)))
+
+        val groups = store.archive().groupBy(Du61ArchiveEntry::groupKey)
+        assertEquals(setOf("recorded", "received"), groups.getValue("leg:alpha>beta").map { it.warning.id }.toSet())
+        assertEquals(listOf("recorded"), groups.getValue("leg:beta>alpha").map { it.warning.id })
+        assertEquals(listOf("section-only"), groups.getValue("section:separate").map { it.warning.id })
+        assertEquals(emptySet<String>(), store.mapActiveIds("shared|+|alpha>beta"))
+    }
+
     private fun warning(id: String, sectionId: String, place: String) = TrackWarning(
         id = id,
         sectionId = sectionId,

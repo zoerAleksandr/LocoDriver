@@ -45,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity(), KoinComponent {
+    private var pendingDu61Link by mutableStateOf<String?>(null)
 
     private val mainViewModel: MainViewModel by viewModels()
     private val themeManager: ThemeManager by inject()
@@ -158,6 +159,8 @@ class MainActivity : ComponentActivity(), KoinComponent {
                 pendingImportRoute = pendingImportRoute,
                 onConfirmImport = mainViewModel::confirmImportRoute,
                 onDismissImport = mainViewModel::dismissImportRoute,
+                pendingDu61Link = pendingDu61Link,
+                onDismissDu61Link = { pendingDu61Link = null },
                 pendingSharedRouteImport = pendingSharedRouteImport,
                 onSaveSharedRouteImport = mainViewModel::saveSharedRouteImport,
                 onCancelSharedRouteImport = mainViewModel::cancelSharedRouteImport,
@@ -288,6 +291,13 @@ class MainActivity : ComponentActivity(), KoinComponent {
             data.scheme == ShareRouteManager.SHARE_SCHEME && data.host == "profile"
         ) {
             mainViewModel.requestNavigateProfile()
+            return
+        }
+
+        if (i?.action == Intent.ACTION_VIEW && data != null &&
+            com.z_company.route.component.servicephase.Du61ShareLink.matches(data.toString())
+        ) {
+            pendingDu61Link = data.toString()
             return
         }
 
