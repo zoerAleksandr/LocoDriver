@@ -490,6 +490,11 @@ internal fun TrainMapScreen(
             profileModel.followPickedLeg()
         }
         val legCtx: LegContext? = mapLeg?.context ?: leg
+        val shownRouteTitle = du61MapOfferLocation(
+            explicitSection = profileModel.section?.name?.takeIf { profileModel.sectionRoutePicked },
+            leg = legCtx?.title,
+            profile = profileModel.section?.name,
+        )
         // Выбран свой участок (плечо) — ручной просмотр другого участка заканчивается: карта следует плечу;
         // плечо снято — удержание показа за ним тоже.
         val pickedLegId = legCtx?.phase?.id
@@ -2266,10 +2271,8 @@ internal fun TrainMapScreen(
                 // Селектор того, что показывает карта (15.12.2026): полноширинная строка под шапкой с «Сменить»,
                 // как заголовок участка в профиле пути. Своё плечо или участок справочника; нажатие — та же шторка выбора.
                 if (!viewOnly) {
-                    val shownLegTitle = mapLeg?.context?.title
                     MapSectionHeaderRow(
-                        title = profileModel.section?.name?.takeIf { profileModel.sectionRoutePicked }
-                            ?: shownLegTitle ?: profileModel.section?.name ?: "Выбрать участок",
+                        title = shownRouteTitle ?: "Выбрать участок",
                         onChange = { legCtx?.onSelect() },
                     )
                 }
@@ -2591,7 +2594,7 @@ internal fun TrainMapScreen(
                     TrainMapPlanStore.clear(context, arrivalKey)
                 },
             )
-            WarningOfferDialog(profileModel)
+            WarningOfferSheet(profileModel, shownRouteTitle)
             if (!showProfileFull) WarningEditDialog(profileModel)
 
             if (showChart) {

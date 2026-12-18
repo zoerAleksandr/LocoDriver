@@ -444,24 +444,41 @@ private fun ProfileRestrictionForm(
     )
 }
 
-/** Прошлые предупреждения участка: предложение применить их снова (с галочками по каждому). */
+/** Название открытого на карте маршрута, а не технического профиля хранения. */
+internal fun du61MapOfferLocation(explicitSection: String?, leg: String?, profile: String?): String? =
+    listOf(explicitSection, leg, profile).firstOrNull { !it.isNullOrBlank() }?.let(::du61SectionTitle)
+
+/** Сохранённые предупреждения на карте: нижняя шторка с выбором записей. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-internal fun WarningOfferDialog(model: ProfileModel) {
+internal fun WarningOfferSheet(model: ProfileModel, shownRouteTitle: String?) {
     val offer = model.warningOffer
     val section = model.section
     if (offer.isEmpty() || section == null) return
-    var checked by remember(section.id) { mutableStateOf(offer.map { it.id }.toSet()) }
+    val title = shownRouteTitle ?: du61SectionTitle(section.name)
+    var checked by remember(section.id, title) { mutableStateOf(offer.map { it.id }.toSet()) }
     val offeredIds = offer.map { it.id }.toSet()
     val checkedNow = checked.intersect(offeredIds)
-    var editingPast by remember(section.id) { mutableStateOf<TrackWarning?>(null) }
-    Dialog(onDismissRequest = { model.answerOffer(emptySet()) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        WarningPanel(widthFraction = 0.9f, fill = false) {
-            Text("ДУ-61 на участке", style = Pst.sans.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+    var editingPast by remember(section.id, title) { mutableStateOf<TrackWarning?>(null) }
+    val decline = { model.answerOffer(emptySet()) }
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = decline,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Pst.bg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { PstGrabber() },
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PstSheetHeader(title = "Мои ДУ-61", onClose = decline)
             Text(
-                "На участке «${section.name}» уже были записи ДУ-61. Сделать их действующими?",
+                "Для «$title» есть сохранённые предупреждения. Сделать выбранные действующими?",
+                modifier = Modifier.padding(horizontal = 16.dp),
                 style = Pst.sans.copy(fontSize = 13.sp), color = Pst.textMuted,
             )
-            LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(
+                Modifier.weight(1f, fill = false).heightIn(max = 440.dp).padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 items(offer, key = { it.id }) { w ->
                     Row(
                         modifier = Modifier.fillMaxWidth().background(Pst.surface, RoundedCornerShape(12.dp))
@@ -471,7 +488,8 @@ internal fun WarningOfferDialog(model: ProfileModel) {
                     ) {
                         Checkbox(checked = w.id in checked, onCheckedChange = { checked = if (it) checked + w.id else checked - w.id })
                         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                            Text(w.place.ifBlank { "Место не указано" }, style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+                            val place = restrictionPlaceWithTrack(w.place.ifBlank { "Место не указано" }, w.trackLabel)
+                            Text(place, style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
                             Text(kmText(section, w), style = Pst.mono.copy(fontSize = 12.sp), color = Pst.textMuted)
                             Text(w.label, style = Pst.sans.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = Pst.accent)
                         }
@@ -479,10 +497,13 @@ internal fun WarningOfferDialog(model: ProfileModel) {
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
-                PstButton("Не нужны", { model.answerOffer(emptySet()) }, kind = PstButtonKind.TEXT, height = 40.dp, fontSize = 14)
-                PstButton("Применить", { model.answerOffer(checkedNow) }, kind = PstButtonKind.FILLED,
-                    enabled = checkedNow.isNotEmpty(), height = 40.dp, fontSize = 14)
+            PstSheetFooter {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    PstButton("Не нужны", decline, kind = PstButtonKind.TEXT, height = 48.dp, fontSize = 14)
+                    PstButton("Применить", { model.answerOffer(checkedNow) }, kind = PstButtonKind.CTA,
+                        enabled = checkedNow.isNotEmpty(), height = 48.dp, fontSize = 14, modifier = Modifier.weight(1f))
+                }
             }
         }
     }

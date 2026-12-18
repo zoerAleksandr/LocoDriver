@@ -6,6 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Du61ArchiveTracksTest {
+    @Test fun warningOfferUsesTheRouteShownOnMapRatherThanTheProfileName() {
+        assertEquals("Луга - Веймарн", du61MapOfferLocation(null, "Луга → Веймарн", "Лужская — Луга"))
+        assertEquals("Лужская - Луга", du61MapOfferLocation("Лужская — Луга", "Луга → Веймарн", "Лужская — Волховстрой"))
+        assertEquals("Лужская - Луга", du61MapOfferLocation(null, " ", "Лужская — Луга"))
+    }
+
     @Test fun archiveTitlesUseHyphenWithoutTouchingStationName() {
         assertEquals("Арзамас-II - Сергач", du61SectionTitle("Арзамас-II — Сергач"))
         assertEquals("Вековка - Муром", du61SectionTitle("Вековка→Муром"))
