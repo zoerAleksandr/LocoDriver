@@ -574,6 +574,7 @@ internal fun TrainMapScreen(
         var showProfileFull by rememberSaveable { mutableStateOf(false) }
         val sensitivity by TrainMapPrefs.sensitivity(context).collectAsState()
         val profileVisible by TrainMapPrefs.profileVisible(context).collectAsState()
+        RecordFeatureUsage(com.z_company.work_manager.FeatureUsage.Kind.MAP, map != null && !showProfileFull)
         val trainAsLine by TrainMapPrefs.trainAsLine(context).collectAsState()
         val keepScreenOn by TrainMapPrefs.keepScreenOn(context).collectAsState()
         val mapTheme by TrainMapPrefs.mapTheme(context).collectAsState()
@@ -2517,6 +2518,7 @@ internal fun TrainMapScreen(
                     )
                 }
                 if (profileVisible) {
+                    RecordFeatureUsage(com.z_company.work_manager.FeatureUsage.Kind.PROFILE, !showProfileFull && profileModel.section != null)
                     ProfileStrip(
                         model = profileModel,
                         height = stripH,

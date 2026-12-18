@@ -1433,6 +1433,7 @@ internal fun ProfileFullScreen(
     val downloadViewModel: OfflineSectionsViewModel = koinViewModel()
     val downloadState by downloadViewModel.state.collectAsState()
     val context = LocalContext.current
+    RecordFeatureUsage(com.z_company.work_manager.FeatureUsage.Kind.PROFILE, model.section != null)
     val refreshableProfileId = model.refreshableProfileId
     LaunchedEffect(model, refreshableProfileId) {
         if (refreshableProfileId == null) return@LaunchedEffect

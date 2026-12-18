@@ -24,6 +24,7 @@ import com.z_company.domain.util.moreThan
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
@@ -52,6 +53,7 @@ class RouteUseCase(
     private val brakeCertificates: com.z_company.domain.brake.storage.BrakeCertificateUseCase? = null,
     /** Журнал проследования ограничений: снимается вместе с рейсом (сервер удаляет журнал каскадом через рейс). */
     private val restrictionJournal: com.z_company.domain.track.RestrictionJournalStore? = null,
+    private val onLocalRouteSaved: () -> Unit = {},
 ) {
     /** Треки поездов рейса удаляются сразу и не возвращаются при восстановлении из корзины. Не роняет удаление рейса. */
     private fun deleteTracksOf(route: Route) {
@@ -324,7 +326,7 @@ class RouteUseCase(
         // ВАЖНО: сохранение маршрута, ПРИШЕДШЕГО с сервера, идёт через
         // saveRouteAfterLoading (updatedAt там сохраняется серверный, не трогаем).
         val now = Clock.System.now().toEpochMilliseconds()
-        return if (normalizedRoute.basicData.timeStartWork == null) {
+        val saved = if (normalizedRoute.basicData.timeStartWork == null) {
             repository.saveRoute(
                 normalizedRoute.copy(
                     basicData = normalizedRoute.basicData.copy(
@@ -344,6 +346,7 @@ class RouteUseCase(
                 )
             )
         }
+        return saved.onEach { if (it is ResultState.Success) runCatching(onLocalRouteSaved) }
     }
 
     /**

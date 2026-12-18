@@ -4,4 +4,5 @@
 <full-backup-content>
     <exclude domain="file" path="advisor_profiles" />
     <exclude domain="file" path="altitude_contrib" />
+    <exclude domain="sharedpref" path="feature_usage_daily.xml" />
 </full-backup-content>
