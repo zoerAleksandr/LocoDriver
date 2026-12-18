@@ -2,5 +2,6 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:usesCleartextTraffic="true">
         <activity android:name="com.z_company.route.component.LocoChainLayoutTestActivity" android:exported="false" />
+        <activity android:name="com.z_company.route.component.servicephase.Du61TestReceiverActivity" android:exported="false" />
     </application>
 </manifest>

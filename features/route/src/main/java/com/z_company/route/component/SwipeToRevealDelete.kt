@@ -73,6 +73,7 @@ fun SwipeToRevealDelete(
     // true — свайп вправо РАСКРЫВАЕТ кнопку слева и фиксирует карточку открытой (как влево-удалить);
     // действие [onSwipeRight] выполняется нажатием на кнопку, после чего карточка закрывается.
     rightReveal: Boolean = false,
+    swipeEnabled: Boolean = true,
     // content получает флаг revealed — на случай если контенту нужно знать состояние.
     content: @Composable (revealed: Boolean) -> Unit,
 ) {
@@ -92,7 +93,7 @@ fun SwipeToRevealDelete(
     }
 
     // Внешний сигнал (например, отмена в шторке подтверждения) — вернуть карточку на место
-    androidx.compose.runtime.LaunchedEffect(closeSignal) {
+    androidx.compose.runtime.LaunchedEffect(closeSignal, swipeEnabled) {
         if (offsetX.value != 0f) close()
     }
 
@@ -167,7 +168,7 @@ fun SwipeToRevealDelete(
                         )
                     )
                     .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
-                    .clickable(enabled = revealed) {
+                    .clickable(enabled = revealed && swipeEnabled) {
                         onDeleteClick()
                     },
                 contentAlignment = Alignment.Center
@@ -191,7 +192,8 @@ fun SwipeToRevealDelete(
                 // offsetX, и детектор жеста обязан перезапуститься, иначе его
                 // замыкание продолжит двигать старый Animatable, а .offset{} читает
                 // новый — карточка визуально не сдвигается («свайп перестаёт работать»).
-                .pointerInput(itemKey, onSwipeRight != null) {
+                .pointerInput(itemKey, onSwipeRight != null, swipeEnabled) {
+                    if (!swipeEnabled) return@pointerInput
                     detectHorizontalDragGestures(
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()

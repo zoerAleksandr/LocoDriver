@@ -57,26 +57,31 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
     fun loadEvery(from: String, to: String): List<TrackWarning> = runCatching {
         fun norm(value: String) = value.lowercase().filter { it.isLetterOrDigit() }
         val wanted = "${norm(from)}>${norm(to)}"
+        val reversed = "${norm(to)}>${norm(from)}"
         prefs.all.keys
-            .filter { key -> key.substringAfterLast('|', "") == wanted }
+            .filter { key ->
+                val parts = key.split('|', limit = 3)
+                parts.getOrNull(2) == wanted || (parts.getOrNull(1) == "*" && parts.getOrNull(2) == reversed)
+            }
             .flatMap { load(it, it.substringBefore('|')) }
             .distinctBy { it.id }
     }.getOrDefault(emptyList())
 
     /** Снимок для «ДУ-61» на Главной. Использует ту же историю, без копирования и активации. */
     fun archive(): List<Du61ArchiveEntry> = synchronized(prefs) {
-        prefs.all.entries.asSequence()
+        val entries = prefs.all.entries.asSequence()
             .filter { (key, value) -> !key.startsWith("map_active:") && value is String && value.startsWith("[") }
             .flatMap { (key, _) ->
                 val sectionId = key.substringBefore('|')
-                val leg = key.split('|', limit = 3).getOrNull(2)?.takeIf {
+                val parts = key.split('|', limit = 3)
+                val leg = parts.getOrNull(2)?.takeUnless { parts.getOrNull(1) == "*" }?.takeIf {
                     val ends = it.split('>', limit = 2)
                     ends.size == 2 && ends.all(String::isNotBlank)
                 }
                 load(key, sectionId).asSequence().map { Du61ArchiveEntry(leg, it, key) }
             }
-            .distinctBy { Triple(it.leg, it.warning.sectionId, it.warning.id) }
             .toList()
+        du61MergeSplitCommonImports(entries)
     }
 
     fun save(key: String, list: List<TrackWarning>) {
@@ -88,14 +93,14 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
 
     fun mapActiveIds(key: String): Set<String> = prefs.getStringSet("map_active:$key|active", null).orEmpty()
 
-    fun setMapActive(key: String, id: String, active: Boolean): Set<String> {
+    fun setMapActive(key: String, id: String, active: Boolean): Set<String> = synchronized(prefs) {
         val storageKey = "map_active:$key|active"
         val before = mapActiveIds(key)
         val after = if (active) before + id else before - id
         prefs.edit().apply {
             if (after.isEmpty()) remove(storageKey) else putStringSet(storageKey, after)
         }.apply()
-        return after
+        after
     }
 
     /** Заменить предупреждение [w] во всех ключах его участка (плечо/направление) - правка из «Ограничений поезда». */
@@ -123,7 +128,10 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
     }
 
     /** Импорт только в историю. Не записывает активные ID или журнал поезда. */
-    fun importPast(entries: List<Pair<String, TrackWarning>>): Int? = synchronized(prefs) {
+    fun importPast(
+        entries: List<Pair<String, TrackWarning>>,
+        rejectLegacyDuplicates: Boolean = false,
+    ): Int? = synchronized(prefs) {
         if (entries.isEmpty() || entries.any { (key, w) -> !key.startsWith("${w.sectionId}|") }) return@synchronized null
         runCatching {
             val edit = prefs.edit()
@@ -131,13 +139,16 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
             entries.groupBy { it.first }.forEach { (key, group) ->
                 val section = group.first().second.sectionId
                 val existing = load(key, section).toMutableList()
+                val legacyIds = if (rejectLegacyDuplicates) du61LegacyDirectionalKeys(key)
+                    .flatMap { legacy -> load(legacy, section) }.mapTo(hashSetOf()) { it.id } else emptySet()
+                val before = existing.size
                 group.forEach { (_, w) ->
-                    if (existing.none { it.id == w.id || it == w.copy(id = it.id) }) {
+                    if (w.id !in legacyIds && existing.none { it.id == w.id || it == w.copy(id = it.id) }) {
                         existing.add(w)
                         added++
                     }
                 }
-                edit.putString(key, JSONArray(existing.map(::toJson)).toString())
+                if (existing.size != before) edit.putString(key, JSONArray(existing.map(::toJson)).toString())
             }
             if (added == 0) 0
             else if (edit.commit()) {
@@ -145,6 +156,37 @@ internal class TrackWarningStore internal constructor(private val prefs: SharedP
                 added
             } else null
         }.getOrNull()
+    }
+
+    /** Remove the saved template only. Active map warnings depend on this same history. */
+    fun deletePast(original: TrackWarning): String? = deletePastBatch(listOf(original))
+
+    fun deletePastBatch(originals: List<TrackWarning>): String? = synchronized(prefs) {
+        val requested = originals.distinctBy { it.sectionId to it.id }
+        if (requested.isEmpty()) return@synchronized null
+        val ids = requested.mapTo(hashSetOf()) { it.id }
+        val preferences = prefs.all
+        if (preferences.any { (key, value) ->
+            key.startsWith("map_active:") && value is Set<*> && value.any { it is String && it in ids }
+        }) return@synchronized "Сначала снимите действующее ограничение на карте."
+        val changes = mutableMapOf<String, List<TrackWarning>>()
+        for ((sectionId, warnings) in requested.groupBy { it.sectionId }) {
+            val removeIds = warnings.mapTo(hashSetOf()) { it.id }
+            val rows = preferences.keys.filter { it == sectionId || it.startsWith("$sectionId|") }
+                .associateWith { load(it, sectionId) }.filterValues { list -> list.any { it.id in removeIds } }
+            val existing = rows.values.flatten().toSet()
+            if (warnings.any { it !in existing }) {
+                return@synchronized "Запись изменилась или недоступна. Откройте её заново."
+            }
+            rows.forEach { (key, list) -> changes[key] = list.filterNot { it.id in removeIds } }
+        }
+        val edit = prefs.edit()
+        changes.forEach { (key, left) ->
+            if (left.isEmpty()) edit.remove(key) else edit.putString(key, JSONArray(left.map(::toJson)).toString())
+        }
+        if (!edit.commit()) return@synchronized "Не удалось удалить предупреждения."
+        historyImports.update { it + 1 }
+        null
     }
 
     /** Убрать предупреждение [id] участка [sectionId] из всех ключей. */

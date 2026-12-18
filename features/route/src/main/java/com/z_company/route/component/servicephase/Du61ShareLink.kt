@@ -154,6 +154,13 @@ object Du61ShareLink {
     }
 }
 
+internal fun du61EmailSubject(shoulder: String?, sectionNames: List<String>): String {
+    fun clean(value: String) = value.trim().replace(Regex("\\s+"), " ")
+    val scope = shoulder?.let(::clean)?.takeIf(String::isNotEmpty)
+        ?: sectionNames.map(::clean).filter(String::isNotEmpty).distinct().joinToString(", ").takeIf(String::isNotEmpty)
+    return if (scope == null) "ДУ-61" else "ДУ-61 по участку $scope"
+}
+
 /** Записи без подтверждённой оси читаются как текст и не попадают в импорт. */
 internal fun du61OutgoingMessage(
     linked: List<Du61ShareLink.Entry>,

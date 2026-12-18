@@ -131,6 +131,7 @@ internal fun TrainRestrictionsScreen(
     var showShareWarnings by remember(trainId) { mutableStateOf(false) }
     var pastAll by remember { mutableStateOf(emptyList<TrackWarning>()) }
     var editingPast by remember(trainId, leg.endNames) { mutableStateOf<TrackWarning?>(null) }
+    var toForget by remember(trainId, leg.endNames) { mutableStateOf<TrackWarning?>(null) }
     LaunchedEffect(trainId, legSelected, leg.endNames, importedRevision) {
         pastAll = leg.endNames?.takeIf { legSelected }?.let { (from, to) ->
             withContext(Dispatchers.Default) { warningStore.loadEvery(from, to) }
@@ -223,6 +224,7 @@ internal fun TrainRestrictionsScreen(
                         onToggle = { id -> pastChecked = if (id in pastChecked) pastChecked - id else pastChecked + id },
                         onSelectAll = { pastChecked = pastCandidates.map { it.warningId }.toSet() },
                         onEdit = { id -> editingPast = pastAll.firstOrNull { it.id == id } },
+                        onForget = { id -> toForget = pastAll.firstOrNull { it.id == id } },
                         onClear = { pastChecked = emptySet() },
                         onApply = {
                             val chosen = pastAll.filter { it.id in pastChecked }
@@ -248,6 +250,7 @@ internal fun TrainRestrictionsScreen(
                     com.z_company.route.component.SwipeToRevealDelete(
                         modifier = Modifier.fillMaxWidth().let { if (index == 0) it.coachAnchor(tourAnchors.getValue(RestrictionsTourStep.LIST)) else it },
                         onDeleteClick = { toDelete = e },
+                        onContentLongClick = { toDelete = e },
                         onContentClick = { editing = e },
                         backgroundVerticalPadding = 0.dp,
                         itemKey = e.warningId,
@@ -313,7 +316,20 @@ internal fun TrainRestrictionsScreen(
                 editingPast = null
                 null
             },
+            onDelete = { toForget = original },
             onDismiss = { editingPast = null },
+        )
+    }
+    toForget?.let { original ->
+        Du61DeleteConfirmation(
+            warning = original,
+            delete = { withContext(Dispatchers.IO) { warningStore.deletePast(original) } },
+            onDismiss = { toForget = null },
+            onDeleted = {
+                pastChecked = pastChecked - original.id
+                if (editingPast?.id == original.id) editingPast = null
+                toForget = null
+            },
         )
     }
     editing?.let { e ->
@@ -418,6 +434,7 @@ internal fun PastRestrictionsBlock(
                 com.z_company.route.component.SwipeToRevealDelete(
                     modifier = Modifier.fillMaxWidth(),
                     onDeleteClick = { onForget(r.id) },
+                    onContentLongClick = { onForget(r.id) },
                     onContentClick = { onEdit(r.id) },
                     backgroundVerticalPadding = 0.dp,
                     itemKey = r.id,
@@ -598,18 +615,17 @@ private fun RestrictionAddHost(
         return
     }
     if (!hasLeg) {
-        NoSectionDialog("Выберите плечо поезда: места ДУ-61 берутся из его станций.", onClose, { onPick(null) }, onSelectLeg = leg.onSelect)
+        NoSectionDialog("Выберите плечо поезда: места ДУ-61 берутся из его станций.", onClose, onSelectLeg = leg.onSelect)
         return
     }
     WhereSheet(
         leg = leg,
         places = places.map { WhereItem(it, isStation = " — " !in it) },
         hint = if (shouldOfferLegDetermination(leg.phase)) {
-            "Плечо не проверено на карте, поэтому станций между крайними в списке нет. Ограничение всё равно можно добавить: выберите станцию или перегон " +
-                "из списка либо «Другое место». Нажмите «Определить», чтобы подобрать станции плеча."
+            "Плечо не проверено на карте. Выберите место из списка или нажмите «Определить», чтобы подобрать станции плеча."
         } else "Выберите станцию или перегон. Когда профиль пути загрузится на карте, ограничение появится на нём.",
         onPick = { onPick(places[it]) },
-        onOther = { onPick(null) },
+        onOther = null,
         onClose = onClose,
     )
 }
@@ -833,7 +849,7 @@ internal class WhereItem(val title: String, val isStation: Boolean)
 
 /**
  * Шторка «Где действует»: станции и перегоны, выбранное идёт в форму ограничения. Одна и та же из раздела «Поезд» и из профиля пути
- * (там места берутся с оси участка). [onOther] - «Другое место» (только в «Поезде»: место вводится вручную).
+ * В ДУ-61 места берутся из списка; свободный ввод не используется.
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -884,16 +900,15 @@ internal fun WhereSheet(
     }
 }
 
-/** Плечо не выбрано: предложить выбрать плечо (или добавить ограничение с вручную введённым местом). */
+/** Без выбранного плеча нельзя выбрать станцию или перегон. */
 @Composable
-private fun NoSectionDialog(text: String, onClose: () -> Unit, onManual: () -> Unit, onSelectLeg: (() -> Unit)? = null) {
+private fun NoSectionDialog(text: String, onClose: () -> Unit, onSelectLeg: (() -> Unit)? = null) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             Modifier.fillMaxWidth(0.9f).background(Pst.bg, RoundedCornerShape(20.dp)).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(text, style = Pst.sans.copy(fontSize = 14.sp, lineHeight = 20.sp), color = Pst.text)
-            PstButton("Ввести место вручную", onManual, kind = PstButtonKind.FILLED, height = 44.dp, fontSize = 14, modifier = Modifier.fillMaxWidth())
             if (onSelectLeg != null) PstButton("Выбрать плечо", { onClose(); onSelectLeg() }, kind = PstButtonKind.TONAL, height = 44.dp, fontSize = 14, modifier = Modifier.fillMaxWidth())
             PstButton("Закрыть", onClose, kind = PstButtonKind.TEXT, height = 40.dp, fontSize = 14, modifier = Modifier.fillMaxWidth())
         }

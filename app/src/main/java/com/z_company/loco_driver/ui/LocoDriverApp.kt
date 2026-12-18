@@ -55,6 +55,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.z_company.core.theme.ThemeManager
@@ -110,6 +111,9 @@ fun LocoDriverApp(
     pendingOpenTrainWithId: Pair<String, String>? = null,
     onTrainOpenedWithId: () -> Unit = {}
 ) {
+    var showDu61Archive by rememberSaveable { mutableStateOf(false) }
+    var knownDu61Legs by remember { mutableStateOf(emptyList<com.z_company.domain.entities.setting.ServicePhase>()) }
+
     // Activity-scoped (вне NavHost) — один экземпляр на сессию приложения,
     // поэтому «Бонус начислен!» и «Подписка продлена» всплывают на любом
     // экране, а не только на экране Подписки.
@@ -375,7 +379,10 @@ fun LocoDriverApp(
                             enterTransition = { fadeIn() },
                             exitTransition = { fadeOut() },
                         ) {
-                            homeGraph(router = appState.router, onAddRouteClick = onAddRouteClick)
+                            homeGraph(router = appState.router, onAddRouteClick = onAddRouteClick, onOpenDu61Archive = { legs ->
+                                knownDu61Legs = legs
+                                showDu61Archive = true
+                            })
                         }
                     }
                 }
@@ -401,8 +408,18 @@ fun LocoDriverApp(
                 )
             }
 
-            pendingDu61Link?.let { url ->
-                com.z_company.route.component.servicephase.Du61ImportFromLink(url, onDismissDu61Link)
+            if (showDu61Archive || pendingDu61Link != null) {
+                com.z_company.route.component.servicephase.Du61ArchiveScreen(
+                    knownLegs = knownDu61Legs,
+                    onDismiss = {
+                        if (pendingDu61Link == null) showDu61Archive = false
+                    },
+                    incomingLink = pendingDu61Link,
+                    onImportDismiss = {
+                        showDu61Archive = true
+                        onDismissDu61Link()
+                    },
+                )
             }
 
             pendingSharedRouteImport?.let { state ->

@@ -14,6 +14,7 @@ import com.z_company.domain.navigation.Router
 fun NavGraphBuilder.homeGraph(
     router: Router,
     onAddRouteClick: () -> Unit,
+    onOpenDu61Archive: (List<com.z_company.domain.entities.setting.ServicePhase>) -> Unit,
 ) {
     navigation(
         route = HomeFeature.route,
@@ -23,7 +24,7 @@ fun NavGraphBuilder.homeGraph(
         composableScreen (
             route = HomeRoute.route,
         ) {
-            HomeDestination(router = router, onAddRouteClick = onAddRouteClick)
+            HomeDestination(router = router, onAddRouteClick = onAddRouteClick, onOpenDu61Archive = onOpenDu61Archive)
         }
         composableScreen(
             route = SalaryCalculationRoute.route

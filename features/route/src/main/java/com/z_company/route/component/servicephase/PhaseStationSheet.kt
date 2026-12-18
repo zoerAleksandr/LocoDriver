@@ -626,7 +626,10 @@ internal fun PstGrabber() {
 }
 
 @Composable
-internal fun PstSheetHeader(title: String, onClose: () -> Unit, subtitle: String? = null) {
+internal fun PstSheetHeader(
+    title: String, onClose: () -> Unit, subtitle: String? = null,
+    closeEnabled: Boolean = true, emphasizeSubtitle: Boolean = false, action: (@Composable () -> Unit)? = null,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -641,14 +644,16 @@ internal fun PstSheetHeader(title: String, onClose: () -> Unit, subtitle: String
             if (subtitle != null) {
                 Text(
                     text = subtitle,
-                    style = Pst.sans.copy(fontSize = 13.sp),
-                    color = Pst.textMuted,
-                    modifier = Modifier.padding(top = 2.dp),
+                    style = if (emphasizeSubtitle) Pst.sans.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    else Pst.sans.copy(fontSize = 13.sp),
+                    color = if (emphasizeSubtitle) Pst.text else Pst.textMuted,
+                    modifier = Modifier.padding(top = if (emphasizeSubtitle) 4.dp else 2.dp),
                 )
             }
         }
+        action?.invoke()
         Box(
-            modifier = Modifier.size(40.dp).clickable(onClick = onClose),
+            modifier = Modifier.size(40.dp).clickable(enabled = closeEnabled, onClick = onClose),
             contentAlignment = Alignment.Center,
         ) { PstIcon(PstIcons.Close, 22.dp, Pst.textMuted, description = "Закрыть") }
     }

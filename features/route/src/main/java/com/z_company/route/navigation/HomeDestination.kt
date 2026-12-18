@@ -23,6 +23,7 @@ import com.z_company.domain.util.currencySymbol
 fun HomeDestination(
     router: Router,
     onAddRouteClick: () -> Unit,
+    onOpenDu61Archive: (List<com.z_company.domain.entities.setting.ServicePhase>) -> Unit,
 ) {
     ScreenOpenTrace("home")
     val homeViewModel: HomeViewModel = viewModel()
@@ -150,6 +151,7 @@ fun HomeDestination(
         workScheduleProfile = uiState.workScheduleProfile,
         isBackgroundSyncing = uiState.isBackgroundSyncing,
         isOffline = uiState.isOffline,
+        onOpenDu61Archive = onOpenDu61Archive,
     )
 }
 

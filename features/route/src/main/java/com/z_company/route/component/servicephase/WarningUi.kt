@@ -258,6 +258,7 @@ internal fun WarningsDialog(
                         com.z_company.route.component.SwipeToRevealDelete(
                             modifier = Modifier.fillMaxWidth(),
                             onDeleteClick = { toRemove = e },
+                            onContentLongClick = { toRemove = e },
                             onContentClick = onEdit,
                             backgroundVerticalPadding = 0.dp,
                             itemKey = e.warningId,
@@ -303,6 +304,7 @@ internal fun WarningsDialog(
             PastWarningEditSheet(
                 original = original, stops = routeStops, loadOwner = model::pastWarningSection,
                 onSave = { updated -> model.savePastWarning(original, updated).also { if (it == null) editingPast = null } },
+                onDelete = { editingPast = null; toForget = original },
                 onDismiss = { editingPast = null },
             )
         }

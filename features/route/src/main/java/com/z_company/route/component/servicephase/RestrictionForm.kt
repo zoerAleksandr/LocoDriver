@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -45,6 +46,7 @@ import com.z_company.domain.track.TrackWarnings
 import com.z_company.domain.track.WarningType
 import com.z_company.domain.util.generateId
 import com.z_company.route.component.HeaderBackTile
+import com.z_company.route.component.HeaderTile
 import kotlinx.coroutines.launch
 
 /**
@@ -68,6 +70,7 @@ internal fun RestrictionFormSheet(
     checkingTracks: Boolean = false,
     titleOverride: String? = null,
     preserveExistingKmWhenUntouched: Boolean = false,
+    placeChoices: List<WarningPlace> = emptyList(),
     onSave: suspend (TrackWarning) -> String?,
     onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -77,7 +80,8 @@ internal fun RestrictionFormSheet(
     val (sk, sp) = remember(existing?.id) { existing?.let { fromAbs(it.startAbsKm) } ?: prefillStart ?: ("" to "") }
     val (ek, ep) = remember(existing?.id) { if (existing != null && !oneSection) fromAbs(existing.endAbsKm) ?: ("" to "") else ("" to "") }
     var type by remember { mutableStateOf(existing?.type ?: WarningType.SPEED) }
-    var placeText by remember { mutableStateOf(TextFieldValue(existing?.place ?: place)) }
+    var newPlace by remember(existing?.id, place) { mutableStateOf<WarningPlace?>(null) }
+    var showPlaceChoices by remember { mutableStateOf(false) }
     var speed by remember { mutableStateOf(TextFieldValue(existing?.speedKmh?.toString() ?: "")) }
     var startKm by remember { mutableStateOf(TextFieldValue(sk)) }
     var startPk by remember { mutableStateOf(TextFieldValue(sp)) }
@@ -113,7 +117,7 @@ internal fun RestrictionFormSheet(
             // конец не указан или совпал с началом - предупреждение действует на одном пикете (100 м)
             bAbs = TrackWarnings.absKm(k2, p2).let { if (noEnd || it == aAbs) aAbs + 0.1 else it }
         }
-        if (preserveExistingKmWhenUntouched && existing != null &&
+        if (preserveExistingKmWhenUntouched && existing != null && newPlace == null &&
             startKm.text == sk && startPk.text == sp && endKm.text == ek && endPk.text == ep
         ) {
             aAbs = existing.startAbsKm
@@ -122,13 +126,14 @@ internal fun RestrictionFormSheet(
         val speedV = speed.text.trim().toIntOrNull()
         if (type == WarningType.SPEED && (speedV == null || speedV !in 1..200)) { error = "Введите ограничение скорости, км/ч."; return }
         if (type == WarningType.OTHER && note.text.isBlank()) { error = "Напишите примечание."; return }
-        val startRel = placeBounds?.first ?: existing?.startRelKm ?: 0.0
-        val endRel = placeBounds?.let { if (it.second - it.first < 0.0999) it.first + 0.1 else it.second } ?: existing?.endRelKm ?: 0.0
+        val bounds = newPlace?.let { it.startKm to it.endKm } ?: placeBounds
+        val startRel = bounds?.first ?: existing?.startRelKm ?: 0.0
+        val endRel = bounds?.let { if (it.second - it.first < 0.0999) it.first + 0.1 else it.second } ?: existing?.endRelKm ?: 0.0
         val w = TrackWarning(
             id = existing?.id ?: generateId(), sectionId = existing?.sectionId ?: sectionId,
             startAbsKm = aAbs, endAbsKm = bAbs, startRelKm = startRel, endRelKm = endRel,
             type = type, speedKmh = if (type == WarningType.SPEED) speedV else null,
-            note = note.text.trim(), place = placeText.text.trim(), trackLabel = trackLabel,
+            note = note.text.trim(), place = newPlace?.title ?: existing?.place ?: place, trackLabel = trackLabel,
         )
         saving = true
         scope.launch {
@@ -176,11 +181,28 @@ internal fun RestrictionFormSheet(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                RestrictionFormSection("Место") {
-                    PstTextField(
-                        placeText, { placeText = it; error = null }, "Станция или перегон",
-                        modifier = Modifier.fillMaxWidth(), containerColor = Pst.bgSubtle,
-                    )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier.weight(1f).heightIn(min = 52.dp)
+                            .background(Pst.surface, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text((newPlace?.title ?: existing?.place ?: place).ifBlank { "Не указано" },
+                            style = Pst.sans.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold), color = Pst.text)
+                    }
+                    if (placeChoices.isNotEmpty()) {
+                        HeaderTile(
+                            onClick = { showPlaceChoices = true }, description = "Изменить место",
+                            size = 52.dp, enabled = !saving,
+                        ) {
+                            PstIcon(PstIcons.Edit, 20.dp, Pst.accent, description = "Изменить место")
+                        }
+                    }
                 }
 
                 RestrictionFormSection("Предупреждение") {
@@ -253,6 +275,26 @@ internal fun RestrictionFormSheet(
                     PstButton("Удалить предупреждение", onDelete, kind = PstButtonKind.DANGER,
                         enabled = !saving, height = 48.dp, modifier = Modifier.fillMaxWidth())
                 }
+            }
+
+            if (showPlaceChoices) {
+                WhereSheet(
+                    leg = null, places = placeChoices.map { WhereItem(it.title, it.isStation) },
+                    hint = "Выберите станцию или перегон.", onOther = null,
+                    onPick = { index ->
+                        val chosen = placeChoices[index]
+                        if (chosen.title != (newPlace?.title ?: existing?.place ?: place)) {
+                            newPlace = chosen
+                            if (kmRequired) {
+                                startKm = TextFieldValue(""); startPk = TextFieldValue("")
+                                endKm = TextFieldValue(""); endPk = TextFieldValue("")
+                            }
+                            error = null
+                        }
+                        showPlaceChoices = false
+                    },
+                    onClose = { showPlaceChoices = false },
+                )
             }
 
             Du61BottomActions(
