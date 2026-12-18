@@ -36,8 +36,9 @@ internal fun HomeTrainMap(
     onSelectTrain: (com.z_company.domain.entities.route.Train) -> Unit = {},
     onConsentSettings: () -> Unit,
     onDismiss: () -> Unit,
+    profileOnly: Boolean = false,
 ) {
-    com.z_company.core.ui.perf.ScreenOpenTrace("train_map")
+    com.z_company.core.ui.perf.ScreenOpenTrace(if (profileOnly) "train_profile" else "train_map")
     // Хранилище на каждый поезд: смена поезда создаёт новое, старое очищается. Окно карты при этом не закрывается:
     // пока новый поезд грузится, остаётся прежний (иначе Главный мигал бы между закрытием и открытием карты).
     val owner = remember(trainId) {
@@ -114,6 +115,7 @@ internal fun HomeTrainMap(
         autoRecording = autoRecordState.enabled,
         onToggleRecording = onAutoToggle,
         onDismiss = onDismiss,
+        profileOnly = profileOnly,
         profileTrains = viewModel.trainMapTrains(),
         profileTrainId = viewModel.currentTrain?.trainId,
         profileTrainReady = viewModel === loadingVm,

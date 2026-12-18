@@ -134,6 +134,7 @@ internal sealed interface MapLegBlock {
 /** Плечо выбранной карты: блок наверху и действия с ним (см. [rememberMapLeg]). */
 internal class MapLeg internal constructor(
     /** Плечо для экранов под картой: выбор и редактор открывает сама карта. */
+    val pickPhase: (ServicePhase) -> Unit,
     val context: LegContext,
     private val unresolved: Boolean,
     val running: Boolean,
@@ -682,6 +683,7 @@ internal fun rememberMapLeg(
 
     val pending = pendingEditor
     return MapLeg(
+        pickPhase = { pick(it); latestPhasePicked() },
         context = context,
         unresolved = needs && noResult && !dismissed,
         running = runId > 0,

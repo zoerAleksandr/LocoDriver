@@ -38,6 +38,7 @@ import com.z_company.core.ui.component.CustomDivider
 import com.z_company.core.ui.theme.Shapes
 import com.z_company.route.R
 import com.z_company.route.component.AnimationDialog
+import com.z_company.route.component.AppAlertDialog
 import com.z_company.route.viewmodel.SyncStepState
 import com.z_company.route.viewmodel.SyncType
 
@@ -156,49 +157,18 @@ fun SyncProgressDialog(
     }
 
 
-    // --- Диалог успешной синхронизации ---
     if (isSyncSuccess) {
-        androidx.compose.material3.AlertDialog(
-            containerColor = MaterialTheme.colorScheme.secondary,
-            titleContentColor = MaterialTheme.colorScheme.primary,
-            textContentColor = MaterialTheme.colorScheme.primary,
-            iconContentColor = MaterialTheme.colorScheme.surfaceTint,
+        AppAlertDialog(
             onDismissRequest = onDismiss,
-            icon = {
-                Icon(
-                    modifier = Modifier.size(86.dp),
-                    painter = painterResource(R.drawable.check_circle_24px),
-                    contentDescription = null
-                )
+            title = when (syncType) {
+                SyncType.Upload -> "Выгрузка завершена"
+                SyncType.Download -> "Загрузка завершена"
+                else -> "Синхронизация завершена"
             },
-            title = {
-                Text(
-                    modifier = Modifier.padding(top = 24.dp),
-                    text = when (syncType) {
-                        SyncType.Upload -> "Выгрузка завершена!"
-                        SyncType.Download -> "Загрузка завершена!"
-                        else -> "Синхронизация завершена!"
-                    }
-                )
-            },
-            text = { Text("Данные успешно синхронизированы.") },
-            confirmButton = {
-                Button(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = Shapes.medium,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ),
-                    onClick = onDismiss
-                ) {
-                    Text(
-                        text = "Отлично!",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                }
-            }
+            confirmText = "Готово",
+            onConfirm = onDismiss,
         )
+        return
     }
 
     // --- Диалог прогресса / ошибок ---

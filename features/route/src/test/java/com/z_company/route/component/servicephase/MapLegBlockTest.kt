@@ -36,6 +36,7 @@ class MapLegBlockTest {
         sectionChoice: List<SectionChoice>? = null,
     ) =
         MapLeg(
+            pickPhase = {},
             context = mapLegContext(
                 title = if (noLeg) null else "А — В",
                 phase = if (noLeg) null else undetermined,

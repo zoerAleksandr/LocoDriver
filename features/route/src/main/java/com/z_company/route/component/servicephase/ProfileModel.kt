@@ -2534,7 +2534,20 @@ internal class ProfileModel(
      * [fromPicker] - выбор из шторки: маршрут карты переключается на этот участок даже при показанном плече;
      * внутренние показы (участок выбранного плеча, [followPickedLeg]) маршрут за собой не ведут.
      */
-    fun choose(id: String, fromPicker: Boolean = true) {
+    private var sectionPreferenceKey: String? = null
+    private var saveSectionPreference: ((String?) -> Unit)? = null
+
+    fun bindSectionPreference(key: String?, savedId: String?, save: (String?) -> Unit) {
+        if (key == sectionPreferenceKey) return
+        val hadKey = sectionPreferenceKey != null
+        if (hadKey && (manualId != null || choosingSection)) useAuto(rememberChoice = false)
+        sectionPreferenceKey = key
+        saveSectionPreference = save.takeIf { key != null }
+        if (savedId != null) choose(savedId, rememberChoice = false)
+    }
+
+    fun choose(id: String, fromPicker: Boolean = true, rememberChoice: Boolean = fromPicker) {
+        val saveChoice = saveSectionPreference.takeIf { rememberChoice }
         chooseJob?.cancel()
         chooseError = null
         oldFixPreviewId = null
@@ -2556,6 +2569,7 @@ internal class ProfileModel(
             } else {
                 replaceProfile(loadedSection)
                 applyChoice(id)
+                saveChoice?.invoke(id)
             }
         }
     }
@@ -2570,7 +2584,7 @@ internal class ProfileModel(
         sectionRoutePicked = false
         val known = legSectionId
         if (known != null) {
-            if (manualId != null) useAuto()
+            if (manualId != null) useAuto(rememberChoice = false)
             choose(known, fromPicker = false) // тик лоадинга переключения ставит choose()
             return
         }
@@ -2731,7 +2745,8 @@ internal class ProfileModel(
      */
     val farSectionView: Boolean get() = manualId != null && position?.offRoute == true
 
-    fun useAuto() {
+    fun useAuto(rememberChoice: Boolean = true) {
+        if (rememberChoice) saveSectionPreference?.invoke(null)
         chooseJob?.cancel()
         choosingSection = false
         chooseError = null
@@ -3919,6 +3934,7 @@ internal fun rememberProfileModel(
     askSectionChoice: Boolean = true,
     /** «По факту» выбрано владельцем (кнопка в шторке): вопросы о участке подавлены, ближайший участок показывается молча. */
     factPreferred: Boolean = false,
+    rememberTrainSection: Boolean = false,
 ): ProfileModel {
     val repo: SectionProfileRepository = koinInject()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -3970,6 +3986,15 @@ internal fun rememberProfileModel(
     model.factPreferred = factPreferred
     LaunchedEffect(model, workPeriod) {
         if (workPeriod == null) model.followWorkPeriod(null)
+    }
+    val choiceKey = profileTrainSectionKey(train?.id.takeIf { rememberTrainSection }, legEnds)
+    val choicePrefs = remember(context) { context.applicationContext.getSharedPreferences("profile_train_sections", 0) }
+    LaunchedEffect(model, choiceKey, model.loaded) {
+        if (model.loaded) model.bindSectionPreference(choiceKey, choiceKey?.let { choicePrefs.getString(it, null) }) { id ->
+            if (choiceKey != null) choicePrefs.edit().apply {
+                if (id == null) remove(choiceKey) else putString(choiceKey, id)
+            }.apply()
+        }
     }
     LaunchedEffect(model, train) { model.updateTrain(train) }
     LaunchedEffect(model) {

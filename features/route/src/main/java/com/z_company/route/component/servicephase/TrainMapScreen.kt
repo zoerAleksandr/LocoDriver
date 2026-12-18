@@ -266,7 +266,17 @@ internal fun TrainMapScreen(
     chosenSectionHoldsLeg: Boolean = false,
     /** «По факту» выбрано владельцем (кнопка в шторке): участок подбирается по положению молча, без вопросов о выборе. */
     factPreferred: Boolean = false,
+    profileOnly: Boolean = false,
 ) {
+    if (profileOnly) {
+        androidx.compose.runtime.key(profileTrainId) {
+            val selected = profileTrainForMap(profileTrains, profileTrainId)
+            DirectTrainProfile(legStops, selected, profileTrainReady && (profileTrainId == null || selected != null),
+                profileWorkPeriod, leg, chosenSectionId, chosenSectionHoldsLeg, factPreferred,
+                planKey, loadZone, onDismiss)
+        }
+        return
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -342,6 +352,7 @@ internal fun TrainMapScreen(
             chosenSectionHoldsLeg = chosenSectionHoldsLeg,
             askSectionChoice = !viewOnly,
             factPreferred = factPreferred,
+            rememberTrainSection = !viewOnly,
         )
         // «Участок = плечо» (§6.9): свой участок (плечо) не выбран, а участок справочника показан — его станции становятся
         // маршрутом карты на весь участок: линия по оси (без сети), маркеры станций, «Цель» и ETA. Профиль модели при этом
@@ -499,8 +510,8 @@ internal fun TrainMapScreen(
         // плечо снято — удержание показа за ним тоже.
         val pickedLegId = legCtx?.phase?.id
         LaunchedEffect(pickedLegId) {
-            if (pickedLegId != null && profileModel.manualView) profileModel.useAuto()
-            if (pickedLegId == null && profileModel.legHoldView) profileModel.useAuto()
+            if (profileTrainId == null && pickedLegId != null && profileModel.manualView) profileModel.useAuto()
+            if (pickedLegId == null && profileModel.legHoldView) profileModel.useAuto(rememberChoice = false)
         }
         // На перегоне несколько участков, а своего участка (плеча) нет: мини-профиль остаётся (предпросмотр ближайшего),
         // выбор предлагается сразу шторкой — той же, что по чипу и блоку; открывается один раз на предложение
@@ -2563,6 +2574,10 @@ internal fun TrainMapScreen(
             if (showProfileFull) ProfileFullScreen(
                 profileModel, onDismiss = { showProfileFull = false }, leg = legCtx, gnss = gnssNow,
                 mapRouteStops = stops,
+                onPickShoulder = mapLeg?.let { picker -> { phase ->
+                    if (phase.id == legCtx?.phase?.id && profileModel.manualView) profileModel.useAuto()
+                    picker.pickPhase(phase)
+                } },
                 speedKmh = if (!viewOnly && liveFreshTop) liveSpeed else null,
                 speedReady = profileSpeedReady,
                 // Цель в профиле пути (15.12.2026): те же данные, что на карте, — просмотр и правка в двух местах.

@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -454,6 +455,7 @@ fun HomeScreen(
     val autoRecordForMap: com.z_company.route.autorecord.AutoRecordManager = koinInject()
     val trackRepoForMap: com.z_company.domain.track.TrackRepository = koinInject()
     var showBareMap by rememberSaveable { mutableStateOf(false) }
+    var profileOnly by rememberSaveable { mutableStateOf(false) }
     // Плитка «Карта» с поездом: карта поезда открывается сразу поверх Главного (без формы «Поезд»).
     var mapTrainId by rememberSaveable { mutableStateOf<String?>(null) }
     var mapBasicId by rememberSaveable { mutableStateOf("") }
@@ -465,6 +467,7 @@ fun HomeScreen(
             onSelectTrain = { t -> mapBasicId = t.basicId; mapTrainId = t.trainId },
             onConsentSettings = onConsentSettings,
             onDismiss = { mapTrainId = null },
+            profileOnly = profileOnly,
         )
     }
     if (showBareMap) {
@@ -506,6 +509,7 @@ fun HomeScreen(
             // showBareMap сохраняется: после «Готово» в настройках согласия возвращаемся на карту.
             onOpenConsentSettings = { onConsentSettings() },
             onDismiss = { showBareMap = false },
+            profileOnly = profileOnly,
             title = "Карта",
             profileWorkPeriod = currentRoute?.basicData?.let {
                 com.z_company.route.component.servicephase.ProfileWorkPeriod(it.id, it.timeEndWork)
@@ -1755,31 +1759,43 @@ fun HomeScreen(
                                         store = onboardingHints,
                                     )
                                 }
-                            ActionCard(
-                                    modifier = Modifier.coachAnchor(mapTileAnchor),
-                                    title = "Карта",
-                                    iconRes = R.drawable.ic_tool_map,
-                                    interactionSource = interactionSource,
-                                    onClick = {
-                                        onboardingHints.markShown(com.z_company.domain.onboarding.HintId.HOME_MAP_TILE)
-                                        val routeTrains = currentRoute?.trains
-                                        scope.launch {
-                                            // Поезд с идущей записью, затем с самым свежим треком, затем пустой (SCREEN_SPECS §6.9).
-                                            val recordingId = if (autoRecordForMap.state.value.enabled) autoRecordForMap.targetTrainId() else null
-                                            val lastEnds = withContext(Dispatchers.Default) {
-                                                routeTrains.orEmpty().mapNotNull { t ->
-                                                    trackRepoForMap.tracksForTrain(t.trainId).maxOfOrNull { it.endedAt }?.let { t.trainId to it }
-                                                }.toMap()
-                                            }
-                                            val target = com.z_company.domain.autorecord.TrainOrdering
-                                                .pickHomeMapTargetByActivity(routeTrains, recordingId, lastEnds)
-                                            if (target != null) {
-                                                mapBasicId = target.basicId
-                                                mapTrainId = target.trainId
-                                            } else showBareMap = true
-                                        }
+                            val openMapTool: (Boolean) -> Unit = { openProfile ->
+                                if (!openProfile) onboardingHints.markShown(com.z_company.domain.onboarding.HintId.HOME_MAP_TILE)
+                                val routeTrains = currentRoute?.trains
+                                scope.launch {
+                                    val recordingId = if (autoRecordForMap.state.value.enabled) autoRecordForMap.targetTrainId() else null
+                                    val lastEnds = withContext(Dispatchers.Default) {
+                                        routeTrains.orEmpty().mapNotNull { t ->
+                                            trackRepoForMap.tracksForTrain(t.trainId).maxOfOrNull { it.endedAt }?.let { t.trainId to it }
+                                        }.toMap()
                                     }
-                            )
+                                    val target = com.z_company.domain.autorecord.TrainOrdering
+                                        .pickHomeMapTargetByActivity(routeTrains, recordingId, lastEnds)
+                                    profileOnly = openProfile
+                                    if (target != null) {
+                                        mapBasicId = target.basicId
+                                        mapTrainId = target.trainId
+                                    } else showBareMap = true
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ActionCard(
+                                    modifier = Modifier.weight(1f).fillMaxHeight().coachAnchor(mapTileAnchor),
+                                    title = "Карта", iconRes = R.drawable.ic_tool_map,
+                                    interactionSource = remember { MutableInteractionSource() }, compact = true,
+                                    onClick = { openMapTool(false) },
+                                )
+                                ActionCard(
+                                    modifier = Modifier.weight(1f).fillMaxHeight(), title = "Профиль", iconRes = R.drawable.ic_tool_map,
+                                    interactionSource = remember { MutableInteractionSource() }, compact = true,
+                                    iconContent = { tint ->
+                                        com.z_company.route.component.servicephase.PstIcon(
+                                            com.z_company.route.component.servicephase.PstIcons.SpeedChart, 36.dp, tint,
+                                        )
+                                    },
+                                    onClick = { openMapTool(true) },
+                                )
+                            }
                             ActionCard(
                                 title = "Мои ДУ-61",
                                 iconRes = R.drawable.ic_tool_map,
@@ -2395,6 +2411,7 @@ private fun ActionCard(
     iconRes: Int,
     interactionSource: MutableInteractionSource,
     enabled: Boolean = true,
+    compact: Boolean = false,
     // вместо иконки-ресурса: произвольное содержимое (например, текстовая иконка «ВУ-45»)
     iconContent: (@Composable (Color) -> Unit)? = null,
     onClick: () -> Unit,
@@ -2422,9 +2439,10 @@ private fun ActionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .then(if (compact) Modifier.fillMaxHeight() else Modifier)
+                .padding(horizontal = if (compact) 10.dp else 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 14.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -2441,11 +2459,11 @@ private fun ActionCard(
             Text(
                 modifier = Modifier.weight(1f),
                 color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
+                maxLines = if (compact) 2 else 1,
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontFamily = com.z_company.core.ui.theme.MonoFont,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 18.sp,
+                    fontSize = if (compact) 16.sp else 18.sp,
                 ),
                 overflow = TextOverflow.Ellipsis,
                 text = title,

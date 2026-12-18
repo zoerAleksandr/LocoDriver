@@ -1424,6 +1424,7 @@ internal fun ProfileFullScreen(
     planZone: String = "GMT+3",
     onSavePlan: ((com.z_company.domain.util.ArrivalPlanData) -> Unit)? = null,
     onCancelPlan: (() -> Unit)? = null,
+    onPickShoulder: ((com.z_company.domain.entities.setting.ServicePhase) -> Unit)? = null,
     mapRouteStops: List<com.z_company.domain.util.TrainMapStop> = emptyList(),
 ) {
     val openAccount = com.z_company.route.navigation.LocalOpenAccountProfile.current
@@ -1875,7 +1876,9 @@ internal fun ProfileFullScreen(
             leg = leg,
         )
     }
-    if (showPicker) SectionPickerDialog(model, onDismiss = { showPicker = false }, onLogin = onLogin)
+    if (showPicker) SectionPickerDialog(model, onDismiss = { showPicker = false }, onLogin = onLogin,
+        shoulders = if (onPickShoulder != null) leg?.picker?.phases?.invoke().orEmpty() else emptyList(),
+        currentShoulderId = leg?.phase?.id, onPickShoulder = onPickShoulder)
     else OfflineSectionDownloadDialogs(downloadViewModel)
     if (showWarnings) WarningsDialog(
         model, onVoice = { showVoice = true }, onDismiss = { showWarnings = false },
@@ -2232,7 +2235,14 @@ private fun nearestTrackObjectText(model: ProfileModel, live: LiveProfile, posit
 
 /** Список участков: ближайшие по положению сверху (плечо поезда — выше всех), поиск по названию и станциям. */
 @Composable
-internal fun SectionPickerDialog(model: ProfileModel, onDismiss: () -> Unit, onLogin: (() -> Unit)? = null) {
+internal fun SectionPickerDialog(
+    model: ProfileModel,
+    onDismiss: () -> Unit,
+    onLogin: (() -> Unit)? = null,
+    shoulders: List<com.z_company.domain.entities.setting.ServicePhase> = emptyList(),
+    currentShoulderId: String? = null,
+    onPickShoulder: ((com.z_company.domain.entities.setting.ServicePhase) -> Unit)? = null,
+) {
     val downloadViewModel: OfflineSectionsViewModel = koinViewModel()
     val downloadState by downloadViewModel.state.collectAsState()
     OfflineSectionDownloadDialogs(downloadViewModel)
@@ -2254,6 +2264,15 @@ internal fun SectionPickerDialog(model: ProfileModel, onDismiss: () -> Unit, onL
         if (!sorting && frozen == null && rows.isNotEmpty()) frozen = rows.mapIndexed { i, r -> r.summary.id to i }.toMap()
     }
     val shown = frozen?.let { f -> rows.sortedBy { f[it.summary.id] ?: Int.MAX_VALUE } } ?: rows
+    val (near, otherSections) = shown.partition { (it.distanceM ?: Double.MAX_VALUE) < 300 }
+    fun normalized(text: String) = com.z_company.domain.util.ServicePhaseStationsMerge
+        .normalizeName(text.replace('—', ' ').replace('–', ' '))
+    val terms = normalized(query.text).split(' ').filter(String::isNotEmpty)
+    val shownShoulders = shoulders.distinctBy { it.id }.filter { phase ->
+        val text = normalized("${phase.departureStation} ${phase.arrivalStation}")
+        terms.all(text::contains)
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -2287,7 +2306,7 @@ internal fun SectionPickerDialog(model: ProfileModel, onDismiss: () -> Unit, onL
                 Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                     androidx.compose.material3.CircularProgressIndicator(color = Pst.accent, modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
                 }
-            } else if (model.needLogin && onLogin != null) {
+            } else if (model.needLogin && onLogin != null && shownShoulders.isEmpty()) {
                 Column(
                     Modifier.weight(1f).fillMaxWidth().padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
@@ -2296,7 +2315,7 @@ internal fun SectionPickerDialog(model: ProfileModel, onDismiss: () -> Unit, onL
                     Text(emptyText(model), color = Pst.textMuted, textAlign = TextAlign.Center)
                     ProfileLoginButton { onDismiss(); onLogin() }
                 }
-            } else if (rows.isEmpty()) {
+            } else if (rows.isEmpty() && shownShoulders.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                     Text(
                         text = if (model.needLogin) "Профиль пути доступен после входа в аккаунт." else if (model.deviceRejected) DEVICE_REJECTED_TEXT else if (model.rateLimited) RATE_LIMITED_TEXT else if (model.summaries.isEmpty()) "Участки не загружены. Проверьте интернет." else "Ничего не найдено. Данные профилей собираются — список пополняется.",
@@ -2307,7 +2326,8 @@ internal fun SectionPickerDialog(model: ProfileModel, onDismiss: () -> Unit, onL
                 }
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                    items(shown, key = { it.summary.id }) { row ->
+                    fun sectionItems(group: List<SectionRow>) {
+                    items(group, key = { "section:${it.summary.id}" }) { row ->
                         val s = row.summary
                         val chosen = s.id == model.section?.id
                         val offlineStatus = downloadState.items.firstOrNull { it.id == s.id }?.status ?: OfflineStatus.NOT_DOWNLOADED
@@ -2348,6 +2368,27 @@ internal fun SectionPickerDialog(model: ProfileModel, onDismiss: () -> Unit, onL
                             if (chosen && offlineStatus != OfflineStatus.READY) PstIcon(PstIcons.Check, 20.dp, Pst.accent)
                         }
                         Box(Modifier.fillMaxWidth().height(1.dp).background(Pst.border))
+                    }
+                    }
+                    if (near.isNotEmpty()) {
+                        item(key = "near-label") { PickerGroupTitle("Рядом с вами") }
+                        sectionItems(near)
+                    }
+                    if (onPickShoulder != null && shownShoulders.isNotEmpty()) {
+                        item(key = "shoulder-label") { PickerGroupTitle("Мои плечи") }
+                        items(shownShoulders, key = { "shoulder:${it.id}" }) { phase ->
+                            Box(Modifier.padding(horizontal = 12.dp, vertical = 3.dp)) {
+                                SectionPickerRow(
+                                    name = "${phase.departureStation} — ${phase.arrivalStation}",
+                                    subtitle = null, trailing = "${phase.distance} км", icon = PstIcons.Shoulder,
+                                    selected = phase.id == currentShoulderId && !model.manualView,
+                                ) { onPickShoulder(phase); onDismiss() }
+                            }
+                        }
+                    }
+                    if (otherSections.isNotEmpty()) {
+                        item(key = "all-label") { PickerGroupTitle("Все участки") }
+                        sectionItems(otherSections)
                     }
                 }
             }
