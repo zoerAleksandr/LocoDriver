@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import com.z_company.route.component.coachAnchor
 import androidx.compose.ui.zIndex
 import com.z_company.route.component.reorderStep
@@ -400,17 +401,15 @@ fun HomeScreen(
     }
 
     LaunchedEffect(pdfError) {
-        pdfError?.let { snackbarHostState.showSnackbar(it) }
+        pdfError?.let { snackbarHostState.showAppNotice(it) }
     }
 
     LaunchedEffect(Unit) {
         snackbarManager.events
             .flowWithLifecycle(lifecycle)
             .collect { event ->
-                // collect вместо collectLatest: события показываются последовательно.
-                // collectLatest отменял showSnackbar() первого тоста при появлении второго —
-                // «Маршрут сохранен» обрывался при приходе «Маршрут сохранен в облаке».
-                val result = snackbarHostState.showSnackbar(
+                // Сохраняем последовательность для сообщений с пользовательскими действиями.
+                val result = snackbarHostState.showAppNotice(
                     message = event.message,
                     actionLabel = event.actionLabel,
                     duration = event.duration
@@ -436,7 +435,7 @@ fun HomeScreen(
                 when (event) {
                     UpdateEvent.UpdateCompleted -> {
                         val result = snackbarHostState
-                            .showSnackbar(
+                            .showAppNotice(
                                 message = "Обновление загружено",
                                 actionLabel = "Установить"
                             )
@@ -587,7 +586,7 @@ fun HomeScreen(
     LaunchedEffect(saveTimeEvent) {
         saveTimeEvent.collectLatest {
             scope.launch {
-                snackbarHostState.showSnackbar(it)
+                snackbarHostState.showAppNotice(it)
             }
         }
     }
@@ -1051,7 +1050,7 @@ fun HomeScreen(
                             IconButton(onClick = {
                                 scope.launch {
                                     snackbarHostState.currentSnackbarData?.dismiss()
-                                    snackbarHostState.showSnackbar("Нет связи с сервером")
+                                    snackbarHostState.showAppNotice("Нет связи с сервером")
                                 }
                             }) {
                                 Icon(

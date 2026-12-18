@@ -1,5 +1,6 @@
 package com.z_company.route.component
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,7 +33,7 @@ fun PullToSyncContainer(
 
     LaunchedEffect(message) {
         message?.let {
-            snackbarHostState.showSnackbar(it)
+            snackbarHostState.showAppNotice(it)
             onMessageShown()
         }
     }

@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import com.z_company.route.component.HeaderBackTile
 import com.z_company.route.component.HeaderTextTile
 import com.z_company.route.component.ScreenHeader
@@ -149,7 +150,7 @@ fun FormOtherWorkScreen(
 
     // Тосты из ViewModel (например, авто-подстановка времени без данных).
     LaunchedEffect(Unit) {
-        messageFlow.collect { msg -> snackbarHostState.showSnackbar(msg) }
+        messageFlow.collect { msg -> snackbarHostState.showAppNotice(msg) }
     }
 
     Scaffold(
@@ -178,7 +179,7 @@ fun FormOtherWorkScreen(
             val errorState = formUiState.saveOtherWorkState as ResultState.Error
             LaunchedEffect(Unit) {
                 scope.launch {
-                    snackbarHostState.showSnackbar("Ошибка: ${errorState.entity.message}")
+                    snackbarHostState.showAppNotice("Ошибка: ${errorState.entity.message}")
                 }
                 resetSaveState()
             }

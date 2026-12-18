@@ -1,5 +1,6 @@
 package com.z_company.route.ui.settings
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -120,12 +121,12 @@ fun SettingsSeriesListContent(
             items = permanentLocos,
             onSelect = { item ->
                 viewModel.selectPermanent(item)
-                scope.launch { snackbarHostState.showSnackbar("${item.label()} будет подставляться в новые маршруты") }
+                scope.launch { snackbarHostState.showAppNotice("${item.label()} будет подставляться в новые маршруты") }
             },
             onRemove = { item ->
                 viewModel.removePermanent(item)
                 scope.launch {
-                    snackbarHostState.showSnackbar(
+                    snackbarHostState.showAppNotice(
                         if (item.selected) "Постоянный локомотив убран"
                         else "${item.label()} убран из списка"
                     )
@@ -142,7 +143,7 @@ fun SettingsSeriesListContent(
                     viewModel.addPermanent(seriesName, number)
                     showPermanentSheet = false
                     scope.launch {
-                        snackbarHostState.showSnackbar(
+                        snackbarHostState.showAppNotice(
                             "$seriesName${number.trim().ifEmpty { "" }.let { if (it.isEmpty()) "" else " · №$it" }} будет подставляться в новые маршруты"
                         )
                     }

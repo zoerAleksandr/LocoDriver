@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -269,7 +270,7 @@ fun BrakeCertificateScreen(
     // «Записано в оборот: …» с действием «К отметкам оборота»
     LaunchedEffect(state.writtenNotice) {
         val n = state.writtenNotice ?: return@LaunchedEffect
-        val r = snackbarHostState.showSnackbar(message = "Записано в оборот: ${n.label}", actionLabel = "К отметкам оборота", duration = androidx.compose.material3.SnackbarDuration.Long)
+        val r = snackbarHostState.showAppNotice(message = "Записано в оборот: ${n.label}", actionLabel = "К отметкам оборота", duration = androidx.compose.material3.SnackbarDuration.Long)
         viewModel.consumeWrittenNotice()
         if (r == SnackbarResult.ActionPerformed) { tab = 0; side = 1 }
     }

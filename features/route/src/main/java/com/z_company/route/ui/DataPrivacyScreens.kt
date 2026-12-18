@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import com.z_company.route.component.HeaderTextTile
 import com.z_company.route.component.HeaderBackTile
 import com.z_company.route.component.ScreenHeader
@@ -99,7 +100,7 @@ fun TrackHistoryScreen(
     LaunchedEffect(ui.message) {
         ui.message?.let {
             viewModel.messageShown()
-            snackbarHostState.showSnackbar(it)
+            snackbarHostState.showAppNotice(it)
         }
     }
 

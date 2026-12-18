@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import com.z_company.route.component.HeaderBackTile
 import com.z_company.route.component.ScreenHeader
 import androidx.compose.animation.animateColorAsState
@@ -176,7 +177,7 @@ fun SettingSalaryScreen(
     if (saveSettingState is ResultState.Error) {
         LaunchedEffect(Unit) {
             scope.launch {
-                snackbarHostState.showSnackbar("Ошибка: ${saveSettingState.entity.message}")
+                snackbarHostState.showAppNotice("Ошибка: ${saveSettingState.entity.message}")
             }
             resetSaveState()
         }

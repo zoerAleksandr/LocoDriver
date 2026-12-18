@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -64,7 +65,7 @@ fun OfflineSectionsScreen(viewModel: OfflineSectionsViewModel, onBack: () -> Uni
     LaunchedEffect(ui.message) {
         ui.message?.let {
             viewModel.messageShown()
-            snackbar.showSnackbar(it)
+            snackbar.showAppNotice(it)
         }
     }
     BackHandler(onBack = onBack)

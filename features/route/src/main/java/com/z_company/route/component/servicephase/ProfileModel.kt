@@ -225,9 +225,13 @@ internal data class ProfileSessionSnapshot(
 /** Строка списка выбора участка. */
 internal class SectionRow(val summary: SectionSummary, val distanceM: Double?, val fitsLeg: Boolean?)
 
-/** Локомотив маршрута для длины поезда: [seriesName] - серия основного локомотива (для правки длины в диалоге),
- *  [lengthM] - учтённая длина всех локомотивов маршрута, м (null - данных о длине нет), [inRoute] - локомотив в маршруте есть. */
-internal data class ProfileTrainLoco(val seriesName: String?, val lengthM: Int?, val inRoute: Boolean)
+internal data class ProfileLocoMember(
+    val locomotive: com.z_company.domain.entities.route.Locomotive,
+    val series: com.z_company.domain.entities.norma_time.LocomotiveSeries?,
+) {
+    val name: String? get() = locomotive.series?.trim()?.takeIf(String::isNotEmpty)
+}
+internal data class ProfileTrainLoco(val members: List<ProfileLocoMember>)
 
 /** Станция поезда с временами (для проб тормозов при отправлении): прибытие/отправление записаны в «Поезде». */
 internal data class ProfileTrainStation(
@@ -508,26 +512,38 @@ internal class ProfileModel(
     private val savedLocoLengths = mutableMapOf<String, Int>()
     private var locoTick by mutableStateOf(0)
 
-    /** Длина локомотива маршрута, учтённая сейчас, м; null - локомотива нет или длины нет. */
-    fun locoLengthM(t: ProfileTrain): Int? {
+    /** Сумма длин всех членов выбранной сплотки, если известна каждая длина. */
+    fun locoLengthM(t: ProfileTrain): Int? = com.z_company.domain.loco.LocoConsist.combinedLengthM(
+        t.loco?.members.orEmpty().map(::profileLocoMemberLength),
+    )
+
+    private fun profileLocoMemberLength(member: ProfileLocoMember): Int? {
         locoTick
-        val loco = t.loco ?: return null
-        val saved = loco.seriesName?.trim()?.let { savedLocoLengths[it] }
-        return saved ?: loco.lengthM
+        val override = member.name?.lowercase()?.let(savedLocoLengths::get)
+        val series = if (override == null) member.series else member.series?.copy(lengthM = override)
+            ?: com.z_company.domain.entities.norma_time.LocomotiveSeries(
+                name = member.name.orEmpty(), type = member.locomotive.type, lengthM = override,
+            )
+        return com.z_company.domain.loco.LocoSeriesLength.lengthM(member.locomotive, series)
     }
 
-    /** Серия основного локомотива маршрута (для правки длины в диалоге); null - серии нет. */
-    fun locoSeriesName(t: ProfileTrain): String? =
-        t.loco?.seriesName?.trim()?.takeIf { it.isNotEmpty() }
+    /** Для исправления длины выбирается первая серия без данных, не обязательно ведущая. */
+    fun locoSeriesName(t: ProfileTrain): String? {
+        val members = t.loco?.members.orEmpty()
+        return members.firstNotNullOfOrNull { member -> member.name.takeIf { profileLocoMemberLength(member) == null } }
+            ?: members.singleOrNull()?.name
+    }
 
-    /** Локомотив в маршруте есть (даже если длина его серии неизвестна). */
-    fun locoInRoute(t: ProfileTrain): Boolean = t.loco?.inRoute == true
+    fun locoInRoute(t: ProfileTrain): Boolean = locoCount(t) > 0
+    fun locoCount(t: ProfileTrain): Int = t.loco?.members.orEmpty().size
 
     /** Длина из данных поезда или ручного ввода. Без поезда значение относится к текущей явке. */
     fun trainLengthM(t: ProfileTrain?): Int? {
         if (t == null) return standaloneLength?.takeIf { it.workRouteId == activeWorkRouteId }?.meters
         val data = t.lengthM?.takeIf { it > 0 } ?: return manualLengths[t.id]
-        return data + (locoLengthM(t) ?: 0)
+        val loco = locoLengthM(t)
+        if (loco == null && locoCount(t) > 1) return null
+        return data + (loco ?: 0)
     }
 
     /** Ручная длина сохраняется по id поезда или отдельно для профиля без поезда. */
@@ -560,7 +576,7 @@ internal class ProfileModel(
     fun saveLocoSeriesLength(seriesName: String, meters: Int) {
         val name = seriesName.trim()
         if (name.isEmpty()) return
-        savedLocoLengths[name] = meters
+        savedLocoLengths[name.lowercase()] = meters
         locoTick++
         val repo = locoSeries ?: return
         scope.launch {

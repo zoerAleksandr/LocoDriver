@@ -2148,7 +2148,7 @@ private fun NowRow(
                 if (locoUnknown) {
                     PstIcon(PstIcons.Warning, 12.dp, Pst.warningIcon,
                         modifier = Modifier.align(Alignment.TopEnd).padding(3.dp),
-                        description = "Длина локомотива не учтена")
+                        description = if (train != null && model.locoCount(train) > 1) "Длина сплотки не учтена" else "Длина локомотива не учтена")
                 }
             }
         }

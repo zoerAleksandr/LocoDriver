@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -232,7 +233,7 @@ fun ScheduleWizardScreen(
         snackbarManager.events
             .flowWithLifecycle(lifecycle)
             .collect { event ->
-                val result = snackbarHostState.showSnackbar(
+                val result = snackbarHostState.showAppNotice(
                     message = event.message,
                     actionLabel = event.actionLabel,
                     duration = event.duration,

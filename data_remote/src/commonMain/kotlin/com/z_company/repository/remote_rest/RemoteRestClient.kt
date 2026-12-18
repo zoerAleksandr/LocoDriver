@@ -144,6 +144,8 @@ object RemoteRestClient {
         com.z_company.repository.remote_rest.tracks.KtorGnssZonesApi(createClient { BASE_URL })
     }
 
+    val locoConsistSyncApi by lazy { LocoConsistSyncApi(createClient { BASE_URL }) }
+
     val profileNoteSyncApi by lazy {
         com.z_company.repository.remote_rest.tracks.ProfileNoteSyncApi(createClient { PROD_BASE_URL })
     }

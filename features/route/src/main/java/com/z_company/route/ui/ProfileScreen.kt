@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.util.Log
@@ -287,12 +288,12 @@ fun ProfileScreen(
             }
 
             is ForgotPasswordState.Loading -> {
-                snackbarHostState.showSnackbar("Отправляем запрос...")
+                snackbarHostState.showAppNotice("Отправляем запрос...")
             }
 
             // 200 — нейтральный ответ. Не раскрываем, зарегистрирован ли email.
             is ForgotPasswordState.Success -> {
-                snackbarHostState.showSnackbar(
+                snackbarHostState.showAppNotice(
                     "Если такой email зарегистрирован, мы отправили на него ссылку. " +
                         "Проверьте входящие и папку «Спам».",
                     duration = SnackbarDuration.Long
@@ -302,12 +303,12 @@ fun ProfileScreen(
 
             // 429 — превышен лимит запросов.
             is ForgotPasswordState.RateLimited -> {
-                snackbarHostState.showSnackbar("Слишком много попыток, попробуйте позже")
+                snackbarHostState.showAppNotice("Слишком много попыток, попробуйте позже")
                 viewModel.forgotResetState()
             }
 
             is ForgotPasswordState.Error -> {
-                snackbarHostState.showSnackbar(
+                snackbarHostState.showAppNotice(
                     vpnAwareErrorMessage(ctx, (forgotEmailState as ForgotPasswordState.Error).errorMessage)
                 )
                 viewModel.forgotResetState()
@@ -321,7 +322,7 @@ fun ProfileScreen(
         migrationUiState.migrationResult?.let { result ->
             when (result) {
                 is ResultState.Success -> {
-                    snackbarHostState.showSnackbar(
+                    snackbarHostState.showAppNotice(
                         message = "Данные успешно перенесены на новый сервер",
                         duration = SnackbarDuration.Long
                     )
@@ -329,7 +330,7 @@ fun ProfileScreen(
                 }
 
                 is ResultState.Error -> {
-                    snackbarHostState.showSnackbar(
+                    snackbarHostState.showAppNotice(
                         message = "Ошибка переноса данных: ${result.entity.message}",
                         duration = SnackbarDuration.Long
                     )
@@ -344,7 +345,7 @@ fun ProfileScreen(
     // Для чего: Чтобы информировать пользователя об ошибке входа
     LaunchedEffect(authUiState) {
         if (authUiState is AuthState.Error) {
-            snackbarHostState.showSnackbar(
+            snackbarHostState.showAppNotice(
                 message = vpnAwareErrorMessage(ctx, (authUiState as AuthState.Error).errorMessage),
                 duration = SnackbarDuration.Long
             )
@@ -360,7 +361,7 @@ fun ProfileScreen(
             } else {
                 vpnAwareErrorMessage(ctx, (registeredUiState as RegistrationState.Error).message)
             }
-            snackbarHostState.showSnackbar(
+            snackbarHostState.showAppNotice(
                 message = errorText,
                 duration = SnackbarDuration.Long
             )
@@ -427,7 +428,7 @@ fun ProfileScreen(
     // к другому аккаунту) доходила до пользователя, а не только до лога.
     LaunchedEffect(uiState.vkLinkMessage) {
         uiState.vkLinkMessage?.let { message ->
-            snackbarHostState.showSnackbar(
+            snackbarHostState.showAppNotice(
                 message = message,
                 duration = SnackbarDuration.Long
             )
@@ -440,7 +441,7 @@ fun ProfileScreen(
         uiState.uploadState?.let { state ->
             when (state) {
                 is ResultState.Error -> {
-                    snackbarHostState.showSnackbar("Ошибка выгрузки данных.\n${state.entity.message}")
+                    snackbarHostState.showAppNotice("Ошибка выгрузки данных.\n${state.entity.message}")
                     viewModel.resetUploadState()
                 }
 
@@ -450,7 +451,7 @@ fun ProfileScreen(
                     } else {
                         "Маршруты успешно сохранены на сервере. (${state.data})"
                     }
-                    snackbarHostState.showSnackbar(message)
+                    snackbarHostState.showAppNotice(message)
                     viewModel.resetUploadState()
                 }
 
@@ -463,12 +464,12 @@ fun ProfileScreen(
         uiState.downloadState?.let { state ->
             when (state) {
                 is ResultState.Error -> {
-                    snackbarHostState.showSnackbar("Ошибка загрузки данных.\n${state.entity.message}")
+                    snackbarHostState.showAppNotice("Ошибка загрузки данных.\n${state.entity.message}")
                     viewModel.resetDownloadState()
                 }
 
                 is ResultState.Success -> {
-                    snackbarHostState.showSnackbar("Маршруты загружены. (${state.data})")
+                    snackbarHostState.showAppNotice("Маршруты загружены. (${state.data})")
                     viewModel.resetDownloadState()
                 }
 
@@ -483,7 +484,7 @@ fun ProfileScreen(
 // Для чего: Реагирует на флаг showSuccessSnackbar — показывает snackbar после закрытия диалога, затем сбрасывает флаг. Это решает проблему исчезновения toast сразу после закрытия.
     LaunchedEffect(showSuccessSnackbar) {
         if (showSuccessSnackbar) {
-            snackbarHostState.showSnackbar("Email успешно изменён")
+            snackbarHostState.showAppNotice("Email успешно изменён")
             showSuccessSnackbar = false
         }
     }
@@ -560,7 +561,7 @@ fun ProfileScreen(
                     addEmailError = null
                     viewModel.resetAddEmailState()
                     showAddEmailDialog = false
-                    snackbarHostState.showSnackbar("Почта добавлена — теперь можно входить и по паролю")
+                    snackbarHostState.showAppNotice("Почта добавлена — теперь можно входить и по паролю")
                 }
 
                 is ResultState.Error -> {
@@ -999,7 +1000,7 @@ fun ProfileScreen(
                                                     },
                                                     onFail = { _, f ->
                                                         reportVkIdFail("link", f.description)
-                                                        scope.launch { snackbarHostState.showSnackbar("Ошибка привязки VK: ${f.description}") }
+                                                        scope.launch { snackbarHostState.showAppNotice("Ошибка привязки VK: ${f.description}") }
                                                     },
                                                     signInAnotherAccountButtonEnabled = true,
                                                 )
@@ -1086,7 +1087,7 @@ fun ProfileScreen(
                                                     },
                                                     onFail = { _, f ->
                                                         reportVkIdFail("link", f.description)
-                                                        scope.launch { snackbarHostState.showSnackbar("Ошибка привязки VK: ${f.description}") }
+                                                        scope.launch { snackbarHostState.showAppNotice("Ошибка привязки VK: ${f.description}") }
                                                     },
                                                     signInAnotherAccountButtonEnabled = true,
                                                 )

@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import com.z_company.route.component.HeaderBackTile
 import com.z_company.route.component.HeaderTextTile
 import com.z_company.route.component.ScreenHeader
@@ -178,7 +179,7 @@ fun FormPassengerScreen(
             val errorState = formUiState.savePassengerState as ResultState.Error
             LaunchedEffect(Unit) {
                 scope.launch {
-                    snackbarHostState.showSnackbar("Ошибка: ${errorState.entity.message}")
+                    snackbarHostState.showAppNotice("Ошибка: ${errorState.entity.message}")
                 }
                 resetSaveState()
             }

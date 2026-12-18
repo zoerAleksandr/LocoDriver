@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import com.z_company.route.component.HeaderTile
 import com.z_company.route.component.HeaderTextTile
 import com.z_company.route.component.HeaderBackTile
@@ -184,7 +185,7 @@ fun AllRouteScreen(
         snackbarManager.events
             .flowWithLifecycle(lifecycle)
             .collect { event ->
-                val result = snackbarHostState.showSnackbar(
+                val result = snackbarHostState.showAppNotice(
                     message = event.message,
                     actionLabel = event.actionLabel,
                     duration = event.duration
@@ -265,7 +266,7 @@ fun AllRouteScreen(
                                 onClick = {
                                     coroutineScope.launch {
                                         snackbarHostState.currentSnackbarData?.dismiss()
-                                        snackbarHostState.showSnackbar("Нет связи с сервером")
+                                        snackbarHostState.showAppNotice("Нет связи с сервером")
                                     }
                                 },
                                 description = "Нет связи с сервером",
@@ -829,7 +830,7 @@ fun AllRouteScreen(
                         onClick = {
                             val shown = viewModel.toggleShowTurnaroundRest()
                             coroutineScope.launch {
-                                snackbarHostState.showSnackbar(
+                                snackbarHostState.showAppNotice(
                                     if (shown) "Отдых в ПО показан"
                                     else "Отдых в ПО скрыт"
                                 )

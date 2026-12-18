@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import com.z_company.route.component.HeaderTextTile
 import com.z_company.route.component.HeaderBackTile
 import com.z_company.route.component.ScreenHeader
@@ -96,7 +97,7 @@ fun TrashScreen(viewModel: TrashViewModel, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     LaunchedEffect(Unit) { viewModel.onScreenOpened() }
     LaunchedEffect(state.message) {
-        state.message?.let { snackbarHostState.showSnackbar(it) }
+        state.message?.let { snackbarHostState.showAppNotice(it) }
         if (state.message != null) viewModel.consumeMessage()
     }
 

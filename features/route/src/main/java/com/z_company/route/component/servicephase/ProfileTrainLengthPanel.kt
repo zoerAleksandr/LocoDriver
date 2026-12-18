@@ -70,10 +70,12 @@ private fun TrainLengthContent(model: ProfileModel, train: ProfileTrain?, onDism
     val loco = model.locoLengthM(train)
     val series = model.locoSeriesName(train)
     val inRoute = model.locoInRoute(train)
+    val locoCount = model.locoCount(train)
+    val unit = if (locoCount > 1) "сплотки" else "локомотива"
     when {
         loco == null && inRoute && series != null -> {
             TrainLengthForm(
-                description = "$data м — только состав. В справочнике нет длины локомотива серии $series. Введите её (все секции, по осям автосцепок) — она сохранится в справочнике серии.",
+                description = "$data м — только состав, без $unit. В справочнике нет длины локомотива серии $series. Введите её (все секции, по осям автосцепок).",
                 initialLength = null,
                 allowedLength = 5..100,
                 invalidLengthMessage = "Длина локомотива — число метров от 5 до 100.",
@@ -88,13 +90,15 @@ private fun TrainLengthContent(model: ProfileModel, train: ProfileTrain?, onDism
                 if (loco != null) {
                     val total = model.trainLengthM(train) ?: data
                     Text(
-                        "$total м с учётом локомотива.",
+                        "$total м с учётом $unit.",
                         style = Pst.sans.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Pst.text,
                     )
                 }
                 val description = when {
+                    loco != null && locoCount > 1 -> "Состав — $data м, сплотка ($locoCount лок.) — $loco м."
                     loco != null -> "Состав — $data м, локомотив${series?.let { " $it" } ?: ""} — $loco м."
                     !inRoute -> "$data м — только состав. Локомотива в маршруте нет, его длина не учтена. Добавьте локомотив в маршрут — она учтётся автоматически."
+                    locoCount > 1 -> "$data м — только состав. Длина сплотки неизвестна: проверьте серии всех локомотивов сплотки в маршруте."
                     else -> "$data м — только состав. У локомотива в маршруте не указана серия — нельзя определить его длину. Укажите серию в маршруте, и длина подставится из справочника или спросится здесь."
                 }
                 TrainLengthDescription(description)

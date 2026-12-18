@@ -72,6 +72,7 @@ class StartApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.z_company.core.ui.snackbar.AppToast.initialize(this)
         // До первого сетевого запроса: в debug адрес API подменяется на
         // локальный бэкенд (BuildConfig.API_BASE_URL), в release строка пустая
         // и остаётся прод.

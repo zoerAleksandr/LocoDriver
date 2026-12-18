@@ -210,6 +210,24 @@ class TrainFormViewModel(
     // ─── Станции плеча по местоположению (SCREEN_SPECS §6.6) ───────────────
     // Объявлены ДО init: init их уже использует (порядок инициализации свойств).
     private val appContext: android.content.Context by inject()
+    private val locoLinkStore by lazy { com.z_company.route.component.LocoLinkStore(appContext) }
+    private var locoLinkRevision by mutableStateOf(0)
+    private val consistTokens: com.z_company.repository.SecureTokenStorage by inject()
+    private var consistAccount by mutableStateOf<String?>(null)
+    private var consistRoute: String? = null
+    private var consistJob: kotlinx.coroutines.Job? = null
+
+    private fun observeLocoConsist(routeId: String) {
+        if (consistRoute == routeId) return
+        consistRoute = routeId
+        consistJob?.cancel()
+        consistJob = viewModelScope.launch { locoLinkStore.watch(consistTokens, routeId) }
+    }
+
+    init {
+        viewModelScope.launch { consistTokens.getUserIdFlow().collect { consistAccount = it } }
+        viewModelScope.launch { com.z_company.route.component.LocoLinkStore.revision.collect { locoLinkRevision = it } }
+    }
     private val stationListPreferences by lazy { TrainStationListPreferences(appContext) }
     private val stopNamer: com.z_company.domain.util.StopStationNamer by inject()
     /** Координата прошлого добавления станции — чтобы не подставлять одно и то же стоя на месте. */
@@ -638,21 +656,15 @@ class TrainFormViewModel(
         )
     }
 
-    /** Станции выбранного плеча с координатами по порядку для будущего маршрута на карте поезда (§6.9, состояние 2). */
-    /**
-     * Локомотив маршрута для длины поезда на профиле: учтённая длина всех локомотивов (по справочнику
-     * серий, иначе каталогу), серия основного локомотива и признак «локомотив в маршруте есть».
-     */
-    private fun trainMapLoco(): com.z_company.route.component.servicephase.ProfileTrainLoco {
+    /** Длина на профиле относится к одному локомотиву или к его явно связанной сплотке. */
+    private fun trainMapLoco(links: Set<String>): com.z_company.route.component.servicephase.ProfileTrainLoco {
         val locos = route.locomotives
-        if (locoSeriesLoadStarted.not() && locos.isNotEmpty()) loadLocoSeriesOnce()
-        val total = com.z_company.domain.loco.LocoSeriesLength.totalLengthM(locos, locoSeriesCache)
-        val series = locos.firstOrNull()?.series?.trim()?.takeIf { it.isNotEmpty() }
-        return com.z_company.route.component.servicephase.ProfileTrainLoco(
-            seriesName = series,
-            lengthM = total,
-            inRoute = locos.isNotEmpty(),
-        )
+        if (!locoSeriesLoadStarted && locos.isNotEmpty()) loadLocoSeriesOnce()
+        val members = com.z_company.domain.loco.LocoConsist.forLast(locos, links)
+        val directory = locoSeriesCache.associateBy { it.name.trim().lowercase() }
+        return com.z_company.route.component.servicephase.ProfileTrainLoco(members.map { loco ->
+            com.z_company.route.component.servicephase.ProfileLocoMember(loco, loco.series?.trim()?.lowercase()?.let(directory::get))
+        })
     }
 
     /**
@@ -665,14 +677,19 @@ class TrainFormViewModel(
         val current = currentTrain
         val all = route.trains.map { if (current != null && it.trainId == current.trainId) current else it }
             .let { list -> if (current != null && list.none { it.trainId == current.trainId }) list + current else list }
-        val loco = trainMapLoco()
+        locoLinkRevision // Повторно читаем связи при смене сплотки.
+        val links = if (route.locomotives.size > 1) {
+            val id = route.basicData.id
+            observeLocoConsist(id)
+            locoLinkStore.links(id, consistAccount)
+        } else emptySet()
         return all.map { t ->
             com.z_company.route.component.servicephase.ProfileTrain(
                 id = t.trainId,
                 number = t.number,
                 lengthM = com.z_company.route.ui.conditionalLengthToMeters(t.conditionalLength, t.number, wagon),
                 routeId = t.basicId,
-                loco = loco,
+                loco = trainMapLoco(links),
                 stations = t.stations.sortedBy { it.orderIndex }.map { st ->
                     com.z_company.route.component.servicephase.ProfileTrainStation(
                         name = st.stationName.orEmpty(),

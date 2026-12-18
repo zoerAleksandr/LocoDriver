@@ -1,5 +1,6 @@
 package com.z_company.route.component
 
+import com.z_company.core.ui.snackbar.AppToast
 import com.z_company.repository.remote_rest.response.OsmStationCandidate
 
 import com.z_company.route.component.servicephase.StationChoiceSheet
@@ -1626,6 +1627,13 @@ private class EditorSnackbar(
 
 @Composable
 private fun EditorSnackbarView(bar: EditorSnackbar, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    if (bar.undo == null && AppToast.canShowShort(bar.text)) {
+        LaunchedEffect(bar) {
+            AppToast.show(bar.text)
+            onDismiss()
+        }
+        return
+    }
     // Автоскрытие: 6 с, с действием — 8 с.
     LaunchedEffect(bar) {
         delay(if (bar.undo != null) 8_000 else 6_000)

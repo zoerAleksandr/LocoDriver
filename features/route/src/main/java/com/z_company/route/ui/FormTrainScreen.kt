@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import com.z_company.route.component.servicephase.Pst
 import com.z_company.route.component.HeaderBackTile
 import com.z_company.route.component.HeaderTile
@@ -261,7 +262,7 @@ fun FormTrainScreen(
         if (formUiState.saveTrainState is ResultState.Error) {
             LaunchedEffect(Unit) {
                 scope.launch {
-                    snackbarHostState.showSnackbar("Ошибка: ${(formUiState.saveTrainState as ResultState.Error).entity.message}")
+                    snackbarHostState.showAppNotice("Ошибка: ${(formUiState.saveTrainState as ResultState.Error).entity.message}")
                 }
                 resetSaveState()
             }
@@ -285,7 +286,7 @@ fun FormTrainScreen(
                 onMapPointConfirmed = { name, latitude, longitude ->
                     scope.launch {
                         if (!viewModel.saveRailMileagePoint(name, latitude, longitude)) {
-                            snackbarHostState.showSnackbar("Не удалось сохранить точку станции «$name»")
+                            snackbarHostState.showAppNotice("Не удалось сохранить точку станции «$name»")
                         }
                     }
                 },
@@ -1364,7 +1365,7 @@ fun FormTrainScreen(
                                     if (mileageRoute.stops.size < 2) {
                                         scope.launch {
                                             snackbarHostState.currentSnackbarData?.dismiss()
-                                            snackbarHostState.showSnackbar("Добавьте хотя бы две станции в маршрут поезда")
+                                            snackbarHostState.showAppNotice("Добавьте хотя бы две станции в маршрут поезда")
                                         }
                                     } else {
                                         openMileageRoute = mileageRoute
@@ -1953,7 +1954,7 @@ fun FormTrainScreen(
                                                 val shown = !formUiState.showSegments
                                                 scope.launch {
                                                     snackbarHostState.currentSnackbarData?.dismiss()
-                                                    snackbarHostState.showSnackbar(
+                                                    snackbarHostState.showAppNotice(
                                                         message = if (shown) {
                                                             "Перегоны показаны"
                                                         } else {

@@ -1,10 +1,17 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
+import com.z_company.core.ui.snackbar.AppToast
 import com.z_company.route.component.HeaderBackTile
 import com.z_company.route.component.HeaderTile
 import com.z_company.route.component.HeaderTextTile
 import com.z_company.route.component.ScreenHeader
 import com.z_company.domain.autorecord.TrainOrdering
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.platform.LocalContext
+import com.z_company.route.component.LocoLinkStore
+import com.z_company.domain.loco.LocoConsist
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -97,13 +104,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
@@ -535,7 +546,7 @@ fun FormScreen(
         snackbarManager.events
             .flowWithLifecycle(lifecycle)
             .collect { event ->
-                val result = snackbarHostState.showSnackbar(
+                val result = snackbarHostState.showAppNotice(
                     message = event.message,
                     actionLabel = event.actionLabel,
                     duration = event.duration
@@ -1361,15 +1372,30 @@ fun FormScreen(
                         ) {
                             val basicId = route.basicData.id
                             if (isShowLocomotive) {
+                                val context = LocalContext.current
+                                val store = remember(context) { LocoLinkStore(context) }
+                                val revision = LocoLinkStore.revision.collectAsState().value
+                                val tokens: com.z_company.repository.SecureTokenStorage = koinInject()
+                                val account by remember(tokens) { tokens.getUserIdFlow() }.collectAsState(initial = null)
+                                LaunchedEffect(store, tokens, basicId, route.locomotives.size > 1) {
+                                    if (route.locomotives.size > 1) store.watch(tokens, basicId)
+                                }
+                                val links = remember(store, basicId, revision, account) { store.links(basicId, account) }
                                 ItemAddingScreen(
                                     title = stringResource(id = R.string.locomotive),
                                     iconRes = R.drawable.ic_card_locomotive_ref,
-                                    // Сортировка: локомотивы с временем приёмки — по возрастанию
-                                    // (старые сверху, новые снизу), без времени — в порядке добавления.
-                                    contentList = route.locomotives
-                                        .filter { it.timeStartOfAcceptance != null }
-                                        .sortedBy { it.timeStartOfAcceptance } +
-                                        route.locomotives.filter { it.timeStartOfAcceptance == null },
+                                    contentList = LocoConsist.order(route.locomotives),
+                                    boundaryAction = { previous, next ->
+                                        val linked = LocoConsist.linkKey(previous.locoId, next.locoId) in links
+                                        LocoCouplingButton(linked) {
+                                            store.toggle(basicId, previous.locoId, next.locoId, account)?.let { nowLinked ->
+                                                AppToast.show(
+                                                    if (nowLinked) "Локомотивы связаны в сплотку" else "Сплотка разъединена",
+                                                    replacePrevious = true,
+                                                )
+                                            }
+                                        }
+                                    },
                                     onChangeElementClick = onChangedLocoClick,
                                     onNewElementClick = onNewLocoClick,
                                     basicId = basicId,
@@ -1378,7 +1404,10 @@ fun FormScreen(
                                         pendingDeleteTrainIds = emptyList()
                                         pendingDeleteMessage =
                                             "Локомотив будет убран из маршрута. Это действие нельзя отменить."
-                                        pendingDeleteAction = { onDeleteLoco(loco) }
+                                        pendingDeleteAction = {
+                                            store.removeMember(basicId, loco.locoId, account)
+                                            onDeleteLoco(loco)
+                                        }
                                     }
                                 ) { index, locomotive ->
                                     LocomotiveSubItem(locomotive, index)
@@ -1508,6 +1537,11 @@ private fun UnitIconBox(iconRes: Int) {
     }
 }
 
+private val itemDeleteSize = 40.dp
+private val itemTrailingPadding = 12.dp
+private val itemBoundaryTouchSize = 48.dp
+private val itemBoundaryGap = 6.dp
+
 @Composable
 fun <T> ItemAddingScreen(
     title: String,
@@ -1517,8 +1551,11 @@ fun <T> ItemAddingScreen(
     onNewElementClick: (basicId: String) -> Unit,
     basicId: String,
     onDeleteClick: (element: T) -> Unit,
+    boundaryAction: (@Composable (T, T) -> Unit)? = null,
     subItem: @Composable RowScope.(index: Int, element: T) -> Unit
 ) {
+    val elements = contentList.orEmpty()
+    val hasBoundaries = boundaryAction != null && elements.size > 1
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1526,65 +1563,127 @@ fun <T> ItemAddingScreen(
         FormGroupHeader(text = title)
 
         FormMCard {
-            val elements = contentList.orEmpty()
-            elements.forEachIndexed { index, element ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onChangeElementClick(element) }
-                        .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    UnitIconBox(iconRes)
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Row(modifier = Modifier.weight(1f)) {
-                        subItem(index, element)
+            Layout(
+                modifier = Modifier.fillMaxWidth(),
+                content = {
+                    elements.forEachIndexed { index, element ->
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onChangeElementClick(element) }
+                                    .padding(start = 16.dp, end = itemTrailingPadding, top = 12.dp, bottom = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                UnitIconBox(iconRes)
+                                Spacer(Modifier.width(14.dp))
+                                Row(modifier = Modifier.weight(1f)) { subItem(index, element) }
+                                if (hasBoundaries) {
+                                    // Every adjacent row leaves the same empty strip under the overlay.
+                                    Spacer(Modifier.width(itemBoundaryGap + itemBoundaryTouchSize + itemBoundaryGap))
+                                }
+                                Box(
+                                    modifier = Modifier.size(itemDeleteSize).clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.10f))
+                                        .clickable { onDeleteClick(element) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        modifier = Modifier.size(20.dp),
+                                        painter = painterResource(com.z_company.core.R.drawable.ic_clear),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                        }
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.10f))
-                            .clickable { onDeleteClick(element) },
-                        contentAlignment = Alignment.Center
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { onNewElementClick(basicId) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            modifier = Modifier.size(20.dp),
-                            painter = painterResource(com.z_company.core.R.drawable.ic_clear),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error
+                        UnitIconBox(iconRes)
+                        Spacer(Modifier.width(14.dp))
+                        Text(
+                            modifier = Modifier.weight(1f),
+                            text = "Добавить ${title.lowercase()}",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "›",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
                         )
                     }
-                }
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    thickness = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant
-                )
-            }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onNewElementClick(basicId) }
-                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                UnitIconBox(iconRes)
-                Spacer(modifier = Modifier.width(14.dp))
-                Text(
-                    modifier = Modifier.weight(1f),
-                    text = "Добавить ${title.lowercase()}",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.tertiary,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "›",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-                )
+                    if (boundaryAction != null) {
+                        elements.zipWithNext().forEach { (previous, next) ->
+                            Box(Modifier.size(itemBoundaryTouchSize), contentAlignment = Alignment.Center) {
+                                boundaryAction(previous, next)
+                            }
+                        }
+                    }
+                },
+            ) { measurables, constraints ->
+                val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+                val rows = measurables.take(elements.size + 1).map { it.measure(childConstraints) }
+                val overlays = measurables.drop(rows.size).map { it.measure(childConstraints) }
+                val width = constraints.constrainWidth(rows.maxOfOrNull { it.width } ?: 0)
+                val height = constraints.constrainHeight(rows.sumOf { it.height })
+                val xEndInset = (itemTrailingPadding + itemDeleteSize + itemBoundaryGap).roundToPx()
+                val dividerMidpoint = 1.dp.roundToPx() / 2
+                layout(width, height) {
+                    var y = 0
+                    rows.forEachIndexed { index, row ->
+                        row.placeRelative(0, y)
+                        y += row.height
+                        overlays.getOrNull(index)?.let { overlay ->
+                            overlay.placeRelative(
+                                (width - xEndInset - overlay.width).coerceAtLeast(0),
+                                y - dividerMidpoint - overlay.height / 2,
+                                zIndex = 1f,
+                            )
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+internal fun LocoCouplingButton(linked: Boolean, onToggle: () -> Unit) {
+    val ink = if (linked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val surface = MaterialTheme.colorScheme.surface
+    val fill = if (linked) MaterialTheme.colorScheme.primaryContainer.compositeOver(surface.copy(alpha = 1f))
+        else surface
+    Box(
+        modifier = Modifier.size(itemBoundaryTouchSize)
+            .toggleable(value = linked, role = Role.Switch, onValueChange = { onToggle() }),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier.size(34.dp).clip(CircleShape)
+                .background(fill)
+                .border(1.dp, if (linked) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                    else MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(if (linked) R.drawable.ic_loco_chain else R.drawable.ic_loco_chain_open),
+                contentDescription = if (linked) "Разъединить соседние локомотивы" else "Связать соседние локомотивы",
+                tint = ink,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

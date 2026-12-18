@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import com.z_company.route.component.HeaderBackTile
 import com.z_company.route.component.HeaderTile
 import com.z_company.route.component.HeaderTextTile
@@ -277,7 +278,7 @@ fun FormLocoScreen(
         if (formUiState.saveLocoState is ResultState.Error) {
             LaunchedEffect(Unit) {
                 scope.launch {
-                    snackbarHostState.showSnackbar("Ошибка: ${formUiState.saveLocoState.entity.message}")
+                    snackbarHostState.showAppNotice("Ошибка: ${formUiState.saveLocoState.entity.message}")
                 }
                 resetSaveState()
             }
@@ -653,12 +654,12 @@ fun FormLocoScreen(
                                             viewModel.currentLoco.value?.series.isNullOrBlank()
                                         if (turningOn && seriesBlank) {
                                             scope.launch {
-                                                snackbarHostState.showSnackbar("Сначала укажите серию локомотива")
+                                                snackbarHostState.showAppNotice("Сначала укажите серию локомотива")
                                             }
                                         } else {
                                             viewModel.togglePermanentLoco()
                                             scope.launch {
-                                                snackbarHostState.showSnackbar(
+                                                snackbarHostState.showAppNotice(
                                                     if (formUiState.isPermanentLoco) "Локомотив больше не подставляется в новые маршруты"
                                                     else "Серия и номер будут подставляться в новые маршруты"
                                                 )

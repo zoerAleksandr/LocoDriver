@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import com.z_company.route.component.HeaderTextTile
 import com.z_company.route.component.HeaderCloseTile
 import com.z_company.route.component.ScreenHeader
@@ -246,7 +247,7 @@ fun PurchasesScreen(
         snackbarManager.events
             .flowWithLifecycle(lifecycle)
             .collect { event ->
-                val result = snackbarHostState.showSnackbar(
+                val result = snackbarHostState.showAppNotice(
                     message = event.message,
                     actionLabel = event.actionLabel,
                     duration = event.duration
@@ -269,11 +270,11 @@ fun PurchasesScreen(
             eventSharedFlow.flowWithLifecycle(lifecycle).collect { event ->
                 when (event) {
                     is BillingEvent.ShowError -> {
-                        snackbarHostState.showSnackbar(message = "Ошибка: ${event.error.message.orEmpty()}")
+                        snackbarHostState.showAppNotice(message = "Ошибка: ${event.error.message.orEmpty()}")
                     }
 
                     is BillingEvent.ShowMessage -> {
-                        snackbarHostState.showSnackbar(message = event.message)
+                        snackbarHostState.showAppNotice(message = event.message)
                     }
 
                     is BillingEvent.OpenPaymentUrl -> {
@@ -288,7 +289,7 @@ fun PurchasesScreen(
                             )
                         } catch (t: Throwable) {
                             awaitingPaymentReturn = false
-                            snackbarHostState.showSnackbar("Не удалось открыть страницу оплаты")
+                            snackbarHostState.showAppNotice("Не удалось открыть страницу оплаты")
                         }
                     }
                 }

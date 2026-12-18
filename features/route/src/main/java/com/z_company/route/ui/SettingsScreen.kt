@@ -1,5 +1,6 @@
 package com.z_company.route.ui
 
+import com.z_company.core.ui.snackbar.showAppNotice
 import com.z_company.route.component.HeaderTile
 import com.z_company.route.component.HeaderTextTile
 import com.z_company.route.component.HeaderBackTile
@@ -416,16 +417,16 @@ fun SettingsScreen(
         LaunchedEffect(settingsUiState.uploadState) {
             if (settingsUiState.uploadState is ResultState.Error) {
                 scope.launch {
-                    snackbarHostState.showSnackbar("Ошибка выгрузки данных. \n${settingsUiState.uploadState.entity.message}.")
+                    snackbarHostState.showAppNotice("Ошибка выгрузки данных. \n${settingsUiState.uploadState.entity.message}.")
                 }
                 resetUploadState()
             }
             if (settingsUiState.uploadState is ResultState.Success) {
                 scope.launch {
                     if (settingsUiState.uploadState.data == 0) {
-                        snackbarHostState.showSnackbar("Все маршруты синхронизированы")
+                        snackbarHostState.showAppNotice("Все маршруты синхронизированы")
                     } else {
-                        snackbarHostState.showSnackbar("Маршруты успешно сохранены на сервере. (${settingsUiState.uploadState.data})")
+                        snackbarHostState.showAppNotice("Маршруты успешно сохранены на сервере. (${settingsUiState.uploadState.data})")
                     }
                 }
                 resetUploadState()
@@ -435,13 +436,13 @@ fun SettingsScreen(
         LaunchedEffect(settingsUiState.downloadState) {
             if (settingsUiState.downloadState is ResultState.Error) {
                 scope.launch {
-                    snackbarHostState.showSnackbar("Ошибка загрузки данных. \n${settingsUiState.downloadState.entity.message}.")
+                    snackbarHostState.showAppNotice("Ошибка загрузки данных. \n${settingsUiState.downloadState.entity.message}.")
                 }
                 resetDownloadState()
             }
             if (settingsUiState.downloadState is ResultState.Success) {
                 scope.launch {
-                    snackbarHostState.showSnackbar("Маршруты загружены. (${settingsUiState.downloadState.data})")
+                    snackbarHostState.showAppNotice("Маршруты загружены. (${settingsUiState.downloadState.data})")
                 }
                 resetUploadState()
             }
