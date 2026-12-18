@@ -729,6 +729,14 @@ class ProfileViewModel : ViewModel(), KoinComponent {
         }.launchIn(viewModelScope)
     }
 
+    fun retryAccountLoading() {
+        val state = _uiState.value
+        if (state.isAccountLoading()) return
+        val retry = state.accountRetryTargets()
+        if (retry.email) getUserInfo()
+        if (retry.vk) vkIdRefreshToken()
+    }
+
     fun refresh() {
         _uiState.update { it.copy(isRefreshing = true) }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1246,9 +1254,17 @@ class ProfileViewModel : ViewModel(), KoinComponent {
     }
 
     fun vkIdRefreshToken() {
+        _uiState.update { if (it.vkUserState is ResultState.Error) it.copy(vkUserState = ResultState.Loading()) else it }
+        fun showUnavailable() {
+            _uiState.update {
+                if (it.vkUserState is ResultState.Loading) it.copy(vkUserState = ResultState.Error(ErrorEntity()))
+                else it
+            }
+        }
         // VK ID SDK может выбросить исключение при отмене капчи или разрыве OAuth-потока
         // (внутренняя корутина SDK бросает RuntimeException вместо вызова onFail).
         val handler = CoroutineExceptionHandler { _, throwable ->
+            showUnavailable()
             Sentry.captureMessage("vkIdRefreshToken uncaught: type=${throwable.javaClass.simpleName}")
         }
         viewModelScope.launch(handler) {
@@ -1300,18 +1316,22 @@ class ProfileViewModel : ViewModel(), KoinComponent {
                                             fail.description.contains("network", ignoreCase = true) -> "network"
                                             else -> "other"
                                         }
+                                        showUnavailable()
                                         Sentry.captureMessage("vkIdRefreshToken FailedApiCall reason=$reason")
                                     }
                                 }
                                 // Неожиданная ошибка OAuth state — логируем.
-                                is VKIDRefreshTokenFail.FailedOAuthState ->
+                                is VKIDRefreshTokenFail.FailedOAuthState -> {
+                                    showUnavailable()
                                     Sentry.captureMessage("vkIdRefreshToken FailedOAuthState")
+                                }
                             }
                         }
                     }
                 )
             } catch (e: Exception) {
                 // Капча отменена или иная внутренняя ошибка VK SDK
+                showUnavailable()
                 Sentry.captureMessage("vkIdRefreshToken exception: type=${e.javaClass.simpleName}")
             }
         }
@@ -1634,18 +1654,27 @@ class ProfileViewModel : ViewModel(), KoinComponent {
 }
 
 
-/** Баннер вверху «Профиля»: данные из сети ещё грузятся либо загрузка не удалась (показаны сохранённые данные). */
-enum class ProfileDataBanner(val text: String) {
-    LOADING("Загружаем данные. Текущая информация могла устареть"),
-    OFFLINE("Нет сети. Показаны сохранённые данные, они могли устареть"),
+/** Статус только строки почты; доступность остального профиля от него не зависит. */
+internal enum class ProfileEmailStatus(val detail: String?) {
+    LOADING(null),
+    OFFLINE("Нет связи с сервером"),
+    UNAVAILABLE("Не удалось загрузить данные аккаунта"),
 }
 
-/** Какой баннер показывать: null - данные загружены (или пользователь не вошёл и сети не требуется). */
-fun ProfileUiState.dataBanner(loggedIn: Boolean): ProfileDataBanner? {
-    if (!loggedIn) return null
-    return when {
-        userDetailsState is ResultState.Loading -> ProfileDataBanner.LOADING
-        userDetailsState is ResultState.Error -> ProfileDataBanner.OFFLINE
-        else -> null
-    }
+internal fun ProfileUiState.emailStatus(): ProfileEmailStatus? = when (userDetailsState) {
+    is ResultState.Loading -> ProfileEmailStatus.LOADING
+    is ResultState.Error -> if (isProfileNetworkError) ProfileEmailStatus.OFFLINE else ProfileEmailStatus.UNAVAILABLE
+    else -> null
 }
+
+internal fun ProfileUiState.isAccountLoading(): Boolean =
+    userDetailsState is ResultState.Loading || vkUserState is ResultState.Loading
+
+internal data class ProfileAccountRetryTargets(val email: Boolean, val vk: Boolean) {
+    val any: Boolean get() = email || vk
+}
+
+internal fun ProfileUiState.accountRetryTargets() = ProfileAccountRetryTargets(
+    email = userDetailsState is ResultState.Error,
+    vk = vkUserState is ResultState.Error,
+)

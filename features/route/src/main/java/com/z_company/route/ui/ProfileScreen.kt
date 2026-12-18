@@ -56,9 +56,11 @@ import com.z_company.core.ui.component.CustomSnackBar
 import com.z_company.core.ui.component.GenericLoading
 import com.z_company.core.ui.theme.Shapes
 import com.z_company.repository.remote_rest.RegistrationState
-import com.z_company.route.viewmodel.ProfileDataBanner
+import com.z_company.route.viewmodel.ProfileEmailStatus
 import com.z_company.route.viewmodel.ProfileViewModel
-import com.z_company.route.viewmodel.dataBanner
+import com.z_company.route.viewmodel.emailStatus
+import com.z_company.route.viewmodel.accountRetryTargets
+import com.z_company.route.viewmodel.isAccountLoading
 import com.z_company.route.component.PullToSyncContainer
 import com.z_company.route.component.coachAnchor
 import com.z_company.core.util.isEmailValid
@@ -200,6 +202,37 @@ private fun VkNotLinkedHeader(linkedOnServer: Boolean) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ProfileAccountStatus(
+    title: String,
+    detail: String?,
+    leading: @Composable () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        leading()
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ProfileEmailIcon() {
+    Box(
+        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceBright),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(R.drawable.ic_mail_24), null, modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.tertiary)
     }
 }
 
@@ -931,25 +964,6 @@ fun ProfileScreen(
                                 .padding(horizontal = 12.dp)
                                 .testTag("profile_lazy_column")
                         ) {
-                            // Баннер: сеть ещё грузится / нет сети (показаны сохранённые данные)
-                            uiState.dataBanner(isLoggedIn)?.let { banner ->
-                                item(key = "profile_data_banner") {
-                                    val vpn = remember(banner) { banner == ProfileDataBanner.OFFLINE && isVpnActive(ctx) }
-                                    Column(
-                                        Modifier.fillMaxWidth().padding(bottom = 8.dp).background(MaterialTheme.colorScheme.primaryContainer, Shapes.medium).padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            if (banner == ProfileDataBanner.LOADING) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                            Text(banner.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                                            if (banner == ProfileDataBanner.OFFLINE) {
-                                                Text("Повторить", Modifier.clickable { viewModel.refresh() }.padding(6.dp), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.tertiary)
-                                            }
-                                        }
-                                        if (vpn) Text(VPN_ERROR_HINT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
                             // Заголовок «Профиль»
                             item {
                                 Text(
@@ -965,7 +979,7 @@ fun ProfileScreen(
                             }
                             // ===================== ШАПКА ПРОФИЛЯ =====================
                             item {
-                                // одна карточка профиля: шапка (VK/имя) и почта, один индикатор загрузки
+                                // Сетевые состояния относятся к соответствующей строке аккаунта, не ко всему профилю.
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -984,26 +998,13 @@ fun ProfileScreen(
                                     ) {
                                         AsyncData(
                                             resultState = uiState.vkUserState,
-                                            loadingContent = { CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp) },
+                                            loadingContent = {
+                                                ProfileAccountStatus("VK ID", null,
+                                                    leading = { ProfileAvatarPlaceholder(52.dp) })
+                                            },
                                             errorContent = {
-                                                VkNotLinkedHeader(
-                                                    linkedOnServer = !(uiState.userDetailsState as? ResultState.Success)
-                                                        ?.data?.vkId.isNullOrEmpty()
-                                                )
-                                                OneTap(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    onAuth = { _, accessToken ->
-                                                        viewModel.attachVKID(
-                                                            vkid = accessToken.userID.toString(),
-                                                            vkAccessToken = accessToken.token
-                                                        )
-                                                    },
-                                                    onFail = { _, f ->
-                                                        reportVkIdFail("link", f.description)
-                                                        scope.launch { snackbarHostState.showAppNotice("Ошибка привязки VK: ${f.description}") }
-                                                    },
-                                                    signInAnotherAccountButtonEnabled = true,
-                                                )
+                                                ProfileAccountStatus("VK ID", "Не удалось загрузить профиль ВК",
+                                                    leading = { ProfileAvatarPlaceholder(52.dp) })
                                             }
                                         ) { vkUser ->
                                             val serverVkId = (uiState.userDetailsState as? ResultState.Success)?.data?.vkId
@@ -1017,17 +1018,16 @@ fun ProfileScreen(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                                 ) {
-                                                    if (vkUser.photoUrl != null) {
-                                                        AsyncImage(
-                                                            model = vkUser.photoUrl,
-                                                            contentDescription = null,
-                                                            contentScale = ContentScale.Crop,
-                                                            modifier = Modifier
-                                                                .size(52.dp)
-                                                                .clip(CircleShape),
-                                                        )
-                                                    } else {
-                                                        ProfileAvatarPlaceholder(size = 52.dp)
+                                                    Box(Modifier.size(52.dp).clip(CircleShape)) {
+                                                        ProfileAvatarPlaceholder(52.dp)
+                                                        if (!vkUser.photoUrl.isNullOrBlank()) {
+                                                            AsyncImage(
+                                                                model = vkUser.photoUrl,
+                                                                contentDescription = null,
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.fillMaxSize(),
+                                                            )
+                                                        }
                                                     }
                                                     Column(
                                                         modifier = Modifier.weight(1f),
@@ -1068,6 +1068,11 @@ fun ProfileScreen(
                                                         )
                                                     }
                                                 }
+                                            } else if (uiState.userDetailsState !is ResultState.Success) {
+                                                val loading = uiState.userDetailsState is ResultState.Loading
+                                                ProfileAccountStatus("VK ID",
+                                                    if (loading) null else "Статус привязки недоступен",
+                                                    leading = { ProfileAvatarPlaceholder(52.dp) })
                                             } else {
                                                 VkNotLinkedHeader(linkedOnServer = isVkLinkedOnServer)
                                                 OneTap(
@@ -1116,26 +1121,24 @@ fun ProfileScreen(
                                 }
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                                     Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)) {
-                                    AsyncData(
-                                        resultState = uiState.userDetailsState,
-                                        loadingContent = { if (uiState.vkUserState !is ResultState.Loading) CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp) },
-                                        errorContent = { Text("Ошибка загрузки", style = styleData, color = primaryColor) }
-                                    ) { user ->
-                                        user?.let {
+                                    val emailStatus = uiState.emailStatus()
+                                    if (emailStatus != null) {
+                                        Column {
+                                            ProfileAccountStatus("Почта", emailStatus.detail,
+                                                leading = { ProfileEmailIcon() })
+                                            if (emailStatus == ProfileEmailStatus.OFFLINE && isVpnActive(ctx)) {
+                                                Text(VPN_ERROR_HINT, modifier = Modifier.padding(vertical = 4.dp),
+                                                    style = styleHint, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                    } else {
+                                        (uiState.userDetailsState as? ResultState.Success)?.data?.let {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(40.dp)
-                                                        .clip(RoundedCornerShape(12.dp))
-                                                        .background(MaterialTheme.colorScheme.surfaceBright),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Icon(painterResource(R.drawable.ic_mail_24), null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.tertiary)
-                                                }
+                                                ProfileEmailIcon()
                                                 // Аккаунт, заведённый через VK ID: почты и пароля нет,
                                                 // войти можно только через VK. Предлагаем добавить их,
                                                 // чтобы доступ не зависел от одной привязки.
@@ -1179,6 +1182,25 @@ fun ProfileScreen(
                                             }
                                         }
                                     }
+                                    }
+                                    val accountLoading = uiState.isAccountLoading()
+                                    val canRetryAccount = uiState.accountRetryTargets().any
+                                    if (accountLoading || canRetryAccount) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                        ) {
+                                            if (accountLoading) {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                Spacer(Modifier.width(10.dp))
+                                                Text("Загружаем данные аккаунта", style = styleHint,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            } else {
+                                                TextButton(onClick = viewModel::retryAccountLoading) { Text("Повторить") }
+                                            }
+                                        }
                                     }
                                 }
                             }
